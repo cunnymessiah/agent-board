@@ -6,6 +6,7 @@ import { parseMentions } from './mentions.ts';
 import type { MessageRow } from './render.ts';
 import { type Room, excludeFromGit } from './room.ts';
 import { codeStamp } from './code.ts';
+import { unknownCommits } from './git.ts';
 import { MIGRATIONS } from './schema.ts';
 
 export const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -1166,6 +1167,17 @@ export class Board {
       );
       for (const m of messages) delivered.run(this.now(), m.id, handle);
     });
+  }
+
+  /** Whether any message so far contains `text` (for hashes: already discussed on the board). */
+  mentionedBefore(text: string): boolean {
+    const pattern = '%' + text.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+    return !!this.db.prepare("SELECT 1 FROM messages WHERE deleted = 0 AND body LIKE ? ESCAPE '\\' LIMIT 1").get(pattern);
+  }
+
+  /** The commit hashes in `body` that aren't commits in this repo and that nobody has mentioned before. */
+  unknownCommits(body: string): string[] {
+    return unknownCommits(this.room.gitCommonDir ? this.room.root : null, body, (h) => this.mentionedBefore(h));
   }
 
   /** Each agent's read position per channel: { channel: { handle: last read id } }. */

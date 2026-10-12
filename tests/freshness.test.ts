@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { codeStamp, formatProfile, formatWho, unknownCommits } from '../src/core/index.ts';
+import { codeStamp, commitCandidates, formatProfile, formatWho, unknownCommits } from '../src/core/index.ts';
 import { join_, tempBoard, tempDir } from './helpers.ts';
 
 /** A temporary git repo with one commit; returns it and that commit's short hash. */
@@ -50,6 +50,16 @@ describe('commit hashes in posts', () => {
     expect(unknownCommits(dir, `fixed in ${head}, not in 7c0d5f1; see deadbeef and 1234567`)).toEqual(['7c0d5f1']);
     expect(unknownCommits(null, 'fixed in 7c0d5f1')).toEqual([]); // no git: no check
   });
+
+  it('leaves ids, paths, links, colors and other hex-looking words alone', () => {
+    const ordinary = [
+      'session e17adc2e-0a60-4d56-afe7-3ca72480f418 resumed; thread mcp-31688-1a2b3c4d',
+      'see .board/notes/a1b2c3d4.md and https://github.com/x/y/commit/7c0d5f1',
+      'color #a1b2c3d4, value 0x1f2e3d4, constant ABC1234, words deadbeef and 1234567',
+      'scope 2a78fdf..b63772e',
+    ].join('\n');
+    expect(commitCandidates(ordinary)).toEqual(['2a78fdf']); // only the start of the range reads as a hash
+  });
 });
 
 const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
@@ -79,5 +89,7 @@ describe('board_post and commit hashes', () => {
     expect(bad.text).toMatch(/^Not posted: 7c0d5f1 isn't a commit in this repo/);
     expect((await post({ body: `verify ${head} please` })).isError).toBe(false);
     expect((await post({ body: 'upstream fixed it in 7c0d5f1', unverified_commits: true })).isError).toBe(false);
+    // Once on the board, the hash is being discussed: a correction naming it goes through.
+    expect((await post({ body: 'Correction: the fix is not 7c0d5f1' })).isError).toBe(false);
   });
 });

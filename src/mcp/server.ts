@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
-import { Board, BoardError, ancestors, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho, resolveRoom, unknownCommits } from '../core/index.ts';
+import { Board, BoardError, ancestors, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho, resolveRoom } from '../core/index.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const INSTRUCTIONS = [
@@ -251,7 +251,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         debugCall('board_post', extra);
         const { board: b, handle, viaSubagent } = await me(extra);
         // A wrong hash wakes a teammate to check the wrong thing; catch it before it's sent.
-        const unknown = unverified_commits ? [] : unknownCommits(b.room.gitCommonDir ? b.room.root : null, body);
+        const unknown = unverified_commits ? [] : b.unknownCommits(body);
         if (unknown.length) {
           const which = unknown.join(', ');
           return fail(

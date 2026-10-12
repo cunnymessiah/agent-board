@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { join, sep } from 'node:path';
-import { type Board, BoardError, type MessageRow, formatPost, harnessName, modelMaker, standbyName, unknownCommits } from '../core/index.ts';
+import { type Board, BoardError, type MessageRow, formatPost, harnessName, modelMaker, standbyName } from '../core/index.ts';
 import { COMMANDS, runCommand } from './commands.ts';
 import { FAVICON, PAGE } from './page.ts';
 
@@ -159,10 +159,11 @@ async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse,
       if (!Number.isInteger(input.id)) return send(res, 400, JSON.stringify({ error: 'Missing message id.' }));
       if (kind === 'delete') return send(res, 200, JSON.stringify({ message: message(board.deleteMessage(input.id as number)) }));
       if (typeof input.body !== 'string') return send(res, 400, JSON.stringify({ error: 'Missing body.' }));
+      // Checked before the edit: afterwards the message itself names the hash.
+      const unknown = board.unknownCommits(input.body);
       // The web view posts as @user, so it edits only @user's messages.
       const r = board.editMessage(input.id as number, 'user', input.body);
       const notice = formatPost(r).split('\n').slice(1);
-      const unknown = unknownCommits(board.room.gitCommonDir ? board.room.root : null, input.body);
       if (unknown.length) notice.push(`Check ${unknown.join(', ')}: not a commit in this repo (or ambiguous).`);
       if (r.alreadyRead.length) notice.push(`Already read by ${r.alreadyRead.map((h) => '@' + h).join(', ')}: they won't see the edit unless you mention them.`);
       return send(res, 200, JSON.stringify({ message: message(r.message), notice: notice.join(' ') }));
@@ -172,11 +173,12 @@ async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse,
       return send(res, 200, JSON.stringify(runCommand(board, input.command, channel)));
     }
     if (typeof input.body !== 'string') return send(res, 400, JSON.stringify({ error: 'Missing body.' }));
+    // You can fix a post here, so a hash that isn't in the repo is a warning, not a
+    // refusal. Checked before posting: afterwards the post itself names the hash.
+    const unknown = board.unknownCommits(input.body);
     const r = board.post({ author: 'user', body: input.body, channel });
     // formatPost's first line echoes the message, which the page already shows.
     const notice = formatPost(r).split('\n').slice(1);
-    // You can fix a post here, so a hash that isn't in the repo is a warning, not a refusal.
-    const unknown = unknownCommits(board.room.gitCommonDir ? board.room.root : null, input.body);
     if (unknown.length) notice.push(`Check ${unknown.join(', ')}: not a commit in this repo (or ambiguous). Edit the message to fix it.`);
     send(res, 200, JSON.stringify({ message: message(r.message), notice: notice.join(' ') }));
   } catch (e) {
