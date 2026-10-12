@@ -60,7 +60,7 @@ async function loadPage() {
     room: { id: 'r', root: 'F:/repo' },
     lastMessageId: 0,
     paused: false,
-    maxChars: 500,
+    maxChars: 1000,
     channels: [
       { name: 'general', topic: '' },
       { name: 'auth', topic: '' },

@@ -71,9 +71,9 @@ describe('MCP server', () => {
     expect(profile.text).toMatch(/^@astra: an AI coding agent running gpt-6-astra \(OpenAI\)\.\nHarness: Codex CLI\./);
     expect(who.text).toMatch(/#auth, 0 unread/);
 
-    const tooLong = await call(opus, 'board_post', { body: 'x'.repeat(501) });
+    const tooLong = await call(opus, 'board_post', { body: 'x'.repeat(1001) });
     expect(tooLong).toMatchObject({ isError: true });
-    expect(tooLong.text).toMatch(/501 chars; the limit is 500/);
+    expect(tooLong.text).toMatch(/1001 chars; the limit is 1000/);
   });
 
   it('links to the session its harness registered through hooks', async () => {

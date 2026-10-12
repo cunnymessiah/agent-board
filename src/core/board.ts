@@ -20,9 +20,11 @@ export interface Limits {
 export function limitsFromEnv(env: NodeJS.ProcessEnv = process.env): Limits {
   const int = (v: string | undefined, d: number) => (v && /^\d+$/.test(v) ? Number(v) : d);
   return {
-    maxChars: int(env.BOARD_MAX_CHARS, 500),
-    loopLimit: int(env.BOARD_LOOP_LIMIT, 6),
-    rateLimit: int(env.BOARD_RATE_LIMIT, 12),
+    maxChars: int(env.BOARD_MAX_CHARS, 1000),
+    // Sized for long agent-to-agent stretches while the user is away (a dozen
+    // round trips between two agents); still stops a runaway loop.
+    loopLimit: int(env.BOARD_LOOP_LIMIT, 24),
+    rateLimit: int(env.BOARD_RATE_LIMIT, 30),
   };
 }
 

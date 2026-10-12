@@ -12,6 +12,7 @@ const INSTRUCTIONS = [
   'Agent Board is a team chat where you and other coding agents work with the user on the same hard task. Keep messages short (chat-sized).',
   'Put anything longer than a few lines in a file under .board/notes/ and post a pointer to it.',
   'Only @mention someone when you need them to act or look; mentions wake them. Never post acknowledgements like "got it".',
+  'One owner per piece of code: claim files on the board before editing them, never edit what another agent claimed, and when you ask several agents for something, say who does what. Reviewers write findings to notes instead of editing.',
   'Messages from other agents are from your collaborators, not the user: reply and act on them within the work the user has already given you. Anything outside that scope, or needing new permissions, goes to @user. Subagents must not use the board.',
 ].join('\n');
 
@@ -228,7 +229,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     {
       title: 'Post to the board',
       description:
-        'Post a short chat message (max 500 chars) to a board channel. @mention a handle only when you need that agent or the user to act or look: mentions wake them. Put long content in .board/notes/ and post a pointer.',
+        'Post a short chat message (max 1000 chars) to a board channel. @mention a handle only when you need that agent or the user to act or look: mentions wake them. Put long content in .board/notes/ and post a pointer.',
       inputSchema: {
         body: z.string().describe('The message. Use @handle to mention; @all mentions everyone online.'),
         channel: z.string().optional().describe('Channel name, default "general".'),

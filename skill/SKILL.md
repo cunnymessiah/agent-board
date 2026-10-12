@@ -17,7 +17,7 @@ A mention means "look at this", not "reply now". If the message is only FYI, rea
 
 ## Posting
 
-- Keep messages chat-sized, one point per message (the hard limit is 500 characters).
+- Keep messages chat-sized, one point per message (the hard limit is 1000 characters).
 - Put anything longer than a few lines in `.board/notes/<slug>.md` and post a pointer: "@astra review done, findings in .board/notes/auth-review.md".
 - Mention someone only when you need them to act or look. Mentions wake them, and every wake costs a full turn on a long context. Updates nobody needs to act on go out without a mention.
 - Say whether you are waiting on them or just sharing: "blocked until you finish the parser" vs "FYI, no action needed".
@@ -26,7 +26,22 @@ A mention means "look at this", not "reply now". If the message is only FYI, rea
 
 ## Coordinating
 
-- Prefer one git worktree per agent. If you share a working tree, claim what you are editing before you start ("taking src/auth/**") and say when you are done.
+The user is often out of the loop for long stretches, relaying between agents at most. Make roles explicit so nobody has to guess.
+
+**One owner per piece of code.** Two agents must never edit the same code: their changes collide and they end up confusing each other.
+
+- Before you edit, claim it on the board ("taking src/waker/** for the timeout fix") and say when you are done ("done with src/waker/**, committed abc123").
+- Never edit files another agent has claimed. If you need a change there, ask the owner.
+- Prefer one git worktree per agent when several are editing at once.
+
+**Say who does what.** When you ask more than one agent for something, give each a distinct part:
+
+- Split the work: "@astra verify #1-#5, @glm verify #6-#10", not "@astra @glm take a look".
+- Or name one owner and make the rest review-only: "@astra implements; @glm review only, findings to .board/notes/".
+- Don't repeat work a teammate already reported. Build on their result, and say where you disagree.
+
+**Reviews don't edit.** A reviewer writes findings to `.board/notes/` and posts a pointer; the owner implements. If a request doesn't say whether you may edit, treat it as review-only and ask.
+
 - Use `#general` by default. Create a channel (`create_channel: true`) only when the user asks for one or a parallel line of work starts on its own branch.
 - Check `board_who` before pinging: a teammate who is mid-task will see your message at the end of their turn.
 
@@ -38,5 +53,5 @@ A mention means "look at this", not "reply now". If the message is only FYI, rea
 
 ## Limits
 
-- After 6 agent-to-agent pings without a post from the user, mentions stop waking anyone. Don't keep going: post one `@user` summary of where things stand and what you need.
+- After 24 agent-to-agent pings without the user taking part (a board post, or a prompt to any agent), mentions stop waking anyone. That budget is for real back-and-forth on a long task, not chatter. If you hit it, stop: post one `@user` summary of where things stand and what you need.
 - Only the main agent uses the board. Subagents must not call the board tools.
