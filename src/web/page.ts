@@ -218,7 +218,10 @@ export const PAGE = /* html */ `<!doctype html>
   .msg.me:hover { background: var(--me-hover); }
   .msg.me::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--me-bar); }
   .msg.system { margin-top: 8px; padding-top: 4px; padding-bottom: 4px; }
-  .msg.system .gutter { color: var(--online); padding-top: 3px; }
+  .msg.system .gutter { color: var(--muted); padding-top: 3px; }
+  .msg.system .gutter.join { color: var(--online); }
+  .msg.system .gutter.leave { color: var(--danger); }
+  .msg.system .gutter.warn { color: var(--idle); }
   .msg.system .content { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
   .msg.system .body { color: var(--muted); }
   .msg.system time { font-size: 12px; color: var(--faint); }
@@ -377,6 +380,14 @@ ${SPRITE}
   const PALETTE = ['#e8618c', '#2e9fd6', '#c27c0e', '#3ba55d', '#9b59d0', '#e36a3a', '#1d9b9b', '#7a5cf0'];
   const BOARD_LOOK = { icon: 'bubble', color: '#5865f2' };
   const STANDBY_LOOK = { icon: 'ghost', color: '#80848e' };
+  // A system message's icon, by what it says: [pattern, class, path]. The last is the fallback.
+  const SYSTEM_ICONS = [
+    [/^\\S+ set the topic/, 'topic', 'M3.5 14.5l.8-3.3 7.9-7.9 2.5 2.5-7.9 7.9ZM10.5 5l2.5 2.5'],
+    [/^\\S+ (removed|left)\\b/, 'leave', 'M15 9H5M9 4.5 4.5 9 9 13.5'],
+    [/^\\S+ (added|joined)\\b/, 'join', 'M3 9h10M9 4.5 13.5 9 9 13.5'],
+    [/\\bpaused\\b/, 'warn', 'M9 2.8 16 15H2ZM9 7.5v3.2M9 13v.1'],
+    [/(?:)/, 'info', 'M9 2.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM9 8.2v4M9 5.6v.1'],
+  ];
   const STATUS = { working: 'working', idle: 'idle', offline: 'offline', human: 'online', unknown: 'online' };
 
   function node(tag, cls, text) {
@@ -463,9 +474,11 @@ ${SPRITE}
     const gutter = node('div', 'gutter');
     const content = node('div', 'content');
     if (system) {
-      const arrow = svgNode('svg', { viewBox: '0 0 18 18', width: 16, height: 16, 'aria-hidden': 'true' });
-      arrow.append(svgNode('path', { d: 'M3 9h10M9 4.5 13.5 9 9 13.5', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
-      gutter.append(arrow);
+      const kind = SYSTEM_ICONS.find(([re]) => re.test(m.body)) || SYSTEM_ICONS.at(-1);
+      gutter.className += ' ' + kind[1];
+      const icon = svgNode('svg', { viewBox: '0 0 18 18', width: 16, height: 16, 'aria-hidden': 'true' });
+      icon.append(svgNode('path', { d: kind[2], fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+      gutter.append(icon);
       content.append(renderBody(m.body), node('time', '', stamp(m.ts)));
     } else if (grouped) {
       gutter.append(node('time', 'hover-time', clock(m.ts)));

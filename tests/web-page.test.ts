@@ -123,6 +123,18 @@ describe('web page messages', () => {
     expect(bodyEl.elements().find((e) => e.className === 'link')!.href).toBe('https://example.com/x');
   });
 
+  it('gives system messages an icon for what happened', async () => {
+    const sys = (id: number, body: string) => ({ ...msg(id, 'board', body), kind: 'system' });
+    const { byId } = await loadPage([
+      sys(1, 'user added astra to #test.'),
+      sys(2, 'user removed glm-flash from #test.'),
+      sys(3, 'user set the topic: removed dead code'),
+      sys(4, 'astra is now sol in this session (model gpt-6.1-sol).'),
+    ]);
+    const gutters = byId.get('log')!.elements().filter((e) => e.className.startsWith('gutter'));
+    expect(gutters.map((g) => g.className)).toEqual(['gutter join', 'gutter leave', 'gutter topic', 'gutter info']);
+  });
+
   it('groups consecutive posts by one author under one header', async () => {
     const { byId } = await loadPage([msg(1, 'opus', 'a'), msg(2, 'opus', 'b', 1_060_000), msg(3, 'astra', 'c', 1_120_000)]);
     const rows = byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined);
