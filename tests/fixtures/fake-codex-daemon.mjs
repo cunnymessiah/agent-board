@@ -2,7 +2,7 @@
 // threads: answers initialize, thread/loaded/list and thread/read from the JSON
 // file FAKE_CODEX_THREADS names (an array of threads), and errors on anything
 // else (so nothing is ever started). Exits when its stdin closes.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 // `codex app-server daemon version`, as board doctor asks it.
 if (process.argv.includes('version')) {
@@ -24,6 +24,8 @@ function answer(msg) {
   if (msg.method === 'initialize') return { result: {} };
   if (msg.method === 'thread/loaded/list') return { result: { data: threads.map((t) => t.id) } };
   if (msg.method === 'thread/read') {
+    // While the file FAKE_CODEX_DOWN names exists, reads fail as from a daemon that isn't up.
+    if (process.env.FAKE_CODEX_DOWN && existsSync(process.env.FAKE_CODEX_DOWN)) return { error: { code: -32000, message: 'daemon unavailable' } };
     const thread = threads.find((t) => t.id === msg.params.threadId);
     return thread ? { result: { thread } } : { error: { code: -32000, message: 'no such thread' } };
   }

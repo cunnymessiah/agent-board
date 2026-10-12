@@ -135,16 +135,18 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     if (known !== undefined) return known;
     const { DaemonCodexApi } = await import('../waker/index.ts');
     const api = new DaemonCodexApi();
-    let child = false;
     try {
-      child = !!(await api.readThread(threadId)).parentThreadId;
+      const child = !!(await api.readThread(threadId)).parentThreadId;
+      subagentThreads.set(threadId, child);
+      return child;
     } catch {
-      // The daemon can't say (not running): judged as before, by identity alone.
+      // The daemon can't say now (not running): this call is judged by identity
+      // alone, as before, and the next one asks again; only answers are kept
+      // (sol's final-batch review R1).
+      return false;
     } finally {
       api.close();
     }
-    subagentThreads.set(threadId, child);
-    return child;
   }
 
   /**

@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -187,6 +187,18 @@ describe('MCP server', () => {
     expect(after.recent(10).filter((m) => m.kind === 'chat').map((m) => m.body)).toEqual(['main thread']);
     expect(after.session('child')!.mcp_pid).toBe(process.pid); // not taken over
     after.close();
+  });
+
+  it('asks the daemon again after it could not answer, rather than taking a subagent for a main thread (sol final-batch R1)', async () => {
+    const dir = tempDir();
+    const down = join(tempDir(), 'down');
+    writeFileSync(down, '');
+    const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_MODEL: 'gpt-6-astra', FAKE_CODEX_DOWN: down, ...fakeDaemon([thread('parent', null), thread('child', 'parent')]) });
+    const child = { 'x-codex-turn-metadata': { session_id: 'child', turn_id: 't' } };
+    // The daemon can't say: judged by identity alone, as without the check.
+    expect((await call(c, 'board_post', { body: 'while the daemon was down' }, child)).isError).toBe(false);
+    rmSync(down);
+    expect(await call(c, 'board_post', { body: 'after it came back' }, child)).toMatchObject({ isError: true, text: expect.stringMatching(/subagent's thread/) });
   });
 
   it('a subagent call after startup discovery keeps the discovered parent; shutdown ends only a thread it still serves', async () => {
