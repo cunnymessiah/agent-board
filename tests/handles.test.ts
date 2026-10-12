@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { HandleMap, deriveHandle, normalizeModel } from '../src/core/index.ts';
+import { Board, HandleMap, deriveHandle, normalizeModel, resolveRoom } from '../src/core/index.ts';
 import { tempDir } from './helpers.ts';
 
 describe('normalizeModel', () => {
@@ -37,6 +38,35 @@ describe('deriveHandle', () => {
 
   it('never returns a reserved handle', () => {
     expect(deriveHandle('acme-user')).toBe('user-agent');
+  });
+});
+
+describe('first-open race on handles.json (astra recheck of kimi #4)', () => {
+  it("a delayed first-time default write can't erase a peer's new model", () => {
+    const dir = tempDir();
+    const env = { BOARD_ROOM_DIR: dir } as NodeJS.ProcessEnv;
+    const original = HandleMap.prototype.createDefaults;
+    let delayed: HandleMap | null = null;
+    // Board A checks that handles.json is missing, then stalls before writing it.
+    HandleMap.prototype.createDefaults = function (this: HandleMap) {
+      delayed = this;
+    };
+    const a = Board.open(resolveRoom(dir, env));
+    HandleMap.prototype.createDefaults = original;
+    try {
+      // Board B opens normally and registers a model the defaults don't have.
+      const b = Board.open(resolveRoom(dir, env));
+      b.registerSession({ sessionId: 's', harness: 'codex', model: 'gpt-7-nova', mcpPid: process.pid, state: 'idle' });
+      b.close();
+      expect(a.handleMap.read()['gpt-7-nova']).toBe('nova');
+      // A's delayed write finally runs, and must not replace B's file.
+      original.call(delayed!);
+      expect(a.handleMap.read()['gpt-7-nova']).toBe('nova');
+      expect(a.handleMap.read()['claude-opus-5-5']).toBe('opus');
+      expect(readdirSync(join(dir, '.board')).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    } finally {
+      a.close();
+    }
   });
 });
 

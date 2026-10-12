@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** Handles that can never belong to an agent. */
@@ -95,7 +95,25 @@ export class HandleMap {
   }
 
   ensure(): void {
-    if (!existsSync(this.path)) this.write(DEFAULT_HANDLES);
+    if (!existsSync(this.path)) this.createDefaults();
+  }
+
+  /**
+   * Creates the file with the defaults unless it exists, atomically: a hard link
+   * fails if the target exists. Another process may have created the file and
+   * added a model between our check and this write, and a replacing write would
+   * erase that mapping (astra's recheck of kimi #4).
+   */
+  createDefaults(): void {
+    const tmp = `${this.path}.${process.pid}.init.tmp`;
+    writeFileSync(tmp, JSON.stringify(DEFAULT_HANDLES, null, 2) + '\n');
+    try {
+      linkSync(tmp, this.path);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    } finally {
+      rmSync(tmp, { force: true });
+    }
   }
 
   /**
