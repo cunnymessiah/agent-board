@@ -60,9 +60,19 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 /** Runs the page script against fake DOM, fetch and EventSource; `/api/post` answers only when released. */
 async function loadPage(
   history: unknown[] = [],
-  opts: { holdEdits?: boolean; holdFiles?: boolean; storageDenied?: boolean; state?: Record<string, unknown>; receipts?: Record<string, string[]> } = {},
+  opts: {
+    holdEdits?: boolean;
+    holdFiles?: boolean;
+    /** Hold history loads after the first, answering each with an empty channel. */
+    holdHistory?: boolean;
+    storageDenied?: boolean;
+    state?: Record<string, unknown>;
+    receipts?: Record<string, string[]>;
+  } = {},
 ) {
   const heldFiles: (() => void)[] = [];
+  const heldHistory: (() => void)[] = [];
+  let historyLoads = 0;
   const byId = new Map<string, El>();
   const document = {
     hidden: false,
@@ -106,7 +116,10 @@ async function loadPage(
       return json({ path: '.board/attachments/20261013-031500-ab12-shot.png' });
     }
     if (url.startsWith('/api/receipts?id=')) return json({ seenBy: ((opts.receipts ?? {}) as Record<string, string[]>)[url.split('=')[1]] ?? [] });
-    if (url.startsWith('/api/messages')) return json(history);
+    if (url.startsWith('/api/messages')) {
+      if (!opts.holdHistory || historyLoads++ === 0) return json(history);
+      return new Promise((resolve) => heldHistory.push(() => resolve(json([]))));
+    }
     if (url === '/api/edit' || url === '/api/delete') {
       const req = JSON.parse(init!.body!);
       edits.push({ url, ...req });
@@ -170,7 +183,7 @@ async function loadPage(
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
   const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
-  return { byId, document, posts, commands, edits, held, heldFiles, uploads, chimes, stored, shownIds, channelButton, emit, streams };
+  return { byId, document, posts, commands, edits, held, heldFiles, heldHistory, uploads, chimes, stored, shownIds, channelButton, emit, streams };
 }
 
 describe('web page messages', () => {
@@ -470,6 +483,20 @@ describe('web page composer', () => {
     posts[0].release({ id: 7, ts: 0, channel: 'general', author: 'user', kind: 'chat', viaSubagent: false, body: 'hello', mentions: [] });
     for (let i = 0; i < 5; i++) await flush();
     expect(shownIds()).toEqual(['7']);
+  });
+
+  it("keeps a message the stream brought while the channel's history was loading (sol project review #3)", async () => {
+    const { emit, heldHistory, shownIds, channelButton } = await loadPage([], { holdHistory: true });
+    channelButton('auth').fire('click');
+    for (let i = 0; i < 5; i++) await flush();
+    const m = { id: 2, ts: 1_000_000, channel: 'auth', author: 'astra', kind: 'chat', viaSubagent: false, body: 'new in auth', mentions: [] };
+    emit('message', m);
+    expect(shownIds()).toEqual(['2']);
+    heldHistory[0](); // the history snapshot, taken before message 2
+    for (let i = 0; i < 5; i++) await flush();
+    expect(shownIds()).toEqual(['2']);
+    emit('message', m); // and a replay of it still shows once
+    expect(shownIds()).toEqual(['2']);
   });
 
   it('does not show a send in a channel the user switched to while it was in flight (web review #1 repro)', async () => {

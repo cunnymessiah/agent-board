@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { Board, NoRoomError, ancestors, resolveRoom } from '../src/core/index.ts';
+import { initHarnesses } from '../src/cli/setup.ts';
+import { Board, NoRoomError, ancestors, resolveRoom, worktreeOf } from '../src/core/index.ts';
 import { tempDir } from './helpers.ts';
 
 function git(cwd: string, ...args: string[]) {
@@ -58,6 +59,29 @@ describe('resolveRoom', () => {
     expect(linked.root).toBe(main.root);
     expect(linked.id).toBe(main.id);
     expect(main.root.toLowerCase()).toBe(repo.toLowerCase());
+  });
+
+  it('board init in a linked worktree sets up that worktree, on the shared board (sol project review #4)', () => {
+    const base = tempDir();
+    const repo = join(base, 'repo');
+    const wt = join(base, 'wt');
+    execFileSync('git', ['init', '-q', repo]);
+    git(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    git(repo, 'worktree', 'add', '-q', wt, '-b', 'feature');
+    mkdirSync(join(wt, 'sub'));
+
+    const room = resolveRoom(join(wt, 'sub'), {});
+    expect(room.root.toLowerCase()).toBe(repo.toLowerCase()); // the board is the repo's
+    const dest = worktreeOf(room, join(wt, 'sub'));
+    expect(dest.toLowerCase()).toBe(wt.toLowerCase());
+    expect(worktreeOf(room, repo).toLowerCase()).toBe(repo.toLowerCase());
+    expect(worktreeOf(room, tempDir())).toBe(room.root); // another repo, or none: the room's
+
+    initHarnesses(room, ['claude', 'codex', 'opencode'], dest);
+    for (const f of ['.mcp.json', '.claude/settings.local.json', '.codex/hooks.json', 'opencode.json', 'AGENTS.md', 'CLAUDE.md']) {
+      expect(existsSync(join(wt, f)), f).toBe(true);
+      expect(existsSync(join(repo, f)), f).toBe(false);
+    }
   });
 
   it('BOARD_ROOM_DIR overrides', () => {

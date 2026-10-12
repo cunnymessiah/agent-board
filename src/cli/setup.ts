@@ -203,23 +203,24 @@ function codexHasBoard(env: NodeJS.ProcessEnv = process.env): boolean {
 
 /**
  * Sets up harnesses in a room: what `board init --claude --codex --opencode`
- * and the web view's /init do. Returns what to tell the user: the files it
- * wrote, then what to do next for each harness.
+ * and the web view's /init do. Their configs go in `dest`, the worktree they
+ * run in (see worktreeOf); the board stays the room's. Returns what to tell the
+ * user: the files it wrote, then what to do next for each harness.
  */
-export function initHarnesses(room: Room, which: readonly HarnessName[], entry: string = CLI_ENTRY): string[] {
+export function initHarnesses(room: Room, which: readonly HarnessName[], dest: string = room.root, entry: string = CLI_ENTRY): string[] {
   const lines: string[] = [];
   if (which.includes('claude')) {
-    for (const f of installClaude(room.root, entry, room.gitCommonDir)) lines.push(`Wrote ${f}`);
+    for (const f of installClaude(dest, entry, room.gitCommonDir)) lines.push(`Wrote ${f}`);
     lines.push('Claude Code: restart it in this repo (and approve the board MCP server) to load the hooks.');
   }
   if (which.includes('codex')) {
-    const r = installCodex(room.root, entry);
+    const r = installCodex(dest, entry);
     for (const f of r.files) lines.push(`Wrote ${f}`);
     if (!codexHasBoard()) lines.push(`Codex: add the board MCP server once (it's per user, not per repo):\n  ${r.mcpCommand}`);
     lines.push('Codex: restart it in this repo and trust the board hooks once with /hooks.');
   }
   if (which.includes('opencode')) {
-    for (const f of installOpencode(room.root, entry, room.gitCommonDir)) lines.push(`Wrote ${f}`);
+    for (const f of installOpencode(dest, entry, room.gitCommonDir)) lines.push(`Wrote ${f}`);
     lines.push('OpenCode: picks up the board MCP server from opencode.json; a session joins at its first prompt.');
   }
   return lines;

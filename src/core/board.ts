@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -112,6 +113,8 @@ export interface ReadResult {
 export interface WakeItem {
   message: MessageRow;
   attempts: number;
+  /** The claimWakes call that took it; releaseWakes finds it by this. */
+  claim?: string;
 }
 
 export interface WhoRow {
@@ -567,8 +570,8 @@ export class Board {
       .run({ $from: from, $to: to });
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO deliveries (message_id, handle, status, via, attempts, updated)
-         SELECT message_id, ?, status, via, attempts, ? FROM deliveries
+        `INSERT OR IGNORE INTO deliveries (message_id, handle, status, via, attempts, claim, updated)
+         SELECT message_id, ?, status, via, attempts, claim, ? FROM deliveries
          WHERE handle = ? AND ${unread}`,
       )
       .run(to, this.now(), from);
@@ -655,6 +658,12 @@ export class Board {
       if (!this.sessions().some((x) => x.handle === from)) {
         this.moveInbox(from, to);
         this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(from);
+        // Its past pings still count toward the loop and rate budgets: the budget
+        // queries take a deleted handle for an agent, and the rate limit follows
+        // the author's earlier names (sol's project review #1).
+        this.db.prepare('DELETE FROM handle_renames WHERE old = ?').run(to);
+        this.db.prepare('UPDATE handle_renames SET handle = ? WHERE handle = ?').run(to, from);
+        this.db.prepare('INSERT OR REPLACE INTO handle_renames (old, handle) VALUES (?, ?)').run(from, to);
       }
       if (live.length) this.system(`${from} is now ${to} (renamed in handles.json).`);
       return { from, to };
@@ -870,14 +879,18 @@ export class Board {
     this.setMeta('human_prompt_after', String(row.id ?? 0));
   }
 
+  // The budgets below count past pings by who sent and received them. A handle
+  // with no row any more was an agent's, renamed away (only those are deleted),
+  // so it still counts as an agent (sol's project review #1).
+
   private agentPingsSince(messageId: number): number {
     const row = this.db
       .prepare(
         `SELECT COUNT(*) AS n FROM deliveries d
          JOIN messages m ON m.id = d.message_id
-         JOIN handles a ON a.handle = m.author
-         JOIN handles t ON t.handle = d.handle
-         WHERE a.kind = 'agent' AND t.kind = 'agent' AND d.status != 'suppressed' AND m.id > ?`,
+         LEFT JOIN handles a ON a.handle = m.author
+         LEFT JOIN handles t ON t.handle = d.handle
+         WHERE COALESCE(a.kind, 'agent') = 'agent' AND COALESCE(t.kind, 'agent') = 'agent' AND d.status != 'suppressed' AND m.id > ?`,
       )
       .get(messageId) as { n: number };
     return row.n;
@@ -888,10 +901,11 @@ export class Board {
       .prepare(
         `SELECT COUNT(*) AS n FROM deliveries d
          JOIN messages m ON m.id = d.message_id
-         JOIN handles t ON t.handle = d.handle
-         WHERE m.author = ? AND m.ts > ? AND t.kind = 'agent' AND d.status != 'suppressed'`,
+         LEFT JOIN handles t ON t.handle = d.handle
+         WHERE (m.author = $a OR m.author IN (SELECT old FROM handle_renames WHERE handle = $a))
+           AND m.ts > $since AND COALESCE(t.kind, 'agent') = 'agent' AND d.status != 'suppressed'`,
       )
-      .get(author, this.now() - 3_600_000) as { n: number };
+      .get({ $a: author, $since: this.now() - 3_600_000 }) as { n: number };
     return row.n;
   }
 
@@ -977,8 +991,8 @@ export class Board {
       if (loopTripped && this.getMeta('loop_notice_after') !== String(lastHuman)) {
         const agents = this.db
           .prepare(
-            `SELECT DISTINCT m.author AS a FROM messages m JOIN handles h ON h.handle = m.author
-             WHERE h.kind = 'agent' AND m.id > ? ORDER BY m.id`,
+            `SELECT DISTINCT m.author AS a FROM messages m LEFT JOIN handles h ON h.handle = m.author
+             WHERE COALESCE(h.kind, 'agent') = 'agent' AND m.id > ? ORDER BY m.id`,
           )
           .all(lastHuman) as { a: string }[];
         const names = agents.map((r) => r.a);
@@ -1243,13 +1257,14 @@ export class Board {
         )
         .all(handle, resendBefore) as { message_id: number; attempts: number }[];
       const claim = this.db.prepare(
-        `UPDATE deliveries SET status = 'sent', via = ?, attempts = attempts + 1, updated = ?
+        `UPDATE deliveries SET status = 'sent', via = ?, attempts = attempts + 1, claim = ?, updated = ?
          WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent')`,
       );
+      const token = randomUUID();
       const items: WakeItem[] = [];
       for (const r of rows) {
-        if (claim.run(via, this.now(), r.message_id, handle).changes === 1) {
-          items.push({ message: this.message(r.message_id)!, attempts: r.attempts + 1 });
+        if (claim.run(via, token, this.now(), r.message_id, handle).changes === 1) {
+          items.push({ message: this.message(r.message_id)!, attempts: r.attempts + 1, claim: token });
         }
       }
       return items;
@@ -1293,14 +1308,19 @@ export class Board {
     return stale.length;
   }
 
-  /** Returns claimed wakes to `pending` (or `failed` after 3 attempts) when sending them failed. */
+  /**
+   * Returns claimed wakes to `pending` (or `failed` after 3 attempts) when sending
+   * them failed. Each is found by its claim, wherever a model switch or rename has
+   * moved it since, and only while no later claim has taken it (sol's project
+   * review #2). An item without a claim is found under `handle`.
+   */
   releaseWakes(handle: string, items: WakeItem[]): void {
     const stmt = this.db.prepare(
-      `UPDATE deliveries SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END, updated = ?
-       WHERE message_id = ? AND handle = ? AND status = 'sent'`,
+      `UPDATE deliveries SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END, updated = $now
+       WHERE message_id = $id AND status = 'sent' AND (claim = $claim OR ($claim IS NULL AND handle = $handle))`,
     );
     this.tx(() => {
-      for (const i of items) stmt.run(this.now(), i.message.id, handle);
+      for (const i of items) stmt.run({ $now: this.now(), $id: i.message.id, $claim: i.claim ?? null, $handle: handle });
     });
   }
 

@@ -368,6 +368,65 @@ describe('numbered handles are temporary', () => {
     expect(board.post({ author: 'astra', body: '@opus three' }).targets[0]).toMatchObject({ status: 'suppressed', reason: 'loop-breaker' });
   });
 
+  it('keeps loop and rate accounting for pings to a handle renamed away (sol project review #1)', () => {
+    for (const limits of [{ loopLimit: 2, rateLimit: 100 }, { loopLimit: 100, rateLimit: 2 }]) {
+      const { board } = tempBoard({ limits });
+      join_(board, 'claude-opus-5-5');
+      board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      board.post({ author: 'opus', body: '@astra one' });
+      board.post({ author: 'opus', body: '@astra two' });
+      board.read('astra');
+      const reason = limits.loopLimit === 2 ? 'loop-breaker' : 'rate-limit';
+      expect(board.post({ author: 'opus', body: '@astra three' }).targets[0]).toMatchObject({ status: 'suppressed', reason });
+      board.renameModelHandle('gpt-6-astra', 'star');
+      expect(board.post({ author: 'opus', body: '@star four' }).targets[0]).toMatchObject({ status: 'suppressed', reason });
+    }
+  });
+
+  it('keeps loop and rate accounting for pings sent under a name renamed away, through renames back', () => {
+    for (const limits of [{ loopLimit: 2, rateLimit: 100 }, { loopLimit: 100, rateLimit: 2 }]) {
+      const { board } = tempBoard({ limits });
+      join_(board, 'claude-opus-5-5');
+      board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      board.post({ author: 'astra', body: '@opus one' });
+      board.renameModelHandle('gpt-6-astra', 'star');
+      board.post({ author: 'star', body: '@opus two' });
+      board.renameModelHandle('gpt-6-astra', 'nova');
+      const reason = limits.loopLimit === 2 ? 'loop-breaker' : 'rate-limit';
+      expect(board.post({ author: 'nova', body: '@opus three' }).targets[0]).toMatchObject({ status: 'suppressed', reason });
+      board.renameModelHandle('gpt-6-astra', 'astra');
+      expect(board.post({ author: 'astra', body: '@opus four' }).targets[0]).toMatchObject({ status: 'suppressed', reason });
+    }
+  });
+
+  it('gives a failed wake back after a model switch moved it, but never undoes a later claim (sol project review #2)', () => {
+    const { board, clock } = tempBoard();
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.post({ author: 'user', body: '@astra review' });
+    board.releaseWakes('astra', board.claimWakes('astra', 'waker')); // a first failed attempt
+    const second = board.claimWakes('astra', 'waker');
+    expect(second).toHaveLength(1);
+    board.setSessionModel('a', 'gpt-6.1-sol'); // the prompt hook moves the claimed wake to sol
+    board.releaseWakes('astra', second); // the waker still knows it as astra's
+    expect(board.claimableCount('sol')).toBe(1);
+    board.releaseWakes('sol', board.claimWakes('sol', 'waker'));
+    expect(board.failedDeliveries()).toHaveLength(1); // its third attempt failed, and doctor lists it
+  });
+
+  it('an earlier claim failing late never undoes the resend that took over', () => {
+    const { board, clock } = tempBoard();
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.post({ author: 'user', body: '@astra review' });
+    const first = board.claimWakes('astra', 'waker');
+    clock.t += 121_000;
+    const resend = board.claimWakes('astra', 'waker');
+    expect(resend).toHaveLength(1);
+    board.releaseWakes('astra', first);
+    expect(board.claimableCount('astra')).toBe(0); // still the resend's
+    board.releaseWakes('astra', resend);
+    expect(board.claimableCount('astra')).toBe(1);
+  });
+
   it('a numbered handle drops out of the roster once its session is offline', () => {
     const { board } = tempBoard();
     board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });

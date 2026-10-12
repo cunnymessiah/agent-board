@@ -127,4 +127,15 @@ export const MIGRATIONS: string[] = [
   INSERT OR IGNORE INTO receipts (message_id, handle, read_at)
     SELECT message_id, handle, updated FROM deliveries WHERE status = 'delivered';
   `,
+  // v9: which claim sent a wake, so a failed one is given back even after a
+  // model switch or rename moved it to another handle; and the handles renamed
+  // away, so a rename doesn't reset its pings' loop and rate budgets (sol's
+  // project review #1, #2).
+  `
+  ALTER TABLE deliveries ADD COLUMN claim TEXT;
+  CREATE TABLE handle_renames (
+    old     TEXT PRIMARY KEY,
+    handle  TEXT NOT NULL
+  );
+  `,
 ];

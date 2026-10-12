@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { Board, BoardError, NoRoomError, formatPost, formatProfile, formatWho, pidAlive, renderMessage, resolveRoom } from '../core/index.ts';
+import { Board, BoardError, NoRoomError, formatPost, formatProfile, formatWho, pidAlive, renderMessage, resolveRoom, worktreeOf } from '../core/index.ts';
 
 const USAGE = `board - a chat board for coding agents working on one repo
 
@@ -159,7 +159,8 @@ function doctor(): number {
   }
   lines.push(`Waker:       ${wakerPid && pidAlive(Number(wakerPid)) ? `running (pid ${wakerPid}); log in .board/waker.log` : codexSessions.length ? 'not running; it starts with the next Codex hook or board MCP server, or run `board waker`' : 'not running (no Codex sessions yet)'}`);
   const oc = readServiceInfo();
-  const ocConfig = ['opencode.json', 'opencode.jsonc'].find((f) => existsSync(join(room.root, f)) && readFileSync(join(room.root, f), 'utf8').includes('"board"'));
+  const tree = worktreeOf(room);
+  const ocConfig = ['opencode.json', 'opencode.jsonc'].find((f) => existsSync(join(tree, f)) && readFileSync(join(tree, f), 'utf8').includes('"board"'));
   lines.push(`OpenCode:    ${ocConfig ? `board MCP server in ${ocConfig}` : 'not installed (board init --opencode)'}`);
   lines.push(
     `             service ${oc && pidAlive(oc.pid) ? `running (pid ${oc.pid}, ${oc.url}); wakes go through it` : `not running (no live service in ${serviceFile()}); OpenCode starts it when it opens`}`,
@@ -184,7 +185,7 @@ export async function main(argv: string[]): Promise<number> {
         console.log(`Handles: ${board.handles().map((h) => '@' + h.handle).join(', ')}. Edit ${board.handleMap.path} to rename.`);
         const { HARNESSES, initHarnesses } = await import('./setup.ts');
         const which = HARNESSES.filter((h) => rest.includes(`--${h}`));
-        for (const line of initHarnesses(board.room, which)) console.log(line);
+        for (const line of initHarnesses(board.room, which, worktreeOf(board.room))) console.log(line);
         return 0;
       }
       case 'post': {

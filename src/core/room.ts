@@ -91,6 +91,29 @@ export function resolveRoom(cwd: string = process.cwd(), env: NodeJS.ProcessEnv 
 }
 
 /**
+ * Where harness configs go for a command run in `cwd`: the worktree it is in,
+ * when that belongs to the room's repo, else the room's root. The board is shared
+ * by every worktree of a repo, but Claude Code, Codex and OpenCode read their
+ * configs from the worktree they run in (sol's project review #4).
+ */
+export function worktreeOf(room: Room, cwd: string = process.cwd()): string {
+  if (!room.gitCommonDir) return room.root;
+  try {
+    const [top, common] = execFileSync('git', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    })
+      .trim()
+      .split(/\r?\n/);
+    return top && common && realpathSync(common) === realpathSync(room.gitCommonDir) ? realpathSync(top) : room.root;
+  } catch {
+    return room.root;
+  }
+}
+
+/**
  * Adds `pattern` (rooted at the repo, like `/.board/`) to the repo's
  * `info/exclude`, which git honours like .gitignore without the file being
  * committed. No-op outside git or when the pattern is already there.

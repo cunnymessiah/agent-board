@@ -912,6 +912,10 @@ ${SPRITE}
     const res = await fetch('/api/messages?channel=' + encodeURIComponent(name));
     const list = res.ok ? await res.json() : [];
     if (channel !== name) return; // switched again while this loaded
+    // The stream appends this channel's new messages while its history loads;
+    // keep those the snapshot is too old to have (sol's project review #3).
+    const last = list.length ? list[list.length - 1].id : 0;
+    const arrived = msgs.filter((m) => m.channel === name && m.id > last);
     const log = el('log');
     log.replaceChildren();
     hasStart = list.length < HISTORY;
@@ -921,7 +925,7 @@ ${SPRITE}
     prev = null;
     missed = 0;
     showJump();
-    for (const m of current(list)) append(m, true);
+    for (const m of current(list.concat(arrived))) append(m, true);
     restoreDrafts();
     log.scrollTop = log.scrollHeight;
   }

@@ -1,5 +1,5 @@
 import { HARNESSES, type HarnessName, initHarnesses } from '../cli/setup.ts';
-import { type Board, BoardError, formatProfile, formatWho, normalizeChannel } from '../core/index.ts';
+import { type Board, BoardError, formatProfile, formatWho, normalizeChannel, worktreeOf } from '../core/index.ts';
 
 /**
  * Slash commands typed in the web view's composer: the admin side of the board
@@ -207,7 +207,9 @@ function run(board: Board, input: string, current: string): CommandResult {
       if (!which.length || unknown.length) {
         throw new BoardError(`${unknown.length ? `Unknown harness ${unknown.join(', ')}. ` : ''}Usage: /init ${HARNESSES.join(' ')} (any of them).`);
       }
-      return { text: shortenWritten(initHarnesses(board.room, which as HarnessName[]), board.room.root).join('\n') };
+      // Into the worktree `board web` was started in, which serves the whole repo's board.
+      const dest = worktreeOf(board.room);
+      return { text: shortenWritten(initHarnesses(board.room, which as HarnessName[], dest), dest).join('\n') };
     }
 
     default:
