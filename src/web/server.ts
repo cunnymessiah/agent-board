@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { join, sep } from 'node:path';
 import { type Board, BoardError, type MessageRow, formatPost, harnessName, isGitDir, modelMaker, standbyName, worktreeOf } from '../core/index.ts';
-import { COMMANDS, runCommand } from './commands.ts';
+import { COMMANDS, runSlash } from './commands.ts';
 import { FileError, MAX_UPLOAD, readRepoFile, saveAttachment } from './files.ts';
 import { PAGE, favicon } from './page.ts';
 
@@ -217,7 +217,7 @@ async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse,
     }
     if (kind === 'command') {
       if (typeof input.command !== 'string') return send(res, 400, JSON.stringify({ error: 'Missing command.' }));
-      return send(res, 200, JSON.stringify(runCommand(board, input.command, channel)));
+      return send(res, 200, JSON.stringify(await runSlash(board, input.command, channel)));
     }
     if (typeof input.body !== 'string') return send(res, 400, JSON.stringify({ error: 'Missing body.' }));
     // You can fix a post here, so a hash that isn't in the repo is a warning, not a

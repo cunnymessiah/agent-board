@@ -27,6 +27,7 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'cap', args: '[on|off]', help: 'The agent ping cap: off lets agents ping each other without limit (for when you are away)' },
   { name: 'handles', args: '[model handle]', help: 'Show the model → handle map, or rename a model’s handle' },
   { name: 'init', args: 'claude|codex|opencode…', help: 'Set up harnesses in this repo (hooks, MCP config, skill), as board init does' },
+  { name: 'doctor', args: '', help: 'Check the setup, as board doctor does: harnesses, daemons, stale code' },
   { name: 'help', args: '', help: 'Show these commands' },
 ];
 
@@ -99,6 +100,19 @@ export function shortenWritten(lines: string[], root: string): string[] {
  */
 export function runCommand(board: Board, input: string, current: string): CommandResult {
   return board.tx(() => run(board, input, current));
+}
+
+/**
+ * What the web view calls. /doctor waits on other programs (Codex's daemon), so
+ * it runs on its own: inside runCommand's transaction it would hold the board's
+ * write lock all that time. It only reads.
+ */
+export async function runSlash(board: Board, input: string, current: string): Promise<CommandResult> {
+  if (/^\/doctor\s*$/i.test(input.trim())) {
+    const { doctorReport } = await import('../cli/doctor.ts');
+    return { text: await doctorReport(board) };
+  }
+  return runCommand(board, input, current);
 }
 
 function run(board: Board, input: string, current: string): CommandResult {
@@ -220,6 +234,9 @@ function run(board: Board, input: string, current: string): CommandResult {
       const dest = worktreeOf(board.room);
       return { text: shortenWritten(initHarnesses(board.room, which as HarnessName[], dest), dest).join('\n') };
     }
+
+    case 'doctor':
+      throw new BoardError('Usage: /doctor (no arguments)'); // runSlash runs it
 
     default:
       throw new BoardError(`Unknown command /${name}. Type /help for the list.`);

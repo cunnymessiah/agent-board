@@ -4,6 +4,12 @@
 // else (so nothing is ever started). Exits when its stdin closes.
 import { readFileSync } from 'node:fs';
 
+// `codex app-server daemon version`, as board doctor asks it.
+if (process.argv.includes('version')) {
+  console.log(JSON.stringify({ status: 'running', cliVersion: '9.9.9', appServerVersion: '9.9.9' }));
+  process.exit(0);
+}
+
 const threads = JSON.parse(readFileSync(process.env.FAKE_CODEX_THREADS, 'utf8'));
 let buf = Buffer.alloc(0);
 let upgraded = false;

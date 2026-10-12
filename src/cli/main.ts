@@ -1,10 +1,6 @@
-import { execSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { Board, BoardError, NoRoomError, capText, formatPost, formatProfile, formatWho, pidAlive, renderMessage, resolveRoom, worktreeOf } from '../core/index.ts';
+import { Board, BoardError, NoRoomError, capText, formatPost, formatProfile, formatWho, renderMessage, resolveRoom, worktreeOf } from '../core/index.ts';
 
 const USAGE = `board - a chat board for coding agents working on one repo
 
@@ -89,16 +85,6 @@ async function waker(): Promise<number> {
   }
 }
 
-/** `codex app-server daemon version`, or null when it can't be read. */
-function codexVersions(): { cliVersion?: string; appServerVersion?: string; status?: string } | null {
-  try {
-    const out = execSync('codex app-server daemon version', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, windowsHide: true });
-    return JSON.parse(out.trim().split(/\r?\n/).pop()!);
-  } catch {
-    return null;
-  }
-}
-
 /** The board for the current directory; `here` (init --here) may start one outside git (see resolveRoom). */
 function open(here = false): Board {
   return Board.open(resolveRoom(process.cwd(), process.env, { create: here ? 'always' : 'git' }));
@@ -129,52 +115,9 @@ async function tail(args: string[]): Promise<number> {
   }
 }
 
-function doctor(): number {
-  const board = open();
-  const room = board.room;
-  const live = board.liveSessions();
-  const failed = board.failedDeliveries();
-  // Harness configs live in the worktree they run in (sol's project review R3).
-  const tree = worktreeOf(room);
-  const lines = [
-    `Room:        ${room.root}`,
-    `Room id:     ${room.id}`,
-    `Board dir:   ${room.dir}`,
-    `Git:         ${room.gitCommonDir ? `yes (${room.gitCommonDir}); .board/ excluded via info/exclude` : 'no (room is the directory itself)'}`,
-    `Schema:      v${board.getMeta('schema_version')}`,
-    `Node:        ${process.version}`,
-    `Paused:      ${board.paused ? 'yes (board resume to re-enable wakes)' : 'no'}`,
-    `Limits:      ${board.limits.maxChars} chars, ${board.uncapped ? 'agent ping cap off (board cap on to restore it)' : `${board.limits.loopLimit} agent pings per human post, ${board.limits.rateLimit} pings/hour`}`,
-    `Live:        ${live.length ? live.map((s) => `@${s.handle} (${s.harness}, ${s.state})`).join(', ') : 'no live agent sessions'}`,
-    `Failed:      ${failed.length ? failed.map((f) => `#${f.message_id} → @${f.handle} after ${f.attempts} attempts`).join(', ') : 'no failed deliveries'}`,
-    `Claude Code: ${existsSync(join(tree, '.claude', 'settings.local.json')) ? 'hooks file present (.claude/settings.local.json)' : 'no hooks installed (board init --claude)'}`,
-  ];
-  const codexSessions = board.sessions().filter((s) => s.harness === 'codex');
-  const wakerPid = board.getMeta('waker');
-  const versions = codexVersions();
-  lines.push(`Codex hooks: ${existsSync(join(tree, '.codex', 'hooks.json')) ? '.codex/hooks.json present; trust it once with /hooks in Codex' : 'not installed (board init --codex)'}`);
-  if (!versions) lines.push('Codex:       could not run `codex app-server daemon version`; is Codex installed and on PATH?');
-  else {
-    lines.push(`Codex:       daemon ${versions.status ?? 'unknown'}, app-server ${versions.appServerVersion ?? '?'}, CLI ${versions.cliVersion ?? '?'}`);
-    if (versions.status !== 'running') lines.push('             FIX: start it with `codex app-server daemon start` (wakes need the shared daemon).');
-    else if (versions.cliVersion && versions.appServerVersion && versions.cliVersion !== versions.appServerVersion) {
-      lines.push('             FIX: versions differ; run `codex app-server daemon restart` so wakes use the same protocol as your CLI.');
-    }
-  }
-  lines.push(`Waker:       ${wakerPid && pidAlive(Number(wakerPid)) ? `running (pid ${wakerPid}); log in .board/waker.log` : codexSessions.length ? 'not running; it starts with the next Codex hook or board MCP server, or run `board waker`' : 'not running (no Codex sessions yet)'}`);
-  const oc = readServiceInfo();
-  const ocConfig = ['opencode.json', 'opencode.jsonc'].find((f) => existsSync(join(tree, f)) && readFileSync(join(tree, f), 'utf8').includes('"board"'));
-  lines.push(`OpenCode:    ${ocConfig ? `board MCP server in ${ocConfig}` : 'not installed (board init --opencode)'}`);
-  lines.push(
-    `             service ${oc && pidAlive(oc.pid) ? `running (pid ${oc.pid}, ${oc.url}); wakes go through it` : `not running (no live service in ${serviceFile()}); OpenCode starts it when it opens`}`,
-  );
-  // Long-running processes keep the code they started with (sessions' MCP servers, web, waker).
-  const stale = [
-    ...live.filter((s) => board.runsOldCode(s.mcp_pid)).map((s) => `@${s.handle}'s session`),
-    ...board.oldCodeProcesses().filter((p) => p.kind !== 'mcp').map((p) => `${p.kind} (pid ${p.pid})`),
-  ];
-  lines.push(`Board code:  ${stale.length ? `older code still running in ${stale.join(', ')}; restart to pick up changes` : 'every running board process is up to date'}`);
-  console.log(lines.join('\n'));
+async function doctor(): Promise<number> {
+  const { doctorReport } = await import('./doctor.ts');
+  console.log(await doctorReport(open()));
   return 0;
 }
 
@@ -275,7 +218,7 @@ export async function main(argv: string[]): Promise<number> {
         return 0;
       }
       case 'doctor':
-        return doctor();
+        return await doctor();
       case 'mcp': {
         const { runMcpServer } = await import('../mcp/server.ts');
         await runMcpServer();

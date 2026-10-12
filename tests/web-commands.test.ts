@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Board } from '../src/core/index.ts';
 import { CLI_ENTRY } from '../src/cli/setup.ts';
-import { COMMANDS, runCommand, shortenWritten } from '../src/web/commands.ts';
+import { COMMANDS, runCommand, runSlash, shortenWritten } from '../src/web/commands.ts';
 import { tempBoard } from './helpers.ts';
 
 describe('web slash commands', () => {
@@ -74,6 +76,29 @@ describe('web slash commands', () => {
       'Wrote .codex/hooks.json',
       lines[1], // absolute, so it works from any project
     ]);
+  });
+
+  it('/doctor checks the setup, outside any transaction', async () => {
+    const { board } = tempBoard();
+    const fixture = fileURLToPath(new URL('./fixtures/fake-codex-daemon.mjs', import.meta.url));
+    const prev = process.env.BOARD_CODEX_BIN;
+    process.env.BOARD_CODEX_BIN = `"${process.execPath}" "${fixture}"`; // never the real codex
+    try {
+      // Another connection can write while it waits on Codex: it holds no lock.
+      const pending = runSlash(board, '/doctor', 'general');
+      const other = Board.open(board.room);
+      other.post({ author: 'user', body: 'still writable' });
+      other.close();
+      const text = (await pending).text;
+      expect(text).toMatch(/^Room: {8}/);
+      expect(text).toMatch(/Codex: {7}daemon running, app-server 9\.9\.9, CLI 9\.9\.9/);
+      expect(text).toMatch(/Board code: /);
+    } finally {
+      if (prev === undefined) delete process.env.BOARD_CODEX_BIN;
+      else process.env.BOARD_CODEX_BIN = prev;
+    }
+    expect(() => runCommand(board, '/doctor now', 'general')).toThrow(/Usage: \/doctor/);
+    expect((await runSlash(board, '/help', 'general')).text).toContain('/doctor');
   });
 
   it('/cap shows, lifts and restores the agent ping cap', () => {
