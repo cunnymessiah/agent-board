@@ -1629,13 +1629,10 @@ ${SPRITE}
     svg.append(svgNode('path', { d: lifted ? INFINITY : SHIELD, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
     b.replaceChildren(svg);
   }
-  el('cap').addEventListener('click', async () => {
-    const lift = !state.uncapped;
-    if (await command(lift ? '/cap off' : '/cap on')) {
-      state.uncapped = lift; // the stream's next state agrees; show it now
-      renderState();
-    }
-  });
+  // The button and banner follow the stream's state, which arrives within a poll:
+  // setting them from this command's answer let a late answer undo a newer
+  // change made elsewhere (sol's ping-cap review #1).
+  el('cap').addEventListener('click', () => command(state.uncapped ? '/cap on' : '/cap off'));
 
   function audioContext() {
     if (!audio && typeof AudioContext !== 'undefined') audio = new AudioContext();
