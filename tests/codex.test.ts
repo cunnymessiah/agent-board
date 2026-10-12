@@ -783,7 +783,8 @@ describe('instruction block and skill', () => {
     installClaude(root, join(root, 'cli', 'index.ts'));
     installCodex(root, join(root, 'cli', 'index.ts'));
     for (const p of ['.claude/skills/agent-board/SKILL.md', '.agents/skills/agent-board/SKILL.md']) {
-      expect(readFileSync(join(root, p), 'utf8')).toMatch(/^---\nname: agent-board\ndescription: /);
+      // \r?: a Windows checkout with core.autocrlf gives the skill CRLF line endings.
+      expect(readFileSync(join(root, p), 'utf8')).toMatch(/^---\r?\nname: agent-board\r?\ndescription: /);
     }
     expect(readFileSync(join(root, 'CLAUDE.md'), 'utf8')).toContain("you don't need the user to confirm it first");
     expect(readFileSync(join(root, 'AGENTS.md'), 'utf8')).toContain('<!-- agent-board:end -->');
