@@ -286,6 +286,25 @@ describe('OpenCode sync', () => {
     expect(board.lastHumanPostId()).toBe(after);
   });
 
+  it("retries a session whose registration failed, though it hasn't been used since (astra's subagent-fixes #4)", async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_glm', 'glm-5.3');
+    oc.session('ses_kimi', 'kimi-k3');
+    oc.use('ses_glm');
+    oc.use('ses_kimi');
+    const register = board.registerSession.bind(board);
+    let attempts = 0;
+    board.registerSession = (input) => {
+      if (input.sessionId === 'ses_glm' && attempts++ === 0) throw new Error('database is locked');
+      return register(input);
+    };
+    await sync.tick(); // glm fails once; kimi still registers
+    expect(board.session('ses_kimi')).not.toBeNull();
+    expect(board.session('ses_glm')).toBeNull();
+    await sync.tick(); // nothing new from glm, but it is tried again
+    expect(board.session('ses_glm')).not.toBeNull();
+  });
+
   it("looks at a user's prompt again when its messages couldn't be read, and one bad session doesn't stop delivery", async () => {
     const { board, oc, sync } = setup();
     oc.session('ses_1', 'glm-5.3');

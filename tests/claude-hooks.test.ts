@@ -313,14 +313,22 @@ describe('board init --claude', () => {
     expect(Object.keys(settings.hooks).sort()).toEqual(['PostModelSwitch', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
   });
 
-  it("keeps a user's own hook that only ends like ours", () => {
+  it("keeps a user's own hooks that only end like ours, and replaces another checkout's", () => {
     const root = tempDir();
     mkdirSync(join(root, '.claude'));
-    const mine = 'node /opt/dashboard hook stop';
-    writeFileSync(join(root, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: mine }] }] } }));
+    // Another checkout of the board: its CLI sits beside the board core.
+    const other = join(tempDir(), 'src');
+    mkdirSync(join(other, 'cli'), { recursive: true });
+    mkdirSync(join(other, 'core'));
+    writeFileSync(join(other, 'cli', 'setup.ts'), '');
+    writeFileSync(join(other, 'core', 'board.ts'), '');
+    const theirs = `node "${join(other, 'cli', 'index.ts').replace(/\\/g, '/')}" hook stop`;
+    const mine = ['node /opt/dashboard hook stop', 'node "C:/my-project/tools/cli/index.js" hook stop']; // astra's subagent-fixes #5
+    const hooks = [...mine, theirs].map((command) => ({ type: 'command', command }));
+    writeFileSync(join(root, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: [{ hooks }] } }));
     installClaude(root, join(root, 'cli', 'index.ts'));
     const settings = JSON.parse(readFileSync(join(root, '.claude', 'settings.local.json'), 'utf8'));
-    expect(settings.hooks.Stop[0].hooks[0].command).toBe(mine);
+    expect(settings.hooks.Stop[0].hooks.map((h: any) => h.command)).toEqual(mine);
   });
 
   it('refuses config of an unexpected shape, before writing anything, rather than overwrite it', () => {

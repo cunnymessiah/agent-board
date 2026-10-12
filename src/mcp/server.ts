@@ -132,10 +132,11 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const { registerThread } = await import('./codex-session.ts');
     const api = new DaemonCodexApi();
     try {
-      // A subagent's thread speaks for the session that started it: register the
-      // root thread, never the child as a numbered handle of its own (as discovery does).
-      let thread = await api.readThread(threadId);
-      for (let depth = 0; thread.parentThreadId && depth < 5; depth++) thread = await api.readThread(thread.parentThreadId);
+      // A subagent's thread is never adopted: not as a numbered handle of its own,
+      // nor as its parent, whose owner and lifecycle belong to the parent's own
+      // board server (astra's subagent-fixes #3). Subagents stay off the board,
+      // and discovery skips child threads the same way.
+      const thread = await api.readThread(threadId);
       if (thread.parentThreadId) return null;
       const s = registerThread(b, thread, process.pid, process.ppid);
       if (!s) return null;

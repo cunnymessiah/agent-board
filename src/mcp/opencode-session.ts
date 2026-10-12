@@ -187,7 +187,15 @@ export class OpencodeSync {
       const peer = byId.get(peerId);
       return active.has(peerId) || (!!peer && activity(peer) > activity(s));
     };
-    const row = registerOpencodeSession(this.board, s, { servicePid: this.api.pid, mcpPid: this.mcpPid, state: running ? 'working' : 'idle', keep });
+    let row;
+    try {
+      row = registerOpencodeSession(this.board, s, { servicePid: this.api.pid, mcpPid: this.mcpPid, state: running ? 'working' : 'idle', keep });
+    } catch (e) {
+      // Not registered: its activity isn't seen yet, so the next tick tries again
+      // (astra's subagent-fixes #4).
+      this.seen.set(s.id, before);
+      throw e;
+    }
     if (row && s.time.updated > before.updated && !(await this.noteHumanPrompts(s.id, before.updated))) {
       // Look at these prompts again next tick rather than miss one.
       this.seen.set(s.id, { ...this.seen.get(s.id)!, updated: before.updated });

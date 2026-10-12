@@ -278,9 +278,11 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
           // worktree's. A board kept in a git dir (bare repo, submodule) serves
           // only its own files, never git's.
           const path = url.searchParams.get('path') ?? '';
-          const boardPath = /^\.board[\\/]/.test(path.trim());
-          if (!boardPath && isGitDir(board.room, tree)) throw new FileError(404, 'No worktree here to show files from; run board web in one.');
-          const f = readRepoFile(boardPath ? board.room.root : tree, path);
+          const inBoard = /^\.board[\\/]/.test(path.trim());
+          if (!inBoard && isGitDir(board.room, tree)) throw new FileError(404, 'No worktree here to show files from; run board web in one.');
+          // Confined to the board's own folder, so .board/../ can't climb into
+          // what holds it (a git dir, for a bare repo; astra's subagent-fixes #1).
+          const f = inBoard ? readRepoFile(board.room.dir, path.trim().slice('.board/'.length)) : readRepoFile(tree, path);
           return sendFile(res, f.body, f.type);
         } catch (e) {
           return send(res, e instanceof FileError ? e.status : 500, (e as Error).message, 'text/plain; charset=utf-8');

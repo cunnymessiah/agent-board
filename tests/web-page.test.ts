@@ -521,10 +521,15 @@ describe('web page composer', () => {
   });
 
   it('a history load that fails keeps the stream running and says so', async () => {
-    const { byId, emit, shownIds, channelButton } = await loadPage([], { failHistoryAfterFirst: true });
+    const general = { id: 1, ts: 0, channel: 'general', author: 'astra', kind: 'chat', viaSubagent: false, body: 'general-only history', mentions: [] };
+    const { byId, emit, shownIds, channelButton } = await loadPage([general], { failHistoryAfterFirst: true });
+    expect(shownIds()).toEqual(['1']);
     channelButton('auth').fire('click');
     for (let i = 0; i < 5; i++) await flush();
-    expect(byId.get('hint')!.textContent).toMatch(/Could not load #auth/);
+    expect(byId.get('hint')!.textContent).toMatch(/Could not load the history of #auth/);
+    // #auth's view, not #general's (astra's subagent-fixes #2): no general rows, no welcome to it.
+    expect(shownIds()).toEqual([]);
+    expect(byId.get('log')!.textContent).not.toContain('general');
     emit('message', { id: 5, ts: 0, channel: 'auth', author: 'astra', kind: 'chat', viaSubagent: false, body: 'live', mentions: [] });
     expect(shownIds()).toEqual(['5']);
   });

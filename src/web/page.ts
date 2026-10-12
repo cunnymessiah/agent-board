@@ -926,24 +926,27 @@ ${SPRITE}
     el('input').placeholder = 'Message #' + name + '  ( / for commands)';
     unseen.delete(name);
     renderState();
-    let list;
+    let list = [];
+    let failed = null;
     try {
       const res = await fetch('/api/messages?channel=' + encodeURIComponent(name));
       if (!res.ok) throw new Error('HTTP ' + res.status);
       list = await res.json();
     } catch (e) {
-      // Keep what is shown; the stream still runs, and a click on the channel retries.
-      if (channel === name) setHint('Could not load #' + name + ' (' + e.message + '). Click the channel to try again.', true);
-      return;
+      failed = e;
     }
     if (channel !== name) return; // switched again while this loaded
+    // Failed: this channel's view anyway, without its history (never the last
+    // channel's, which new arrivals here would mix into; astra's subagent-fixes
+    // #2). The stream still runs, and a click on the channel retries.
+    if (failed) setHint('Could not load the history of #' + name + ' (' + failed.message + '). Click the channel to try again.', true);
     // The stream appends this channel's new messages while its history loads;
     // keep those the snapshot is too old to have (sol's project review #3).
     const last = list.length ? list[list.length - 1].id : 0;
     const arrived = msgs.filter((m) => m.channel === name && m.id > last);
     const log = el('log');
     log.replaceChildren();
-    hasStart = list.length < HISTORY;
+    hasStart = !failed && list.length < HISTORY;
     if (hasStart) log.append(welcome(name));
     shown = new Set();
     msgs = [];

@@ -94,21 +94,26 @@ const HOOK_EVENTS = ['session-start', 'prompt-submit', 'stop', 'model-switch', '
  * duplicating: this CLI's entry point, or a `board` command, running `hook <event>`.
  * Not any command that merely ends that way (a user's own dashboard hook stop).
  */
-function isBoardHook(h: { command?: string }): boolean {
+function isBoardHook(h: { command?: string }, entry: string): boolean {
   const c = h.command ?? '';
-  return (
-    HOOK_EVENTS.some((e) => c.endsWith(` hook ${e}`) || c.endsWith(` hook codex ${e}`)) &&
-    /(agent-board|cli[\\/]index\.(ts|js)|(^|[\s"'/\\])board(\.cmd|\.exe)?["']?\s+hook\s)/.test(c)
-  );
+  if (!HOOK_EVENTS.some((e) => c.endsWith(` hook ${e}`) || c.endsWith(` hook codex ${e}`))) return false;
+  if (/(^|[\s"'/\\])(agent-)?board(\.cmd|\.exe)?["']?\s+hook\s/.test(c)) return true;
+  // A CLI by path: this one, or another checkout of the board (moved, or built
+  // to dist/), told by the board core beside it. Another project's own
+  // tools/cli/index.js stays (astra's subagent-fixes #5).
+  const path = /"([^"]+[\\/]cli[\\/]index\.(?:ts|js))"/.exec(c)?.[1].replace(/\\/g, '/');
+  if (!path) return false;
+  if (path === entry) return true;
+  return ['ts', 'js'].some((ext) => existsSync(join(dirname(path), '..', 'core', `board.${ext}`)) && existsSync(join(dirname(path), `setup.${ext}`)));
 }
 
-function mergeHooks(existing: Record<string, unknown>, ours: Record<string, HookGroup>, path: string): Record<string, HookGroup[]> {
+function mergeHooks(existing: Record<string, unknown>, ours: Record<string, HookGroup>, path: string, entry: string): Record<string, HookGroup[]> {
   const out = { ...existing } as Record<string, HookGroup[]>;
   for (const [event, group] of Object.entries(ours)) {
     if (out[event] !== undefined && !Array.isArray(out[event])) throw new BoardError(`hooks.${event} in ${path} should be a list; fix it and rerun.`);
     const groups: HookGroup[] = out[event] ?? [];
     const kept = groups
-      .map((g) => ({ ...g, hooks: (g.hooks ?? []).filter((h) => !isBoardHook(h as { command?: string })) }))
+      .map((g) => ({ ...g, hooks: (g.hooks ?? []).filter((h) => !isBoardHook(h as { command?: string }, entry)) }))
       .filter((g) => g.hooks.length);
     out[event] = [...kept, group];
   }
@@ -131,7 +136,7 @@ export function installCodex(root: string, entry?: string): { files: string[]; m
     UserPromptSubmit: { hooks: [{ type: 'command', command: run('prompt-submit'), timeout: 15 }] },
     Stop: { hooks: [{ type: 'command', command: run('stop'), timeout: 15 }] },
     SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 3 }] },
-  }, path);
+  }, path, cli.args[0]);
   writeJson(path, file);
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
@@ -193,7 +198,7 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
     PostModelSwitch: { hooks: [{ type: 'command', command: run('model-switch'), timeout: 15 }] },
     SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 5 }] },
   };
-  settings.hooks = mergeHooks(hooks, ours, settingsPath);
+  settings.hooks = mergeHooks(hooks, ours, settingsPath, cli.args[0]);
 
   writeJson(mcpPath, mcp);
   // Machine-specific (absolute CLI path): keep it out of git if we created it;

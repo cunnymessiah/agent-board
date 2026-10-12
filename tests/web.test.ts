@@ -363,6 +363,9 @@ describe('board web files and attachments', () => {
     expect((await file('../outside.txt')).status).toBe(403);
     expect((await file(join(root, '..'))).status).toBe(403);
     expect((await file('//nohost.invalid/share/x.txt')).status).toBe(403);
+    // .board/ paths stay inside the board's folder (astra's subagent-fixes #1).
+    expect((await file('.board/../src/a.ts')).status).toBe(403);
+    expect((await file('.board/notes/../../src/a.ts')).status).toBe(403);
     expect((await file('.git/config')).status).toBe(403);
     // Any case (Windows paths ignore it; elsewhere .GIT simply doesn't exist).
     for (const p of ['.GIT/config', '.Git/CONFIG']) expect((await file(p)).status, p).not.toBe(200);
