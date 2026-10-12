@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { join, sep } from 'node:path';
-import { type Board, BoardError, type MessageRow, formatPost, harnessName, modelMaker, standbyName } from '../core/index.ts';
+import { type Board, BoardError, type MessageRow, formatPost, harnessName, isGitDir, modelMaker, standbyName, worktreeOf } from '../core/index.ts';
 import { COMMANDS, runCommand } from './commands.ts';
 import { FileError, MAX_UPLOAD, readRepoFile, saveAttachment } from './files.ts';
 import { PAGE, favicon } from './page.ts';
@@ -248,6 +248,8 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
   let lastRev = board.lastRev();
   let port = 0;
   const token = randomBytes(24).toString('hex');
+  // The worktree this was started in: where the files messages cite are read from.
+  const tree = worktreeOf(board.room);
   const page = PAGE.replace('__BOARD_TOKEN__', token);
 
   const server = createServer((req, res) => {
@@ -272,7 +274,13 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
         const given = Buffer.from(url.searchParams.get('t') ?? '');
         if (given.length !== token.length || !timingSafeEqual(given, Buffer.from(token))) return send(res, 403, 'forbidden', 'text/plain');
         try {
-          const f = readRepoFile(board.room.root, url.searchParams.get('path') ?? '');
+          // .board/ paths (notes, attachments) are the board's; the rest is the
+          // worktree's. A board kept in a git dir (bare repo, submodule) serves
+          // only its own files, never git's.
+          const path = url.searchParams.get('path') ?? '';
+          const boardPath = /^\.board[\\/]/.test(path.trim());
+          if (!boardPath && isGitDir(board.room, tree)) throw new FileError(404, 'No worktree here to show files from; run board web in one.');
+          const f = readRepoFile(boardPath ? board.room.root : tree, path);
           return sendFile(res, f.body, f.type);
         } catch (e) {
           return send(res, e instanceof FileError ? e.status : 500, (e as Error).message, 'text/plain; charset=utf-8');

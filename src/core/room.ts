@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 
 export interface Room {
   /** Directory that owns the board: the main worktree root, or the cwd outside git. */
@@ -66,7 +66,11 @@ export function resolveRoom(cwd: string = process.cwd(), env: NodeJS.ProcessEnv 
   } else {
     common = gitCommonDir(cwd);
     if (common) {
-      root = realpathSync(dirname(common));
+      // The main worktree's root, when the common dir is its .git. A bare repo, a
+      // submodule or a separate git dir has no such root (its parent may hold other
+      // repos): the board goes in the common dir itself, which git never tracks
+      // and every worktree shares.
+      root = realpathSync(basename(common) === '.git' ? dirname(common) : common);
       if (create === 'never' && !existsSync(join(root, '.board', 'board.db'))) {
         throw new NoRoomError(`No board in ${root} yet. Run \`board init\` there (or \`board web\` and /init) to set one up.`);
       }
@@ -110,6 +114,29 @@ export function worktreeOf(room: Room, cwd: string = process.cwd()): string {
     return top && common && realpathSync(common) === realpathSync(room.gitCommonDir) ? realpathSync(top) : room.root;
   } catch {
     return room.root;
+  }
+}
+
+/**
+ * The `info/exclude` pattern that keeps the room's .board/ out of git, rooted at
+ * the repo: `/.board/`, or `/sub/.board/` for a BOARD_ROOM_DIR inside the repo.
+ * Null when there's nothing to exclude: no git, a board inside the git dir
+ * itself, or one outside the worktree.
+ */
+export function boardExcludePattern(room: Room): string | null {
+  const common = room.gitCommonDir;
+  if (!common || basename(common) !== '.git') return null;
+  const rel = relative(realpathSync(dirname(common)), room.root).replace(/\\/g, '/');
+  if (rel.startsWith('..') || isAbsolute(rel)) return null;
+  return `/${rel ? rel + '/' : ''}.board/`;
+}
+
+/** Whether `dir` is the room's git directory itself (a bare repo's, say): no worktree files there. */
+export function isGitDir(room: Room, dir: string): boolean {
+  try {
+    return !!room.gitCommonDir && realpathSync(dir) === realpathSync(room.gitCommonDir);
+  } catch {
+    return false;
   }
 }
 

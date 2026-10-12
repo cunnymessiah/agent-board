@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { initHarnesses } from '../src/cli/setup.ts';
-import { Board, NoRoomError, ancestors, resolveRoom, worktreeOf } from '../src/core/index.ts';
+import { Board, NoRoomError, ancestors, boardExcludePattern, isGitDir, resolveRoom, worktreeOf } from '../src/core/index.ts';
 import { tempDir } from './helpers.ts';
 
 function git(cwd: string, ...args: string[]) {
@@ -82,6 +82,27 @@ describe('resolveRoom', () => {
       expect(existsSync(join(wt, f)), f).toBe(true);
       expect(existsSync(join(repo, f)), f).toBe(false);
     }
+  });
+
+  it('keeps the board of a bare repo inside it, not beside it where other repos sit', () => {
+    const base = tempDir();
+    execFileSync('git', ['init', '-q', '--bare', join(base, 'a.git')]);
+    execFileSync('git', ['init', '-q', '--bare', join(base, 'b.git')]);
+    const a = resolveRoom(join(base, 'a.git'), {});
+    expect(a.root.toLowerCase()).toBe(join(base, 'a.git').toLowerCase());
+    expect(resolveRoom(join(base, 'b.git'), {}).id).not.toBe(a.id);
+    expect(boardExcludePattern(a)).toBeNull(); // git never tracks its own dir
+    expect(isGitDir(a, a.root)).toBe(true);
+  });
+
+  it('a BOARD_ROOM_DIR inside a repo is kept out of git there', () => {
+    const repo = tempDir();
+    git(repo, 'init', '-q');
+    mkdirSync(join(repo, 'sub'));
+    Board.open(resolveRoom(repo, { BOARD_ROOM_DIR: join(repo, 'sub') })).close();
+    expect(readFileSync(join(repo, '.git', 'info', 'exclude'), 'utf8')).toContain('/sub/.board/');
+    const status = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: repo, encoding: 'utf8' });
+    expect(status).toBe('');
   });
 
   it('BOARD_ROOM_DIR overrides', () => {

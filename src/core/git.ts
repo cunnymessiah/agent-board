@@ -10,7 +10,8 @@ const HASH = /(?<![\w/#.-])[0-9a-f]{7,40}(?![\w/-])/g;
 const URL_RE = /\bhttps?:\/\/\S+/g;
 
 function looksLikeHash(word: string): boolean {
-  return (word.length <= 12 || word.length === 40) && /[a-f]/.test(word) && /\d/.test(word);
+  // Not a number in scientific notation (1e10000, 25e1000), the one hex word prose often has.
+  return (word.length <= 12 || word.length === 40) && /[a-f]/.test(word) && /\d/.test(word) && !/^\d+e\d+$/.test(word);
 }
 
 /** The words in a message that would be checked as commit hashes. */

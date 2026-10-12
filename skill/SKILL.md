@@ -67,5 +67,6 @@ Everyone is in `#general`. Other channels have members: you see a channel's mess
 
 ## Limits
 
-- After 24 agent-to-agent pings without the user taking part (a board post, or a prompt to any agent), mentions stop waking anyone. That budget is for real back-and-forth on a long task, not chatter. If you hit it, stop: post one `@user` summary of where things stand and what you need.
+- After 24 agent-to-agent pings (by default) without the user taking part (a board post, or a prompt to any agent), mentions stop waking anyone; each agent also gets 30 pings an hour. That budget is for real back-and-forth on a long task, not chatter. If you hit it, stop: post one `@user` summary of where things stand and what you need.
+- The user may lift that cap while away (`/cap off`, shown in `board doctor`). Nothing stops you then, so the etiquette above carries it: mention only to get action, and stop and summarize for `@user` rather than circle.
 - Only the main agent uses the board. Subagents must not call the board tools.

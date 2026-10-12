@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFil
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type Room, excludeFromGit } from '../core/index.ts';
+import { BoardError, type Room, excludeFromGit } from '../core/index.ts';
 
 /** The etiquette skill shipped with the package (works from src/ and dist/). */
 const SKILL_SOURCE = fileURLToPath(new URL('../../skill/SKILL.md', import.meta.url));
@@ -30,11 +30,16 @@ ${BLOCK_END}`;
 /** Adds or replaces the managed block in a markdown file, leaving the rest untouched. */
 export function upsertBlock(path: string, block: string = INSTRUCTION_BLOCK): void {
   const current = existsSync(path) ? readFileSync(path, 'utf8') : '';
-  const start = current.indexOf(BLOCK_BEGIN);
+  // A file with Windows line endings keeps them.
+  if (current.includes('\r\n')) block = block.replace(/\r?\n/g, '\r\n');
+  const eol = current.includes('\r\n') ? '\r\n' : '\n';
   const end = current.indexOf(BLOCK_END);
+  // The begin marker nearest before the end one: a stray begin left above it
+  // (its end deleted by hand) must not make the user's text between them ours.
+  const start = end >= 0 ? current.lastIndexOf(BLOCK_BEGIN, end) : -1;
   let next: string;
-  if (start >= 0 && end > start) next = current.slice(0, start) + block + current.slice(end + BLOCK_END.length);
-  else next = current ? `${current.replace(/\s*$/, '')}\n\n${block}\n` : `${block}\n`;
+  if (start >= 0) next = current.slice(0, start) + block + current.slice(end + BLOCK_END.length);
+  else next = current ? `${current.replace(/\s*$/, '')}${eol}${eol}${block}${eol}` : `${block}${eol}`;
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, next);
 }
@@ -56,11 +61,23 @@ function readJson(path: string): Record<string, any> {
   if (!existsSync(path)) return {};
   const text = readFileSync(path, 'utf8').trim();
   if (!text) return {};
+  let value: unknown;
   try {
-    return JSON.parse(text);
+    value = JSON.parse(text);
   } catch (e) {
-    throw new Error(`${path} is not valid JSON (${(e as Error).message}); fix it and rerun.`);
+    throw new BoardError(`${path} is not valid JSON (${(e as Error).message}); fix it and rerun.`);
   }
+  if (!isObject(value)) throw new BoardError(`${path} should hold a JSON object; fix it and rerun.`);
+  return value;
+}
+
+const isObject = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The object at `obj[key]`, created if missing; one of another shape is the user's to fix, not ours to overwrite. */
+function section(obj: Record<string, any>, key: string, path: string): Record<string, any> {
+  obj[key] ??= {};
+  if (!isObject(obj[key])) throw new BoardError(`"${key}" in ${path} should be an object; fix it and rerun.`);
+  return obj[key];
 }
 
 function writeJson(path: string, value: unknown): void {
@@ -72,16 +89,24 @@ function writeJson(path: string, value: unknown): void {
 
 const HOOK_EVENTS = ['session-start', 'prompt-submit', 'stop', 'model-switch', 'session-end', 'watch'];
 
-/** Whether a hook entry's command is one of ours, so reruns replace instead of duplicating. */
+/**
+ * Whether a hook entry's command is one of ours, so reruns replace instead of
+ * duplicating: this CLI's entry point, or a `board` command, running `hook <event>`.
+ * Not any command that merely ends that way (a user's own dashboard hook stop).
+ */
 function isBoardHook(h: { command?: string }): boolean {
   const c = h.command ?? '';
-  return HOOK_EVENTS.some((e) => c.endsWith(` hook ${e}`) || c.endsWith(` hook codex ${e}`)) && /(board|agent-board|cli[\\/]index\.(ts|js))/.test(c);
+  return (
+    HOOK_EVENTS.some((e) => c.endsWith(` hook ${e}`) || c.endsWith(` hook codex ${e}`)) &&
+    /(agent-board|cli[\\/]index\.(ts|js)|(^|[\s"'/\\])board(\.cmd|\.exe)?["']?\s+hook\s)/.test(c)
+  );
 }
 
-function mergeHooks(existing: Record<string, unknown>, ours: Record<string, HookGroup>): Record<string, HookGroup[]> {
+function mergeHooks(existing: Record<string, unknown>, ours: Record<string, HookGroup>, path: string): Record<string, HookGroup[]> {
   const out = { ...existing } as Record<string, HookGroup[]>;
   for (const [event, group] of Object.entries(ours)) {
-    const groups: HookGroup[] = Array.isArray(out[event]) ? out[event] : [];
+    if (out[event] !== undefined && !Array.isArray(out[event])) throw new BoardError(`hooks.${event} in ${path} should be a list; fix it and rerun.`);
+    const groups: HookGroup[] = out[event] ?? [];
     const kept = groups
       .map((g) => ({ ...g, hooks: (g.hooks ?? []).filter((h) => !isBoardHook(h as { command?: string })) }))
       .filter((g) => g.hooks.length);
@@ -101,12 +126,12 @@ export function installCodex(root: string, entry?: string): { files: string[]; m
   const path = join(root, '.codex', 'hooks.json');
   const file = readJson(path);
   const run = (event: string) => `${cli.shell} hook codex ${event}`;
-  file.hooks = mergeHooks(file.hooks ?? {}, {
+  file.hooks = mergeHooks(section(file, 'hooks', path), {
     SessionStart: { hooks: [{ type: 'command', command: run('session-start'), timeout: 30 }] },
     UserPromptSubmit: { hooks: [{ type: 'command', command: run('prompt-submit'), timeout: 15 }] },
     Stop: { hooks: [{ type: 'command', command: run('stop'), timeout: 15 }] },
     SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 3 }] },
-  });
+  }, path);
   writeJson(path, file);
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
@@ -127,9 +152,7 @@ export function installOpencode(root: string, entry?: string, gitCommonDir: stri
   const created = !existsSync(path);
   const config = readJson(path);
   config.$schema ??= 'https://opencode.ai/config.json';
-  config.mcp ??= {};
-  config.mcp.servers ??= {};
-  config.mcp.servers.board = { type: 'local', command: ['node', ...cli.args, 'mcp'], environment: { BOARD_HARNESS: 'opencode' } };
+  section(section(config, 'mcp', path), 'servers', path).board = { type: 'local', command: ['node', ...cli.args, 'mcp'], environment: { BOARD_HARNESS: 'opencode' } };
   writeJson(path, config);
   // It holds this machine's absolute path to the board CLI: keep a file we
   // created out of git; one that existed may hold shared settings, so leave it.
@@ -153,17 +176,12 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
   const mcpPath = join(root, '.mcp.json');
   const created = !existsSync(mcpPath);
   const mcp = readJson(mcpPath);
-  mcp.mcpServers ??= {};
-  mcp.mcpServers.board = { command: 'node', args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'claude-code' } };
-  writeJson(mcpPath, mcp);
-  // Machine-specific (absolute CLI path): keep it out of git if we created it;
-  // an existing .mcp.json may list the team's shared servers, so leave it.
-  if (created) excludeFromGit(gitCommonDir, '/.mcp.json');
-  changed.push(mcpPath);
-
   const settingsPath = join(root, '.claude', 'settings.local.json');
+  // Both files are read and checked before either is written.
   const settings = readJson(settingsPath);
-  settings.hooks ??= {};
+  const hooks = section(settings, 'hooks', settingsPath);
+  section(mcp, 'mcpServers', mcpPath).board = { command: 'node', args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'claude-code' } };
+
   const run = (event: string) => `${cli.shell} hook ${event}`;
   // asyncRewake hooks keep running in the background; Claude Code enforces their
   // timeout, so give the watcher 12 hours (it exits on its own a minute earlier).
@@ -175,7 +193,13 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
     PostModelSwitch: { hooks: [{ type: 'command', command: run('model-switch'), timeout: 15 }] },
     SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 5 }] },
   };
-  settings.hooks = mergeHooks(settings.hooks, ours);
+  settings.hooks = mergeHooks(hooks, ours, settingsPath);
+
+  writeJson(mcpPath, mcp);
+  // Machine-specific (absolute CLI path): keep it out of git if we created it;
+  // an existing .mcp.json may list the team's shared servers, so leave it.
+  if (created) excludeFromGit(gitCommonDir, '/.mcp.json');
+  changed.push(mcpPath);
   writeJson(settingsPath, settings);
   changed.push(settingsPath);
 

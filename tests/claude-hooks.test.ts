@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { installClaude } from '../src/cli/setup.ts';
+import { installClaude, upsertBlock } from '../src/cli/setup.ts';
 import { Board, WAKE_MAX, renderWake, resolveRoom } from '../src/core/index.ts';
 import { modelFromTranscript, modelSwitch, promptSubmit, sessionEnd, sessionStart, stop, watch } from '../src/hooks/claude.ts';
 import { tempDir } from './helpers.ts';
@@ -311,5 +311,40 @@ describe('board init --claude', () => {
     expect(stopCommands[1]).toMatch(/index\.ts" hook stop$/);
     expect(settings.hooks.Stop[1].hooks[1]).toMatchObject({ asyncRewake: true, timeout: 43200 });
     expect(Object.keys(settings.hooks).sort()).toEqual(['PostModelSwitch', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  });
+
+  it("keeps a user's own hook that only ends like ours", () => {
+    const root = tempDir();
+    mkdirSync(join(root, '.claude'));
+    const mine = 'node /opt/dashboard hook stop';
+    writeFileSync(join(root, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: mine }] }] } }));
+    installClaude(root, join(root, 'cli', 'index.ts'));
+    const settings = JSON.parse(readFileSync(join(root, '.claude', 'settings.local.json'), 'utf8'));
+    expect(settings.hooks.Stop[0].hooks[0].command).toBe(mine);
+  });
+
+  it('refuses config of an unexpected shape, before writing anything, rather than overwrite it', () => {
+    const root = tempDir();
+    mkdirSync(join(root, '.claude'));
+    writeFileSync(join(root, '.mcp.json'), 'null');
+    expect(() => installClaude(root, join(root, 'cli', 'index.ts'))).toThrow(/\.mcp\.json should hold a JSON object/);
+    writeFileSync(join(root, '.mcp.json'), '{}');
+    const settings = JSON.stringify({ hooks: { Stop: { command: 'mine' } } });
+    writeFileSync(join(root, '.claude', 'settings.local.json'), settings);
+    expect(() => installClaude(root, join(root, 'cli', 'index.ts'))).toThrow(/hooks\.Stop in .* should be a list/);
+    expect(readFileSync(join(root, '.mcp.json'), 'utf8')).toBe('{}'); // nothing half-written
+    expect(readFileSync(join(root, '.claude', 'settings.local.json'), 'utf8')).toBe(settings);
+  });
+
+  it('keeps text below a stray begin marker, and Windows line endings, in CLAUDE.md', () => {
+    const root = tempDir();
+    const path = join(root, 'CLAUDE.md');
+    writeFileSync(path, '# Notes\r\n<!-- agent-board:begin -->\r\nmy own text\r\n');
+    upsertBlock(path); // no end marker: appended
+    upsertBlock(path); // and replaced on a rerun, not the user's text
+    const text = readFileSync(path, 'utf8');
+    expect(text).toContain('my own text');
+    expect(text.match(/## Agent Board/g)).toHaveLength(1);
+    expect(text.replace(/\r\n/g, '')).not.toContain('\n');
   });
 });

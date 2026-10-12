@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { HANDLE_RE, HandleMap, RESERVED, normalizeModel } from './handles.ts';
 import { parseMentions } from './mentions.ts';
 import type { MessageRow } from './render.ts';
-import { type Room, excludeFromGit } from './room.ts';
+import { type Room, boardExcludePattern, excludeFromGit } from './room.ts';
 import { codeStamp, startupCode } from './code.ts';
 import { unknownCommits } from './git.ts';
 import { MIGRATIONS } from './schema.ts';
@@ -251,7 +251,8 @@ export class Board {
   }
 
   private excludeFromGit(): void {
-    excludeFromGit(this.room.gitCommonDir, '/.board/');
+    const pattern = boardExcludePattern(this.room);
+    if (pattern) excludeFromGit(this.room.gitCommonDir, pattern);
   }
 
   getMeta(key: string): string | null {

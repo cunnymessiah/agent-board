@@ -70,6 +70,7 @@ describe('commit hashes in posts', () => {
       'see .board/notes/a1b2c3d4.md and https://github.com/x/y/commit/7c0d5f1',
       'color #a1b2c3d4, value 0x1f2e3d4, constant ABC1234, words deadbeef and 1234567',
       'scope 2a78fdf..b63772e',
+      'overflows past 1e10000 and 25e1000',
     ].join('\n');
     expect(commitCandidates(ordinary)).toEqual(['2a78fdf']); // only the start of the range reads as a hash
   });
