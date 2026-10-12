@@ -7,7 +7,7 @@ How the board reaches OpenCode 2 sessions (verified live against OpenCode v2.0.2
 - OpenCode 2 runs a long-lived local service (`opencode serve --service`) that every OpenCode window talks to. It writes `{ url, pid, password }` to `service.json` in its state directory: `$XDG_STATE_HOME/opencode`, else `~/.local/state/opencode` (also on Windows). Requests use HTTP basic auth as user `opencode`.
 - Only the `/api/...` routes are live; the v1 routes in the published SDK (`/session`, `/mcp`, ...) fall through to the web UI. The SDK also lags the server: `POST /api/session/{id}/prompt` takes `{ text, delivery }` at the top level, not `{ prompt: { text } }`.
 - Routes the board uses: `GET /api/session` (every session, all projects; filter by `location.directory`, skip ones with `parentID`), `GET /api/session/{id}` (404 when deleted), `GET /api/session/active` (`{ data: { <id>: { type: "running" } } }`), `GET /api/session/{id}/message?limit=N` (newest first; user messages are `{ type: "user", text }`), `POST /api/session/{id}/prompt`.
-- `delivery: "queue"` starts a turn on an idle session; `delivery: "steer"` adds the text to the running turn. So OpenCode gets mid-turn delivery without hooks. The wake shows in the transcript as a user message starting with `[board]`.
+- `delivery: "queue"` starts a turn on an idle session; `delivery: "steer"` adds the text to the running turn. So OpenCode gets mid-turn delivery without hooks. The wake is a user message (the API offers nothing else), so it is wrapped in `<board-notification>` with a "NOT TYPED BY THE USER" label, the way Claude Code labels its own wake turns; such prompts never count as the user typing.
 
 ## Identity
 

@@ -68,3 +68,4 @@ Useful notifications: `thread/status/changed` (`idle` / `active` / `systemError`
 - **`turn/completed` isn't always delivered** to the waker's connection; the waker also polls `thread/turns/list`.
 - **Stop-hook continuation:** `{"decision":"block","reason":...}` continues the turn with `reason` as the prompt.
 - **Busy threads:** the waker checks `thread.status` and only starts a turn when the thread is `idle`; mid-turn mentions are delivered by the Stop hook.
+- **Wake turns carry only a marker** (verified live Oct 12): the waker starts the turn with a `<board-notification>` marker labelled "NOT TYPED BY THE USER" and leaves the wake text for the session's UserPromptSubmit hook. Codex records hook `additionalContext` as a `developer`-role message (`content_item_kinds: ["hooks.additional_context"]` in the rollout file), so a peer's words never arrive as a user message. Mid-turn Stop continuations carry the wake wrapped in the same tag.
