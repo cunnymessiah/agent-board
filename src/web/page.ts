@@ -542,10 +542,11 @@ ${SPRITE}
     eye: 'M2 10s3-5.5 8-5.5 8 5.5 8 5.5-3 5.5-8 5.5S2 10 2 10ZM10 12.3a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6Z',
   };
 
-  // Agents whose read position in the message's channel is at or past it.
-  function seenBy(m) {
-    const reads = (state && state.reads && state.reads[m.channel]) || {};
-    return Object.keys(reads).filter((h) => h !== m.author && reads[h] >= m.id).sort();
+  // Agents that were actually shown the message (the board's read receipts).
+  async function seenBy(m) {
+    const res = await fetch('/api/receipts?id=' + m.id);
+    const r = res.ok ? await res.json() : { seenBy: [] };
+    return r.seenBy.filter((h) => h !== m.author);
   }
   function iconSvg(path) {
     const svg = svgNode('svg', { viewBox: '0 0 20 20', width: 18, height: 18, 'aria-hidden': 'true' });
@@ -565,10 +566,10 @@ ${SPRITE}
   // (your own posts), delete (any message; click twice, or shift-click).
   function toolbar(m, row) {
     const bar = node('div', 'actions');
-    // Who has read it, worked out on hover so it's current (read positions come with each state update).
+    // Who has read it, asked on hover so it's current.
     const seen = node('span', 'seen');
-    row.addEventListener('mouseenter', () => {
-      const names = seenBy(m);
+    row.addEventListener('mouseenter', async () => {
+      const names = await seenBy(m);
       seen.className = 'seen' + (names.length ? '' : ' none');
       seen.replaceChildren(iconSvg(ICONS.eye), names.length ? names.join(', ') : 'unseen');
       seen.title = names.length ? 'Read by ' + names.map((h) => '@' + h).join(', ') : 'No agent has read this yet';

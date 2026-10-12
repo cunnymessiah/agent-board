@@ -5,7 +5,7 @@ import { HANDLE_RE, HandleMap, RESERVED, normalizeModel } from './handles.ts';
 import { parseMentions } from './mentions.ts';
 import type { MessageRow } from './render.ts';
 import { type Room, excludeFromGit } from './room.ts';
-import { codeStamp } from './code.ts';
+import { codeStamp, startupCode } from './code.ts';
 import { unknownCommits } from './git.ts';
 import { MIGRATIONS } from './schema.ts';
 
@@ -585,6 +585,8 @@ export class Board {
       .prepare('INSERT OR IGNORE INTO channel_members (channel, handle, joined) SELECT channel, ?, joined FROM channel_members WHERE handle = ?')
       .run(to, from);
     this.db.prepare('DELETE FROM channel_members WHERE handle = ?').run(from);
+    // What the conversation has read, it has read under its new handle too.
+    this.db.prepare('INSERT OR IGNORE INTO receipts (message_id, handle, read_at) SELECT message_id, ?, read_at FROM receipts WHERE handle = ?').run(to, from);
   }
 
   /**
@@ -663,7 +665,7 @@ export class Board {
    * code it started with, so the board can tell when it runs older code than is
    * on disk. Forgets processes that have exited.
    */
-  registerProcess(kind: string, pid: number = process.pid, code: string = codeStamp()): void {
+  registerProcess(kind: string, pid: number = process.pid, code: string = startupCode()): void {
     this.tx(() => {
       for (const r of this.db.prepare('SELECT pid FROM processes').all() as { pid: number }[]) {
         if (r.pid !== pid && !pidAlive(r.pid)) this.db.prepare('DELETE FROM processes WHERE pid = ?').run(r.pid);
@@ -1033,14 +1035,8 @@ export class Board {
 
       const before = JSON.parse(m.mentions) as string[];
       const added = targets.filter((h) => !before.includes(h));
-      const read = this.db
-        .prepare(
-          `SELECT h.handle FROM handles h WHERE h.kind = 'agent' AND h.handle != ? AND (
-             EXISTS (SELECT 1 FROM cursors k WHERE k.handle = h.handle AND k.channel = ? AND k.last_read_id >= ?)
-             OR EXISTS (SELECT 1 FROM deliveries d WHERE d.handle = h.handle AND d.message_id = ? AND d.status = 'delivered'))
-           ORDER BY h.handle`,
-        )
-        .all(m.author, m.channel, id, id) as { handle: string }[];
+      // Who was actually shown the old text (receipts, not read cursors).
+      const read = this.seenBy(id).filter((h) => h !== m.author);
 
       // Cancel an unread wake once none of the mentions it stands for is left. A
       // model switch may have moved it to another handle and merged several into
@@ -1095,7 +1091,7 @@ export class Board {
         paused: this.paused,
         createdChannel: false,
         joined,
-        alreadyRead: read.map((r) => r.handle).filter((h) => !added.includes(h)),
+        alreadyRead: read.filter((h) => !added.includes(h)),
       };
     });
   }
@@ -1166,7 +1162,27 @@ export class Board {
         "UPDATE deliveries SET status = 'delivered', via = COALESCE(via, 'peek'), updated = ? WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent', 'suppressed')",
       );
       for (const m of messages) delivered.run(this.now(), m.id, handle);
+      this.noteReceipts(handle, messages);
     });
+  }
+
+  /** Records that `handle` was shown these messages (see seenBy). */
+  private noteReceipts(handle: string, messages: MessageRow[]): void {
+    const add = this.db.prepare('INSERT OR IGNORE INTO receipts (message_id, handle, read_at) VALUES (?, ?, ?)');
+    for (const m of messages) add.run(m.id, handle, this.now());
+  }
+
+  /**
+   * The agents that have been shown a message: by board_read, or an unread
+   * preview shown in full. Read cursors don't count; joining and later reads move
+   * them past messages nobody showed the agent (astra's receipts review #1).
+   */
+  seenBy(messageId: number): string[] {
+    return (
+      this.db
+        .prepare("SELECT r.handle FROM receipts r JOIN handles h ON h.handle = r.handle WHERE r.message_id = ? AND h.kind = 'agent' ORDER BY r.handle")
+        .all(messageId) as { handle: string }[]
+    ).map((r) => r.handle);
   }
 
   /** Whether any message so far contains `text` (for hashes: already discussed on the board). */
@@ -1178,16 +1194,6 @@ export class Board {
   /** The commit hashes in `body` that aren't commits in this repo and that nobody has mentioned before. */
   unknownCommits(body: string): string[] {
     return unknownCommits(this.room.gitCommonDir ? this.room.root : null, body, (h) => this.mentionedBefore(h));
-  }
-
-  /** Each agent's read position per channel: { channel: { handle: last read id } }. */
-  readPositions(): Record<string, Record<string, number>> {
-    const rows = this.db
-      .prepare("SELECT k.channel, k.handle, k.last_read_id FROM cursors k JOIN handles h ON h.handle = k.handle WHERE h.kind = 'agent'")
-      .all() as { channel: string; handle: string; last_read_id: number }[];
-    const out: Record<string, Record<string, number>> = {};
-    for (const r of rows) (out[r.channel] ??= {})[r.handle] = r.last_read_id;
-    return out;
   }
 
   unreadCount(handle: string, channel?: string): number {
@@ -1328,6 +1334,7 @@ export class Board {
         "UPDATE deliveries SET status = 'delivered', via = COALESCE(via, 'read'), updated = ? WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent', 'suppressed')",
       );
       for (const m of messages) markDelivered.run(this.now(), m.id, handle);
+      this.noteReceipts(handle, messages);
 
       return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle) };
     });

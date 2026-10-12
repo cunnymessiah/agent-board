@@ -58,7 +58,7 @@ class El {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 /** Runs the page script against fake DOM, fetch and EventSource; `/api/post` answers only when released. */
-async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean; state?: Record<string, unknown> } = {}) {
+async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean; state?: Record<string, unknown>; receipts?: Record<string, string[]> } = {}) {
   const byId = new Map<string, El>();
   const document = {
     getElementById: (id: string) => byId.get(id) ?? byId.set(id, new El('div')).get(id)!,
@@ -88,6 +88,7 @@ async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean; st
   const json = (body: unknown) => Promise.resolve({ ok: true, status: 200, json: async () => body });
   const fetch = (url: string, init?: { body?: string }) => {
     if (url === '/api/state') return json(state);
+    if (url.startsWith('/api/receipts?id=')) return json({ seenBy: ((opts.receipts ?? {}) as Record<string, string[]>)[url.split('=')[1]] ?? [] });
     if (url.startsWith('/api/messages')) return json(history);
     if (url === '/api/edit' || url === '/api/delete') {
       const req = JSON.parse(init!.body!);
@@ -238,12 +239,14 @@ describe('web page messages', () => {
       seenAgoMs: 5000, startedAgoMs: 60_000, cwd: 'F:/repo', provider: null, unread: 2, mentionsPending: 1, outdated: true,
     };
     const { byId } = await loadPage([msg(1, 'user', 'hi'), msg(2, 'user', 'later', 1_010_000)], {
-      state: { members: [astra], reads: { general: { astra: 1 } }, outdated: true },
+      state: { members: [astra], outdated: true },
+      receipts: { 1: ['astra'] },
     });
     const row = (id: number) => byId.get('log')!.querySelector(`[data-id="${id}"]`)!;
     row(1).fire('mouseenter');
-    expect(row(1).querySelector('.seen')!.textContent).toBe('astra');
     row(2).fire('mouseenter');
+    for (let i = 0; i < 5; i++) await flush();
+    expect(row(1).querySelector('.seen')!.textContent).toBe('astra');
     expect(row(2).querySelector('.seen')!.textContent).toBe('unseen');
 
     const member = byId.get('members')!.elements().find((e) => e.className.startsWith('member'))!;

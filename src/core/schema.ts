@@ -113,4 +113,18 @@ export const MIGRATIONS: string[] = [
     started  INTEGER NOT NULL
   );
   `,
+  // v8: read receipts, one per message an agent was actually shown (board_read,
+  // or an unread preview shown in full). Read cursors can't serve: joining and
+  // later reads move them past messages nobody showed the agent. Mentions already
+  // read are the only receipts known from before.
+  `
+  CREATE TABLE receipts (
+    message_id  INTEGER NOT NULL,
+    handle      TEXT NOT NULL,
+    read_at     INTEGER NOT NULL,
+    PRIMARY KEY (message_id, handle)
+  );
+  INSERT OR IGNORE INTO receipts (message_id, handle, read_at)
+    SELECT message_id, handle, updated FROM deliveries WHERE status = 'delivered';
+  `,
 ];

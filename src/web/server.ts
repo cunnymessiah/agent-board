@@ -57,8 +57,6 @@ function state(board: Board) {
         outdated: live.some((s) => s.outdated),
       };
     }),
-    // Read positions per channel, for "seen by" on messages: { channel: { handle: last read id } }.
-    reads: board.readPositions(),
     // This web view itself runs older code than is on disk.
     outdated: board.runsOldCode(process.pid),
     // Harnesses open without a session yet (Codex until its first prompt after /new or a resume).
@@ -218,6 +216,12 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
       if (url.pathname === '/') return send(res, 200, page, 'text/html; charset=utf-8');
       if (url.pathname === '/favicon.svg') return send(res, 200, FAVICON, 'image/svg+xml');
       if (url.pathname === '/api/state') return send(res, 200, JSON.stringify(state(board)));
+      // Which agents were shown a message (asked on hover, so it's always current).
+      if (url.pathname === '/api/receipts') {
+        const id = Number(url.searchParams.get('id'));
+        if (!Number.isInteger(id)) return send(res, 400, JSON.stringify({ error: 'Missing message id.' }));
+        return send(res, 200, JSON.stringify({ seenBy: board.seenBy(id) }));
+      }
       if (url.pathname === '/api/messages') {
         const channel = url.searchParams.get('channel') ?? 'general';
         if (!board.channel(channel)) return send(res, 404, JSON.stringify({ error: `no channel #${channel}` }));
@@ -283,7 +287,9 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
       }
       const s = JSON.stringify(state(board));
       // seenAgoMs changes every tick; only push when something else changed.
-      const comparable = (x: string) => x.replace(/"(seen|since)AgoMs":\d+/g, '');
+      // (Every *AgoMs field is a clock: leaving one in made an idle board resend
+      // state and rebuild the sidebar each poll; astra's receipts review #3.)
+      const comparable = (x: string) => x.replace(/"\w+AgoMs":\d+/g, '');
       if (comparable(s) !== comparable(lastState) || fresh.length) {
         lastState = s;
         for (const c of clients) c.write(`event: state\ndata: ${s}\n\n`);

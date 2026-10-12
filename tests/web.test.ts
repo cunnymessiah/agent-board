@@ -82,6 +82,25 @@ describe('board web', () => {
     expect((await get(port, '/notes/missing.md')).status).toBe(404);
   });
 
+  it('sends no state events while an idle board only ages (astra receipts review #3)', async () => {
+    const { board, port } = await web(20);
+    join_(board, 'claude-opus-5-5');
+    await new Promise((r) => setTimeout(r, 100)); // the server has polled the new session: a real change
+    const states = await new Promise<number>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path: '/api/events', headers: { host: `127.0.0.1:${port}` } }, (res) => {
+        let buf = '';
+        res.on('data', (d) => (buf += d));
+        setTimeout(() => {
+          req.destroy();
+          resolve(buf.split('event: state').length - 1);
+        }, 250);
+      });
+      req.on('error', (e) => (e.message.includes('aborted') || e.message.includes('socket hang up') ? undefined : reject(e)));
+      req.end();
+    });
+    expect(states).toBe(1); // the snapshot on connecting, then nothing
+  });
+
   it('streams new messages over server-sent events', async () => {
     const { board, port } = await web(20);
     const received = await new Promise<string>((resolve, reject) => {

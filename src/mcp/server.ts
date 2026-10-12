@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
-import { Board, BoardError, ancestors, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho, resolveRoom } from '../core/index.ts';
+import { Board, BoardError, ancestors, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho, resolveRoom, startupCode } from '../core/index.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const INSTRUCTIONS = [
@@ -37,6 +37,9 @@ class Identity {
 }
 
 export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  // Fingerprint the code now, as it loads: the board opens only at the first tool
+  // call, and code changed on disk by then isn't what this process runs.
+  startupCode();
   const harness = env.BOARD_HARNESS ?? 'unknown';
   const identity = new Identity();
   let board: Board | null = null;
