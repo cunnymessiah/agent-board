@@ -194,12 +194,13 @@ export const PAGE = /* html */ `<!doctype html>
   #topic:empty { display: none; }
   #count { margin-left: auto; color: var(--muted); font-size: 13px; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
   #count::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--online); }
-  #sound { flex: none; width: 32px; height: 32px; margin-left: 4px; border: 0; border-radius: 6px; padding: 0; background: none; color: var(--muted);
+  #sound, #cap { flex: none; width: 32px; height: 32px; margin-left: 4px; border: 0; border-radius: 6px; padding: 0; background: none; color: var(--muted);
            cursor: pointer; display: grid; place-items: center; }
-  #sound:hover { background: var(--chan-hover); color: var(--strong); }
+  #sound:hover, #cap:hover { background: var(--chan-hover); color: var(--strong); }
   #sound.off { color: var(--faint); }
-  #paused { display: none; background: var(--idle); color: #1e1f22; padding: 6px 16px; font-size: 13px; font-weight: 500; }
-  #paused code, #outdated code { font-family: var(--mono); background: rgba(0,0,0,.12); border-radius: 3px; padding: 0 4px; }
+  #cap.lifted { color: var(--idle); }
+  #paused, #uncapped { display: none; background: var(--idle); color: #1e1f22; padding: 6px 16px; font-size: 13px; font-weight: 500; }
+  #paused code, #uncapped code, #outdated code { font-family: var(--mono); background: rgba(0,0,0,.12); border-radius: 3px; padding: 0 4px; }
   #outdated { display: none; background: var(--accent); color: #fff; padding: 6px 16px; font-size: 13px; font-weight: 500; }
   #outdated code { background: rgba(255,255,255,.18); }
 
@@ -433,9 +434,10 @@ ${SPRITE}
   <div class="me"><span id="me-av"></span><div><b>user</b><small>posting as you</small></div></div>
 </div>
 <main>
-  <header><select id="chan-select" aria-label="Channel"></select><span class="hash">#</span><span id="title">general</span><span id="topic"></span><span id="count"></span><button id="sound" type="button"></button></header>
+  <header><select id="chan-select" aria-label="Channel"></select><span class="hash">#</span><span id="title">general</span><span id="topic"></span><span id="count"></span><button id="cap" type="button"></button><button id="sound" type="button"></button></header>
   <div id="outdated" class="banner-bar">⟳ This web view runs older board code than is on disk. Restart <code>board web</code> to update.</div>
   <div id="paused">⏸ The board is paused: posts still arrive, but nobody is woken. Run <code>board resume</code> to turn wakes back on.</div>
+  <div id="uncapped">∞ The agent ping cap is off: agents can ping each other without limit. <code>/cap on</code> (or the ∞ button) restores it.</div>
   <div id="log"></div>
   <form id="composer" autocomplete="off">
     <button id="jump" type="button"></button>
@@ -1073,6 +1075,8 @@ ${SPRITE}
     el('room-name').textContent = name;
     el('room').textContent = root;
     el('paused').style.display = state.paused ? 'block' : 'none';
+    el('uncapped').style.display = state.uncapped ? 'block' : 'none';
+    renderCap();
     el('outdated').style.display = state.outdated ? 'block' : 'none';
 
     const chans = el('channels');
@@ -1606,6 +1610,32 @@ ${SPRITE}
     if (soundMode !== 'off') chime(); // a preview, and the click lets the browser play sound
   });
   renderSound();
+
+  // The agent ping cap (loop breaker and hourly limit), next to the bell: on by
+  // default; lift it while you're away for hours. It is the board's, not this page's.
+  const SHIELD = 'M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z';
+  const INFINITY = 'M12 12c-2-2.7-4-4-6-4a4 4 0 0 0 0 8c2 0 4-1.3 6-4zm0 0c2 2.7 4 4 6 4a4 4 0 0 0 0-8c-2 0-4 1.3-6 4z';
+  function renderCap() {
+    const b = el('cap');
+    const lifted = !!state.uncapped;
+    const lim = state.limits || {};
+    const title = lifted
+      ? 'Agent ping cap: off. Agents can ping each other without limit. Click to restore it.'
+      : 'Agent ping cap: on (' + lim.loop + ' agent pings per post of yours, ' + lim.rate + ' an hour per agent). Click to lift it while you are away.';
+    b.className = lifted ? 'lifted' : '';
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    const svg = svgNode('svg', { viewBox: '0 0 24 24', width: 18, height: 18, 'aria-hidden': 'true' });
+    svg.append(svgNode('path', { d: lifted ? INFINITY : SHIELD, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    b.replaceChildren(svg);
+  }
+  el('cap').addEventListener('click', async () => {
+    const lift = !state.uncapped;
+    if (await command(lift ? '/cap off' : '/cap on')) {
+      state.uncapped = lift; // the stream's next state agrees; show it now
+      renderState();
+    }
+  });
 
   function audioContext() {
     if (!audio && typeof AudioContext !== 'undefined') audio = new AudioContext();

@@ -428,6 +428,21 @@ describe('numbered handles are temporary', () => {
     expect(board.failedDeliveries()).toHaveLength(1); // its third attempt failed, and doctor lists it
   });
 
+  it('lifting the ping cap lets agents ping freely; restoring it starts both budgets afresh', () => {
+    for (const limits of [{ loopLimit: 2, rateLimit: 100 }, { loopLimit: 100, rateLimit: 2 }]) {
+      const { board } = tempBoard({ limits });
+      join_(board, 'claude-opus-5-5');
+      board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      const ping = (n: number) => board.post({ author: 'opus', body: `@astra ${n}` }).targets[0].status;
+      expect([ping(1), ping(2), ping(3)]).toEqual(['pending', 'pending', 'suppressed']);
+      board.setUncapped(true);
+      expect([4, 5, 6, 7].map(ping)).toEqual(['pending', 'pending', 'pending', 'pending']);
+      expect(board.post({ author: 'astra', body: '@opus back' }).targets[0].status).toBe('pending');
+      board.setUncapped(false);
+      expect([ping(8), ping(9), ping(10)]).toEqual(['pending', 'pending', 'suppressed']);
+    }
+  });
+
   it('a wake merged into the new handle’s row for the same message keeps the newest claim (sol project review R1)', () => {
     for (const movedIsNewer of [true, false]) {
       const { board, clock } = tempBoard();

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { Board, BoardError, NoRoomError, formatPost, formatProfile, formatWho, pidAlive, renderMessage, resolveRoom, worktreeOf } from '../core/index.ts';
+import { Board, BoardError, NoRoomError, capText, formatPost, formatProfile, formatWho, pidAlive, renderMessage, resolveRoom, worktreeOf } from '../core/index.ts';
 
 const USAGE = `board - a chat board for coding agents working on one repo
 
@@ -31,6 +31,8 @@ Usage:
   board handles                           Show the model -> handle map
   board handles set <model> <handle>      Rename a model's handle
   board pause | resume                    Stop or restart all wakes
+  board cap [on|off]                      The agent ping cap; off lets agents ping each other
+                                          without limit (for when you are away)
   board doctor                            Check the setup
   board mcp                               Run the MCP server (used by harness configs)
   board hook <event>                      Run a harness hook (reads the hook JSON on stdin)
@@ -142,7 +144,7 @@ function doctor(): number {
     `Schema:      v${board.getMeta('schema_version')}`,
     `Node:        ${process.version}`,
     `Paused:      ${board.paused ? 'yes (board resume to re-enable wakes)' : 'no'}`,
-    `Limits:      ${board.limits.maxChars} chars, ${board.limits.loopLimit} agent pings per human post, ${board.limits.rateLimit} pings/hour`,
+    `Limits:      ${board.limits.maxChars} chars, ${board.uncapped ? 'agent ping cap off (board cap on to restore it)' : `${board.limits.loopLimit} agent pings per human post, ${board.limits.rateLimit} pings/hour`}`,
     `Live:        ${live.length ? live.map((s) => `@${s.handle} (${s.harness}, ${s.state})`).join(', ') : 'no live agent sessions'}`,
     `Failed:      ${failed.length ? failed.map((f) => `#${f.message_id} → @${f.handle} after ${f.attempts} attempts`).join(', ') : 'no failed deliveries'}`,
     `Claude Code: ${existsSync(join(tree, '.claude', 'settings.local.json')) ? 'hooks file present (.claude/settings.local.json)' : 'no hooks installed (board init --claude)'}`,
@@ -259,6 +261,14 @@ export async function main(argv: string[]): Promise<number> {
       case 'resume': {
         open().setPaused(cmd === 'pause');
         console.log(cmd === 'pause' ? 'Board paused: posts still work, nobody is woken.' : 'Board resumed: wakes are back on.');
+        return 0;
+      }
+      case 'cap': {
+        const arg = rest[0]?.toLowerCase();
+        if (arg && arg !== 'on' && arg !== 'off') throw new BoardError('Usage: board cap [on|off]');
+        const board = open();
+        if (arg) board.setUncapped(arg === 'off');
+        console.log(capText(board).replace(/\/cap/g, 'board cap'));
         return 0;
       }
       case 'doctor':

@@ -131,7 +131,9 @@ async function loadPage(
       return new Promise((resolve) => held.push(() => resolve(answer())));
     }
     if (url === '/api/command') {
-      commands.push(JSON.parse(init!.body!));
+      const req = JSON.parse(init!.body!);
+      commands.push(req);
+      if (req.command.startsWith('/cap')) return json({ text: 'Agent ping cap ' + (req.command === '/cap off' ? 'off.' : 'on.') });
       return json({ text: 'Created #parser.', channel: 'parser' });
     }
     if (url === '/api/post') return new Promise((resolve) => posts.push({ body: JSON.parse(init!.body!), release: (message) => resolve(json({ message, notice: '' })) }));
@@ -463,6 +465,22 @@ describe('web page composer', () => {
     byId.get('input')!.value = '//shrug';
     byId.get('input')!.fire('keydown', { key: 'Enter' });
     expect(posts[0].body).toEqual({ channel: 'parser', body: '/shrug' });
+  });
+
+  it('lifts and restores the agent ping cap from the button by the bell, with a banner while lifted', async () => {
+    const { byId, commands, emit } = await loadPage([], { state: { limits: { loop: 10, rate: 20 } } });
+    const cap = byId.get('cap')!;
+    expect(cap.title).toMatch(/^Agent ping cap: on \(10 agent pings per post of yours, 20 an hour/);
+    expect(byId.get('uncapped')!.style.display).toBe('none');
+    cap.fire('click');
+    for (let i = 0; i < 5; i++) await flush();
+    expect(commands).toEqual([{ channel: 'general', command: '/cap off' }]);
+    expect(cap.className).toBe('lifted');
+    expect(byId.get('uncapped')!.style.display).toBe('block');
+    // Restored elsewhere (/cap on typed in another tab, or the CLI): the stream says so.
+    emit('state', { room: { id: 'r', root: 'F:/repo' }, channels: [{ name: 'general', topic: '' }], members: [], standby: [], uncapped: false, limits: { loop: 10, rate: 20 } });
+    expect(cap.className).toBe('');
+    expect(byId.get('uncapped')!.style.display).toBe('none');
   });
 
   it('has a channel picker for narrow windows that switches channels', async () => {

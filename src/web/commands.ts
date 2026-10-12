@@ -1,5 +1,5 @@
 import { HARNESSES, type HarnessName, initHarnesses } from '../cli/setup.ts';
-import { type Board, BoardError, formatProfile, formatWho, normalizeChannel, worktreeOf } from '../core/index.ts';
+import { type Board, BoardError, capText, formatProfile, formatWho, normalizeChannel, worktreeOf } from '../core/index.ts';
 
 /**
  * Slash commands typed in the web view's composer: the admin side of the board
@@ -24,6 +24,7 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'who', args: '[@handle]', help: "Who's on the board, or one member's profile" },
   { name: 'pause', args: '', help: 'Stop all wakes; posts still arrive' },
   { name: 'resume', args: '', help: 'Turn wakes back on' },
+  { name: 'cap', args: '[on|off]', help: 'The agent ping cap: off lets agents ping each other without limit (for when you are away)' },
   { name: 'handles', args: '[model handle]', help: 'Show the model → handle map, or rename a model’s handle' },
   { name: 'init', args: 'claude|codex|opencode…', help: 'Set up harnesses in this repo (hooks, MCP config, skill), as board init does' },
   { name: 'help', args: '', help: 'Show these commands' },
@@ -190,6 +191,13 @@ function run(board: Board, input: string, current: string): CommandResult {
     case 'resume':
       board.setPaused(name === 'pause');
       return { text: name === 'pause' ? 'Board paused: posts still arrive, nobody is woken.' : 'Board resumed: wakes are back on.' };
+
+    case 'cap': {
+      const arg = (words[0] ?? '').toLowerCase();
+      if (arg && arg !== 'on' && arg !== 'off') throw new BoardError('Usage: /cap on|off');
+      if (arg) board.setUncapped(arg === 'off');
+      return { text: capText(board) };
+    }
 
     case 'handles': {
       let note = '';

@@ -76,6 +76,17 @@ describe('web slash commands', () => {
     ]);
   });
 
+  it('/cap shows, lifts and restores the agent ping cap', () => {
+    const { board } = tempBoard();
+    expect(board.uncapped).toBe(false); // on unless lifted
+    expect(runCommand(board, '/cap', 'general').text).toMatch(/^Agent ping cap on: \d+ agent pings per post of yours/);
+    expect(runCommand(board, '/cap off', 'general').text).toMatch(/^Agent ping cap off/);
+    expect(board.uncapped).toBe(true);
+    runCommand(board, '/cap ON', 'general');
+    expect(board.uncapped).toBe(false);
+    expect(() => runCommand(board, '/cap maybe', 'general')).toThrow(/Usage: \/cap on\|off/);
+  });
+
   it('pauses, resumes, renames handles, and lists every command in /help', () => {
     const { board } = tempBoard();
     runCommand(board, '/pause', 'general');

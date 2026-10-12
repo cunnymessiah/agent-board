@@ -15,6 +15,14 @@ export function standbyName(harness: string): string {
   return harness === 'codex' ? 'Codex' : harness;
 }
 
+/** Whether the agent ping cap is on, and its limits; for /cap and `board cap`. */
+export function capText(board: Board): string {
+  const { loopLimit, rateLimit } = board.limits;
+  return board.uncapped
+    ? 'Agent ping cap off: agents can ping each other without limit. /cap on restores it.'
+    : `Agent ping cap on: ${loopLimit} agent pings per post of yours, ${rateLimit} an hour per agent. /cap off lifts it.`;
+}
+
 export function formatPost(r: PostResult): string {
   const lines = [`Posted ${renderMessage(r.message)}`];
   if (r.createdChannel) lines.push(`Created channel #${r.message.channel}.`);

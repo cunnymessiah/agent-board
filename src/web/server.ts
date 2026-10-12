@@ -32,6 +32,8 @@ function state(board: Board) {
     // Likewise for edits and deletes: the page subscribes with this and is sent every change after it.
     lastRev: board.lastRev(),
     paused: board.paused,
+    uncapped: board.uncapped,
+    limits: { loop: board.limits.loopLimit, rate: board.limits.rateLimit },
     maxChars: board.limits.maxChars,
     channels: board.channels().map((c) => ({ name: c.name, topic: c.topic, members: c.name === 'general' ? null : board.channelMembers(c.name) })),
     commands: COMMANDS,

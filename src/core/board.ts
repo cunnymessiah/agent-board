@@ -851,6 +851,28 @@ export class Board {
     this.setMeta('paused', paused ? '1' : null);
   }
 
+  /**
+   * Whether the user lifted the agent ping cap (the loop breaker and hourly rate
+   * limit), say while away for hours. Off unless they turn it on.
+   */
+  get uncapped(): boolean {
+    return this.getMeta('uncapped') === '1';
+  }
+
+  /**
+   * Lifts or restores the agent ping cap. Restoring it starts both budgets
+   * afresh, as a user post would: pings sent while it was lifted don't count.
+   */
+  setUncapped(uncapped: boolean): void {
+    this.tx(() => {
+      if (!uncapped && this.uncapped) {
+        const row = this.db.prepare('SELECT MAX(id) AS id FROM messages').get() as { id: number | null };
+        this.setMeta('cap_after', String(row.id ?? 0));
+      }
+      this.setMeta('uncapped', uncapped ? '1' : null);
+    });
+  }
+
   /** Posts a system message (author `board`). System messages never trip policy. */
   system(body: string, channel = 'general'): MessageRow {
     return this.tx(() => {
@@ -881,13 +903,19 @@ export class Board {
   /**
    * The loop breaker counts agent-to-agent pings after this message id: the
    * user's last board post, or the board's position when the user last
-   * prompted any agent directly (see noteHumanPrompt), whichever is later.
+   * prompted any agent directly (see noteHumanPrompt), or restored the ping cap,
+   * whichever is later.
    */
   private lastHumanPostId(): number {
     const row = this.db
       .prepare("SELECT MAX(m.id) AS id FROM messages m JOIN handles h ON h.handle = m.author WHERE h.kind = 'human' AND m.kind = 'chat'")
       .get() as { id: number | null };
-    return Math.max(row.id ?? 0, Number(this.getMeta('human_prompt_after') ?? 0));
+    return Math.max(row.id ?? 0, Number(this.getMeta('human_prompt_after') ?? 0), this.capAfter());
+  }
+
+  /** Pings up to this message were sent before the cap was last restored. */
+  private capAfter(): number {
+    return Number(this.getMeta('cap_after') ?? 0);
   }
 
   /** A user prompt to any agent counts as the user taking part: it resets the loop breaker. */
@@ -919,12 +947,12 @@ export class Board {
         `SELECT COUNT(*) AS n FROM deliveries d
          JOIN messages m ON m.id = d.message_id
          LEFT JOIN handles t ON t.handle = d.handle
-         WHERE m.ts > $since
+         WHERE m.ts > $since AND m.id > $capAfter
            AND COALESCE(
              (SELECT h.owner FROM handle_history h WHERE h.name = m.author AND h.until_id >= m.id ORDER BY h.until_id LIMIT 1),
              m.author) = $a AND COALESCE(t.kind, 'agent') = 'agent' AND d.status != 'suppressed'`,
       )
-      .get({ $a: author, $since: this.now() - 3_600_000 }) as { n: number };
+      .get({ $a: author, $since: this.now() - 3_600_000, $capAfter: this.capAfter() }) as { n: number };
     return row.n;
   }
 
@@ -979,10 +1007,11 @@ export class Board {
       const joined = targets.filter((h) => this.joinChannel(h, channelName));
 
       const msg = this.insertMessage(channelName, input.author, body, targets, 'chat', !!input.viaSubagent);
-      const fromAgent = authorRow.kind === 'agent';
+      // With the cap lifted, agents ping each other freely: nothing is counted.
+      const counted = authorRow.kind === 'agent' && !this.uncapped;
       const lastHuman = this.lastHumanPostId();
-      let loopCount = fromAgent ? this.agentPingsSince(lastHuman) : 0;
-      let rateCount = fromAgent ? this.pingsInLastHour(input.author) : 0;
+      let loopCount = counted ? this.agentPingsSince(lastHuman) : 0;
+      let rateCount = counted ? this.pingsInLastHour(input.author) : 0;
       const results: PostTarget[] = [];
       let loopTripped = false;
 
@@ -990,7 +1019,7 @@ export class Board {
         const targetIsAgent = known.get(h)!.kind === 'agent';
         let status: DeliveryStatus = 'pending';
         let reason: PostTarget['reason'];
-        if (fromAgent && targetIsAgent) {
+        if (counted && targetIsAgent) {
           if (loopCount >= this.limits.loopLimit) {
             status = 'suppressed';
             reason = 'loop-breaker';
