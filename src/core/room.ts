@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export interface Room {
@@ -36,6 +36,7 @@ export function resolveRoom(cwd: string = process.cwd(), env: NodeJS.ProcessEnv 
   let root: string;
   let common: string | null = null;
   if (env.BOARD_ROOM_DIR) {
+    if (!existsSync(env.BOARD_ROOM_DIR)) throw new Error(`BOARD_ROOM_DIR points to ${env.BOARD_ROOM_DIR}, which doesn't exist.`); // kimi review #19
     root = realpathSync(env.BOARD_ROOM_DIR);
     common = gitCommonDir(root);
   } else {

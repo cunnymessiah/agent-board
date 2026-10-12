@@ -58,7 +58,8 @@ export function ancestors(pid: number = process.pid, maxDepth = 12): ProcInfo[] 
     try {
       table = windowsTable();
     } catch {
-      return [{ pid: process.ppid, ppid: 0, name: '' }];
+      // Without the process table only our own parent is known (kimi review #18).
+      return pid === process.pid ? [{ pid: process.ppid, ppid: 0, name: '' }] : [];
     }
     let cur = table.get(pid);
     const seen = new Set<number>([pid]);

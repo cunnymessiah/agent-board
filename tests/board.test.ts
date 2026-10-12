@@ -116,6 +116,34 @@ describe('reading', () => {
   });
 });
 
+describe('kimi review fixes', () => {
+  it('#9: a history read reports the unread count of the channel it read', () => {
+    const { board } = tempBoard();
+    board.createChannel('auth');
+    board.post({ author: 'user', body: 'general news' });
+    board.post({ author: 'user', body: 'auth news', channel: 'auth' });
+    expect(board.read('opus', { unreadOnly: false, channel: 'auth' }).remainingUnread).toBe(1);
+    expect(board.read('opus', { unreadOnly: false }).remainingUnread).toBe(2); // no channel: unread anywhere
+  });
+
+  it('#10: a handle that mentions would trim can never be set', () => {
+    const { board } = tempBoard();
+    expect(() => board.handleMap.set('gpt-6-astra', 'astra-')).toThrow(/valid handle/);
+    expect(() => board.handleMap.set('gpt-6-astra', 'astra_')).toThrow(/valid handle/);
+    board.handleMap.set('gpt-6-astra', 'astra-2');
+    expect(board.handleMap.handleFor('gpt-6-astra')).toBe('astra-2');
+  });
+
+  it('#13: deleting a session drops its waiting wake text', () => {
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra');
+    const id = board.sessions()[0].session_id;
+    board.setWakeContext(id, '[board] @astra: …');
+    board.deleteSession(id);
+    expect(board.getMeta(`wake-context:${id}`)).toBeNull();
+  });
+});
+
 describe('numbered handles are temporary', () => {
   it('a new window that briefly gets astra-2 and switches to sol leaves no astra-2 behind', () => {
     const { board } = tempBoard();

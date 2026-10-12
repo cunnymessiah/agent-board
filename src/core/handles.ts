@@ -4,7 +4,9 @@ import { join } from 'node:path';
 /** Handles that can never belong to an agent. */
 export const RESERVED = new Set(['all', 'user', 'board', 'here', 'everyone']);
 
-export const HANDLE_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+// No trailing - or _: parseMentions trims those, so such a handle could never
+// be mentioned (kimi review #10).
+export const HANDLE_RE = /^[a-z](?:[a-z0-9_-]{0,30}[a-z0-9])?$/;
 
 export const DEFAULT_HANDLES: Record<string, string> = {
   'claude-opus-5-5': 'opus',
@@ -101,6 +103,9 @@ export class HandleMap {
    * model is new: its default if it has one, else a derived one. The automatic
    * handle avoids handles already used by other models: a tier variant first
    * ("glm-flash" when "glm" is taken), then a number.
+   *
+   * Adding is a read-modify-write of the file, so the board calls this inside
+   * its write transaction, which serialises it across processes.
    */
   handleFor(model: string): string {
     const id = normalizeModel(model);

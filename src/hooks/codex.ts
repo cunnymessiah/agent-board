@@ -70,16 +70,21 @@ function ensureSession(board: Board, input: CodexHookInput, env: NodeJS.ProcessE
   // A new Codex session replaces older ones of the same model in this directory:
   // the daemon keeps threads loaded after their TUI exits, and SessionEnd may
   // not fire, so without this the board would keep waking an abandoned thread.
-  const handle = env.BOARD_AGENT || board.handleMap.handleFor(model!);
-  board.supersede(input.session_id, HARNESS, handle, input.cwd ?? null);
-  return board.registerSession({
-    sessionId: input.session_id,
-    harness: HARNESS,
-    model,
-    handle: env.BOARD_AGENT || null,
-    cwd: input.cwd ?? null,
-    harnessPid: findAncestor(CODEX_EXE)?.pid ?? null,
-    state,
+  const harnessPid = findAncestor(CODEX_EXE)?.pid ?? null;
+  // One write transaction: handles.json is only changed under the board's write
+  // lock, so two processes can't both add a model and lose one (kimi review #4).
+  return board.tx(() => {
+    const handle = env.BOARD_AGENT || board.handleMap.handleFor(model!);
+    board.supersede(input.session_id!, HARNESS, handle, input.cwd ?? null);
+    return board.registerSession({
+      sessionId: input.session_id!,
+      harness: HARNESS,
+      model,
+      handle: env.BOARD_AGENT || null,
+      cwd: input.cwd ?? null,
+      harnessPid,
+      state,
+    });
   });
 }
 
@@ -145,7 +150,9 @@ export function stop(input: CodexHookInput, env: NodeJS.ProcessEnv = process.env
     debug(board, 'stop', input);
     const s = ensureSession(board, input, env, 'working');
     if (!s) return ok();
-    const items = board.claimWakes(s.handle, 'stop-hook');
+    // Already continuing because of a Stop hook: don't chain another
+    // continuation. Anything new goes to the waker's idle wake (kimi review #2).
+    const items = input.stop_hook_active ? [] : board.claimWakes(s.handle, 'stop-hook');
     if (items.length) return ok(JSON.stringify({ decision: 'block', reason: renderWakePrompt(s.handle, items) }));
     board.setSessionState(s.session_id, 'idle');
     return ok();

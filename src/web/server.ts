@@ -107,6 +107,10 @@ function readBody(req: IncomingMessage, max = 16_384): Promise<string> {
     });
     req.on('end', () => resolve(body));
     req.on('error', reject);
+    // A client that disconnects mid-body never sends 'end' (kimi review #14).
+    req.on('close', () => {
+      if (!req.complete) reject(new BoardError('Request aborted.'));
+    });
   });
 }
 

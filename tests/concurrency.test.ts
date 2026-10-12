@@ -18,7 +18,33 @@ function run(dir: string, author: string, count: number): Promise<{ code: number
   });
 }
 
+const newModels = fileURLToPath(new URL('./fixtures/new-models.ts', import.meta.url));
+
+function runNewModels(dir: string, prefix: string, count: number): Promise<{ code: number | null; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', newModels, dir, prefix, String(count)], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (d) => (stderr += d));
+    child.on('close', (code) => resolve({ code, stderr }));
+  });
+}
+
 describe('concurrency', () => {
+  it('processes adding new models at once lose none of them from handles.json (kimi review #4)', async () => {
+    const dir = tempDir();
+    Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir })).close();
+    const N = 15;
+    const results = await Promise.all(['aa', 'bb', 'cc'].map((p) => runNewModels(dir, p, N)));
+    for (const r of results) expect(r, r.stderr).toMatchObject({ code: 0 });
+    const board = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    try {
+      const map = board.handleMap.read();
+      for (const p of ['aa', 'bb', 'cc']) for (let i = 0; i < N; i++) expect(map[`${p}model${i}-1`], `${p}model${i}-1`).toBeDefined();
+    } finally {
+      board.close();
+    }
+  }, 60_000);
+
   it('three processes posting and reading at once lose nothing', async () => {
     const dir = tempDir();
     // Create the board first so the writers race on posts, not on migrations.

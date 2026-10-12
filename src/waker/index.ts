@@ -148,7 +148,11 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
       if (board.getMeta(LOCK) !== mine) return 'superseded';
       for (const [turnId, f] of inflight) {
         if (Date.now() - f.started > turnTimeoutMs) {
+          // Give the mentions back (pending, or failed after 3 attempts) rather
+          // than leave them claimed with no turn watching them (kimi review #3).
           inflight.delete(turnId);
+          board.releaseWakes(f.handle, f.items);
+          log(`wake turn ${turnId} for @${f.handle} timed out; mentions released`);
           continue;
         }
         if (Date.now() - f.polled < turnPollMs) continue;
@@ -184,6 +188,10 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
           log(`@${s.handle} thread ${s.session_id} is not loaded; marked offline`);
           continue;
         }
+        // systemError is deliberately woken like idle: Codex leaves a thread in it
+        // after any failed turn (a billing error, say) until a turn succeeds, so
+        // skipping it would block recovery. A failing wake releases its mentions,
+        // and releaseWakes stops after 3 attempts (kimi review #7, astra's triage).
         if (thread.model) {
           const r = board.setSessionModel(s.session_id, thread.model);
           if (r.previous) log(`@${r.previous} is now @${r.handle} in thread ${s.session_id} (model ${thread.model})`);

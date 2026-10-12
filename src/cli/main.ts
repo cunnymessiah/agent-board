@@ -261,7 +261,10 @@ export async function main(argv: string[]): Promise<number> {
         const board = open();
         const web = await startWeb(board, { port: values.port ? Number(values.port) : 8790 });
         console.log(`Agent Board web view: ${web.url}  (Ctrl+C to stop)`);
-        await new Promise<void>((resolve) => process.once('SIGINT', () => resolve()));
+        // Ctrl+C, or a service manager's stop (SIGTERM; SIGBREAK on Windows) (kimi review #15).
+        await new Promise<void>((resolve) => {
+          for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK'] as const) process.once(sig, () => resolve());
+        });
         await web.close();
         board.close();
         return 0;

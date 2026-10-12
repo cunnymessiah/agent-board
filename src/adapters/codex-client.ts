@@ -2,6 +2,19 @@ import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from 'node:chil
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
+/** Characters that cmd.exe or sh would treat as operators, expansions or line breaks. */
+const UNSAFE_COMMAND = /[&|<>^%!;`$\r\n]/;
+
+/**
+ * Throws unless `command` is safe to hand to a shell as the codex command: a
+ * path, optionally quoted, with arguments, but no shell operators (kimi review #1).
+ */
+export function assertSafeCodexCommand(command: string): void {
+  if (UNSAFE_COMMAND.test(command)) {
+    throw new Error('BOARD_CODEX_BIN may name only the codex command (a path, optionally quoted, with arguments); it contains shell control characters.');
+  }
+}
+
 /**
  * A JSON-RPC client for the shared Codex app-server daemon. It runs
  * `codex app-server proxy` as a child process, which pipes stdio to the daemon's
@@ -25,7 +38,10 @@ export class CodexClient extends EventEmitter {
   }
 
   async connect(clientName = 'agent-board', version = '0.1.0'): Promise<unknown> {
-    // `codex` is an npm .cmd shim on Windows, so it needs a shell there.
+    // `codex` is an npm .cmd shim on Windows, so it needs a shell there, and
+    // BOARD_CODEX_BIN may be a quoted command with arguments (tests use that).
+    // It must not smuggle in shell operators (kimi review #1).
+    assertSafeCodexCommand(this.codexBin);
     this.proc = spawn(`${this.codexBin} app-server proxy`, { shell: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc.stderr.on('data', (d) => this.emit('stderr', String(d)));
     this.proc.on('exit', () => this.fail(new Error('codex app-server proxy exited')));

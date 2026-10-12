@@ -199,7 +199,9 @@ export function stop(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.en
   try {
     const s = ensureSession(board, input, env, 'working');
     if (!s) return ok();
-    const items = board.claimWakes(s.handle, 'stop-hook');
+    // Already continuing because of a Stop hook: don't chain another
+    // continuation. Anything new waits for the idle wake (kimi review #2).
+    const items = input.stop_hook_active ? [] : board.claimWakes(s.handle, 'stop-hook');
     if (items.length) {
       // additionalContext continues the turn like decision:block, but Claude Code
       // shows it as hook feedback instead of a "blocking error".

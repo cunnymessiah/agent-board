@@ -2,12 +2,25 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { Board, resolveRoom } from '../src/core/index.ts';
+import { Board, ancestors, resolveRoom } from '../src/core/index.ts';
 import { tempDir } from './helpers.ts';
 
 function git(cwd: string, ...args: string[]) {
   execFileSync('git', args, { cwd, stdio: 'ignore' });
 }
+
+describe('resolveRoom errors and process lookup (kimi review #18, #19)', () => {
+  it('names BOARD_ROOM_DIR when it points nowhere', () => {
+    expect(() => resolveRoom(tempDir(), { BOARD_ROOM_DIR: join(tempDir(), 'missing') })).toThrow(/BOARD_ROOM_DIR points to .*missing, which doesn't exist/);
+  });
+
+  it("doesn't pass off our own parent as another process's ancestor", () => {
+    // Exercised only when the process table can't be read; a pid that isn't ours
+    // must then get no ancestors rather than ours.
+    expect(ancestors(process.pid).length).toBeGreaterThan(0);
+    expect(ancestors(2 ** 22 + 19)).toEqual([]);
+  });
+});
 
 describe('resolveRoom', () => {
   it('uses the cwd outside git', () => {

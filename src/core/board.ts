@@ -192,7 +192,13 @@ export class Board {
       this.db.exec('COMMIT');
       return result;
     } catch (e) {
-      this.db.exec('ROLLBACK');
+      // If COMMIT itself failed there may be no transaction left to roll back;
+      // never let that hide the real error (kimi review #11).
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Nothing to roll back.
+      }
       throw e;
     } finally {
       this.txDepth--;
@@ -304,6 +310,7 @@ export class Board {
 
   deleteSession(sessionId: string): void {
     this.db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
+    this.setWakeContext(sessionId, null); // kimi review #13
   }
 
   /**
@@ -577,21 +584,23 @@ export class Board {
    * the old handle from the roster so nobody can mention a name nobody answers to.
    */
   renameModelHandle(model: string, handle: string): { from: string | null; to: string } {
-    const id = normalizeModel(model);
-    const from = this.handleMap.read()[id] ?? null;
-    const to = handle.toLowerCase();
-    // A rename must never land on a handle that exists already: its sessions
-    // would share one inbox and read each other's mentions. That includes a
-    // numbered handle of the same model, like astra-2 (review R2).
-    const owner = Object.entries(this.handleMap.read()).find(([m, h]) => h === to && m !== id);
-    const holder = this.handle(to);
-    if (to !== from && (owner || holder || this.sessions().some((x) => x.handle === to))) {
-      throw new BoardError(`@${to} is already taken${owner ? ` by ${owner[0]}` : ''}; pick a different handle.`);
-    }
-    this.handleMap.set(id, handle);
-    this.tx(() => {
+    // The check and the handles.json write happen under the board's write lock,
+    // like every other change to the file (kimi review #4).
+    return this.tx(() => {
+      const id = normalizeModel(model);
+      const from = this.handleMap.read()[id] ?? null;
+      const to = handle.toLowerCase();
+      // A rename must never land on a handle that exists already: its sessions
+      // would share one inbox and read each other's mentions. That includes a
+      // numbered handle of the same model, like astra-2 (review R2).
+      const owner = Object.entries(this.handleMap.read()).find(([m, h]) => h === to && m !== id);
+      const holder = this.handle(to);
+      if (to !== from && (owner || holder || this.sessions().some((x) => x.handle === to))) {
+        throw new BoardError(`@${to} is already taken${owner ? ` by ${owner[0]}` : ''}; pick a different handle.`);
+      }
+      this.handleMap.set(id, handle);
       this.syncRoster();
-      if (!from || from === to) return;
+      if (!from || from === to) return { from, to };
       const live = this.liveSessions().filter((x) => x.handle === from);
       this.db.prepare('UPDATE sessions SET handle = ? WHERE handle = ? AND model = ?').run(to, from, id);
       if (!this.sessions().some((x) => x.handle === from)) {
@@ -599,8 +608,8 @@ export class Board {
         this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(from);
       }
       if (live.length) this.system(`${from} is now ${to} (renamed in handles.json).`);
+      return { from, to };
     });
-    return { from, to };
   }
 
   // --- channels -----------------------------------------------------------
@@ -906,6 +915,8 @@ export class Board {
 
   /** How many mentions `claimWakes` would claim for `handle` now, without claiming them. */
   claimableCount(handle: string, opts: { resendAfterMs?: number } = {}): number {
+    // Same rule as claimWakes: nothing is claimable while paused (kimi review #8).
+    if (this.paused) return 0;
     const row = this.db
       .prepare(
         `SELECT COUNT(*) AS n FROM deliveries
@@ -922,6 +933,11 @@ export class Board {
    * (review #2).
    */
   supersede(sessionId: string, harness: string, handle: string, cwd: string | null): number {
+    return this.tx(() => this.supersedeLocked(sessionId, harness, handle, cwd));
+  }
+
+  /** supersede's body: liveness checks and writes in one transaction (kimi review #12). */
+  private supersedeLocked(sessionId: string, harness: string, handle: string, cwd: string | null): number {
     const stale = this.liveSessions().filter(
       (s) =>
         s.session_id !== sessionId &&
@@ -956,7 +972,7 @@ export class Board {
           .prepare('SELECT * FROM messages WHERE channel = ? ORDER BY id DESC LIMIT ?')
           .all(channel ?? 'general', limit) as unknown as MessageRow[]
       ).reverse();
-      return { messages, remainingUnread: this.unreadCount(handle), mentionsPending: this.mentionsPending(handle) };
+      return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle) };
     }
 
     return this.tx(() => {

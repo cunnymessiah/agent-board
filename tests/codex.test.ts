@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import type { CodexThread, CodexTurn } from '../src/adapters/codex-client.ts';
+import { type CodexThread, type CodexTurn, assertSafeCodexCommand } from '../src/adapters/codex-client.ts';
 import { INSTRUCTION_BLOCK, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
 import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
@@ -141,6 +141,20 @@ describe('Codex hooks', () => {
     expect(stop({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', stop_hook_active: true }, env).stdout).toBeUndefined();
   });
 
+  it("Stop doesn't chain a continuation off a continuation; the mention waits for the waker (kimi review #2)", () => {
+    const { dir, env, open, start } = setup();
+    start('th-1');
+    const b = open();
+    try {
+      b.post({ author: 'opus', body: '@astra arrived during the continuation' });
+      expect(stop({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', stop_hook_active: true }, env).stdout).toBeUndefined();
+      expect(b.claimableCount('astra')).toBe(1);
+      expect(b.session('th-1')!.state).toBe('idle');
+    } finally {
+      b.close();
+    }
+  });
+
   it('SessionEnd marks the session offline', () => {
     const { dir, env, open, start } = setup();
     start('th-1');
@@ -232,6 +246,45 @@ describe('waker', () => {
     );
   });
 
+  it('releases the mentions when a wake turn times out (kimi review #3)', async () => {
+    const { open, start } = setup();
+    start('th-1');
+    const board = open();
+    const codex = new FakeCodex();
+    codex.thread('th-1', 'idle');
+    const ac = new AbortController();
+    const log: string[] = [];
+    const running = runWaker(board, codex, { pollMs: 10, turnPollMs: 10_000, turnTimeoutMs: 50, signal: ac.signal, log: (l) => log.push(l) });
+    try {
+      board.post({ author: 'opus', body: '@astra hi' });
+      await until(() => log.some((l) => l.includes('timed out; mentions released')));
+      expect(board.db.prepare("SELECT status FROM deliveries WHERE handle = 'astra'").get()).toMatchObject({ status: expect.stringMatching(/pending|sent/) });
+    } finally {
+      ac.abort();
+      await running;
+      board.close();
+    }
+  });
+
+  it('still wakes a thread in systemError, which Codex leaves after any failed turn (kimi #7, not a bug)', async () => {
+    await withWaker(
+      async ({ codex, board }) => {
+        board.post({ author: 'opus', body: '@astra billing is fixed, try again' });
+        await until(() => codex.started.length === 1);
+      },
+      (_b, c) => c.thread('th-1', 'systemError'),
+    );
+  });
+
+  it('refuses a BOARD_CODEX_BIN with shell operators (kimi review #1)', () => {
+    // Checks the validator directly, so nothing here ever reaches a shell, even
+    // if the check regresses. The payloads are inert anyway.
+    for (const bin of ['codex & echo injected', 'codex | more', 'codex; echo injected', 'codex $(echo injected)', 'codex %USERNAME%']) {
+      expect(() => assertSafeCodexCommand(bin)).toThrow(/shell control characters/);
+    }
+    expect(() => assertSafeCodexCommand('"C:\\Program Files (x86)\\codex\\codex.exe" --flag')).not.toThrow();
+  });
+
   it('returns mentions to pending when the wake turn fails, and logs the error', async () => {
     await withWaker(async ({ board, codex, log }) => {
       board.post({ author: 'opus', body: '@astra hi' });
@@ -239,6 +292,9 @@ describe('waker', () => {
       board.setPaused(true); // stop the retry so we can inspect the state
       codex.complete('turn-1', 'failed', 'Your account is not active');
       await until(() => log.some((l) => l.includes('failed: Your account is not active')));
+      expect(board.db.prepare("SELECT status FROM deliveries WHERE handle = 'astra'").get()).toMatchObject({ status: 'pending' });
+      expect(board.claimableCount('astra')).toBe(0); // nothing is claimable while paused
+      board.setPaused(false);
       expect(board.claimableCount('astra')).toBe(1);
     });
   });
