@@ -77,6 +77,21 @@ function addMembers(board: Board, channel: string, handles: string[]): string {
 }
 
 /**
+ * init's "Wrote <file>" lines with the file relative to the repo, which reads
+ * better here. Only those lines: the Codex setup command keeps its absolute CLI
+ * path, since it is run once per user and used from every project, and the
+ * board's own checkout may be the repo (astra's init review #1).
+ */
+export function shortenWritten(lines: string[], root: string): string[] {
+  const prefix = root.replace(/\\/g, '/') + '/';
+  return lines.map((l) => {
+    if (!l.startsWith('Wrote ')) return l;
+    const file = l.slice('Wrote '.length).replace(/\\/g, '/');
+    return 'Wrote ' + (file.startsWith(prefix) ? file.slice(prefix.length) : file);
+  });
+}
+
+/**
  * Runs one command in one transaction: a command that fails partway (say, a
  * typo in its third handle) changes nothing, rather than reporting an error
  * after committing the first half (astra's channel review #2).
@@ -192,10 +207,7 @@ function run(board: Board, input: string, current: string): CommandResult {
       if (!which.length || unknown.length) {
         throw new BoardError(`${unknown.length ? `Unknown harness ${unknown.join(', ')}. ` : ''}Usage: /init ${HARNESSES.join(' ')} (any of them).`);
       }
-      // Paths relative to the repo read better here than the CLI's absolute ones.
-      const root = board.room.root.replace(/\\/g, '/') + '/';
-      const lines = initHarnesses(board.room, which as HarnessName[]).map((l) => l.replace(/\\/g, '/').replace(root, ''));
-      return { text: lines.join('\n') };
+      return { text: shortenWritten(initHarnesses(board.room, which as HarnessName[]), board.room.root).join('\n') };
     }
 
     default:

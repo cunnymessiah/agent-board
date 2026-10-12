@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CLI_ENTRY } from '../src/cli/setup.ts';
-import { COMMANDS, runCommand } from '../src/web/commands.ts';
+import { COMMANDS, runCommand, shortenWritten } from '../src/web/commands.ts';
 import { tempBoard } from './helpers.ts';
 
 describe('web slash commands', () => {
@@ -62,6 +62,18 @@ describe('web slash commands', () => {
     expect(existsSync(join(root, '.mcp.json'))).toBe(false); // Claude wasn't asked for
     expect(() => runCommand(board, '/init', 'general')).toThrow(/Usage: \/init claude codex opencode/);
     expect(() => runCommand(board, '/init vscode', 'general')).toThrow(/Unknown harness vscode/);
+  });
+
+  it("shortens only the files /init wrote, never the Codex setup command's CLI path (astra init review #1)", () => {
+    // Serving the board's own checkout: its CLI lives inside the repo.
+    const lines = [
+      'Wrote F:\\code\\board\\.codex\\hooks.json',
+      'Codex: add the board MCP server once (it\'s per user, not per repo):\n  codex mcp add board --env BOARD_HARNESS=codex -- node "F:/code/board/src/cli/index.ts" mcp',
+    ];
+    expect(shortenWritten(lines, 'F:\\code\\board')).toEqual([
+      'Wrote .codex/hooks.json',
+      lines[1], // absolute, so it works from any project
+    ]);
   });
 
   it('pauses, resumes, renames handles, and lists every command in /help', () => {

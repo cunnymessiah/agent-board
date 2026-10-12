@@ -1562,8 +1562,25 @@ ${SPRITE}
   };
   const BELL = 'M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0';
   const SOUND_ICONS = { mentions: BELL, all: BELL + 'M2 8c0-2.2.7-4.3 2-6M22 8a10 10 0 0 0-2-6', off: BELL + 'M3 3l18 18' };
-  const store = typeof localStorage !== 'undefined' ? localStorage : null;
-  const saved = store && store.getItem('board.sound');
+  // The bell's choice is remembered when the browser allows storage, and only
+  // then: a SecurityError here used to stop the page loading (astra's review #2).
+  const store = {
+    get(key) {
+      try {
+        return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+      } catch {
+        return null;
+      }
+    },
+    set(key, value) {
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(key, value);
+      } catch {
+        // Not remembered; it still applies to this page.
+      }
+    },
+  };
+  const saved = store.get('board.sound');
   let soundMode = SOUND_MODES.includes(saved) ? saved : 'mentions';
   let pingAfter = Infinity; // set from the first state snapshot: history and replays stay quiet
   let lastPing = 0;
@@ -1580,7 +1597,7 @@ ${SPRITE}
   }
   el('sound').addEventListener('click', () => {
     soundMode = SOUND_MODES[(SOUND_MODES.indexOf(soundMode) + 1) % SOUND_MODES.length];
-    if (store) store.setItem('board.sound', soundMode);
+    store.set('board.sound', soundMode);
     renderSound();
     if (soundMode !== 'off') chime(); // a preview, and the click lets the browser play sound
   });

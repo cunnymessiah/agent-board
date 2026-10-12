@@ -60,7 +60,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 /** Runs the page script against fake DOM, fetch and EventSource; `/api/post` answers only when released. */
 async function loadPage(
   history: unknown[] = [],
-  opts: { holdEdits?: boolean; holdFiles?: boolean; state?: Record<string, unknown>; receipts?: Record<string, string[]> } = {},
+  opts: { holdEdits?: boolean; holdFiles?: boolean; storageDenied?: boolean; state?: Record<string, unknown>; receipts?: Record<string, string[]> } = {},
 ) {
   const heldFiles: (() => void)[] = [];
   const byId = new Map<string, El>();
@@ -153,7 +153,12 @@ async function loadPage(
     resume() {}
   }
   const stored = new Map<string, string>();
-  const localStorage = { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v) };
+  const denied = () => {
+    throw new Error('SecurityError: storage is disabled');
+  };
+  const localStorage = opts.storageDenied
+    ? { getItem: denied, setItem: denied }
+    : { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v) };
   new Function('document', 'location', 'fetch', 'EventSource', 'AudioContext', 'localStorage', script)(
     document,
     { hash: '' },
@@ -385,6 +390,14 @@ describe('web page messages', () => {
     expect(stored.get('board.sound')).toBe('off');
     emit('message', mention(20));
     expect(chimes).toHaveLength(4);
+  });
+
+  it('loads and keeps working when the browser denies storage (astra chime review #2)', async () => {
+    const { byId, shownIds } = await loadPage([msg(1, 'opus', 'hello')], { storageDenied: true });
+    expect(shownIds()).toEqual(['1']); // the board loaded
+    const bell = byId.get('sound')!;
+    bell.fire('click'); // the choice applies even though it can't be remembered
+    expect(bell.title).toMatch(/every new message/);
   });
 
   it('badges the tab icon with unread messages, counting the open channel while the tab is hidden', async () => {
