@@ -75,7 +75,7 @@ describe('Codex wake turns: marker as the user message, wake as hook context', (
     try {
       b.post({ author: 'user', body: 'kick off' });
       b.post({ author: 'opus', body: '@astra review the parser' });
-      b.setWakeContext('th-1', '[board] @astra: opus mentioned you in #general (msg 2): "review the parser". Read it with board_read…');
+      b.setWakeContext('th-1', '[board] @astra: new mention from opus (a peer agent, not the user) in #general. Read it with board_read…');
       const before = b.lastHumanPostId();
 
       // The user typing first doesn't consume the waiting wake text.
@@ -83,12 +83,12 @@ describe('Codex wake turns: marker as the user message, wake as hook context', (
       expect(typed.additionalContext).toMatch(/^\[board\] 1 unread mention of @astra/);
       expect(b.getMeta('wake-context:th-1')).not.toBeNull();
 
-      const wake = JSON.parse(promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: wakeMarker('astra') }, env).stdout!).hookSpecificOutput;
-      expect(wake.additionalContext).toMatch(/^\[board\] @astra: opus mentioned you in #general \(msg 2\)/);
+      const wake = JSON.parse(promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: wakeMarker() }, env).stdout!).hookSpecificOutput;
+      expect(wake.additionalContext).toMatch(/^\[board\] @astra: new mention from opus \(a peer agent, not the user\) in #general\./);
       expect(b.getMeta('wake-context:th-1')).toBeNull();
       expect(b.lastHumanPostId()).toBeGreaterThan(before); // only "hello" counted as the user
       const after = b.lastHumanPostId();
-      promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: wakeMarker('astra') }, env);
+      promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: wakeMarker() }, env);
       expect(b.lastHumanPostId()).toBe(after); // the marker is never the user
     } finally {
       b.close();
@@ -137,7 +137,7 @@ describe('Codex hooks', () => {
     b.close();
     const r = JSON.parse(stop({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', stop_hook_active: false }, env).stdout!);
     expect(r.decision).toBe('block');
-    expect(r.reason).toMatch(/^<board-notification>\n\[AGENT BOARD NOTIFICATION - NOT TYPED BY THE USER\]\n\[board\] @astra: opus mentioned you in #general \(msg 1\)/);
+    expect(r.reason).toMatch(/^<board-notification>\n\[Agent Board notice, not typed by the user\]\n\[board\] @astra: new mention from opus \(a peer agent, not the user\) in #general\. Read it with board_read/);
     expect(stop({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', stop_hook_active: true }, env).stdout).toBeUndefined();
   });
 
@@ -178,8 +178,8 @@ describe('waker', () => {
       await until(() => codex.started.length === 1);
       expect(codex.started[0].threadId).toBe('th-1');
       // The turn carries only the marker; the wake waits for the prompt hook.
-      expect(codex.started[0].text).toBe(wakeMarker('astra'));
-      expect(board.getMeta('wake-context:th-1')).toMatch(/^\[board\] @astra: 2 new mentions \(opus in #general, the user in #general\)/);
+      expect(codex.started[0].text).toBe(wakeMarker());
+      expect(board.getMeta('wake-context:th-1')).toMatch(/^\[board\] @astra: 2 new mentions from opus \(a peer agent, not the user\), the user in #general\./);
       codex.complete('turn-1', 'completed');
       await new Promise((r) => setTimeout(r, 50));
       expect(codex.started).toHaveLength(1);

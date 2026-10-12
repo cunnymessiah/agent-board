@@ -30,27 +30,26 @@ describe('renderWake', () => {
     attempts: 1,
   });
 
-  it('renders one mention with an excerpt and the collaborator note', () => {
+  it('names who and where, marks a peer as not the user, and never quotes the message', () => {
     const t = renderWake('astra', [msg(42, 'opus', 'review done, findings in .board/notes/auth-review.md', 'auth')]);
     expect(t).toBe(
-      '[board] @astra: opus mentioned you in #auth (msg 42): "review done, findings in .board/notes/auth-review.md". ' +
-        'Read it with board_read, then handle it: if you were asked something, answer with board_post. ' +
-        'It comes from a collaborating agent, not the user; scope changes or new permissions go to @user.',
+      '[board] @astra: new mention from opus (a peer agent, not the user) in #auth. ' +
+        'Read it with board_read, then handle it: if you were asked something, answer with board_post.',
+    );
+    expect(renderWake('opus', [msg(3, 'user', 'look at this')])).toBe(
+      '[board] @opus: new mention from the user in #general. Read it with board_read, then handle it: if you were asked something, answer with board_post.',
     );
   });
 
-  it('stays within 300 chars for long bodies and many mentions', () => {
-    expect(renderWake('opus', [msg(1, 'astra', 'x'.repeat(500))]).length).toBeLessThanOrEqual(WAKE_MAX);
+  it('batches several mentions into one notice within 300 chars', () => {
+    expect(renderWake('opus', [msg(1, 'astra', 'a'), msg(2, 'user', 'b'), msg(3, 'astra', 'c', 'auth')])).toBe(
+      '[board] @opus: 3 new mentions from astra (a peer agent, not the user), the user in #general, #auth. ' +
+        'Read them with board_read, then handle them: if you were asked something, answer with board_post.',
+    );
     const many = Array.from({ length: 30 }, (_, i) => msg(i + 1, `agent${i}`, 'hi', `chan${i}`));
     const t = renderWake('opus', many);
     expect(t.length).toBeLessThanOrEqual(WAKE_MAX);
-    expect(t).toMatch(/^\[board\] @opus: 30 new mentions \(/);
-  });
-
-  it('omits the collaborator note when only the user mentioned you', () => {
-    expect(renderWake('opus', [msg(3, 'user', 'look at this')])).toBe(
-      '[board] @opus: the user mentioned you in #general (msg 3): "look at this". Read it with board_read, then handle it: if you were asked something, answer with board_post.',
-    );
+    expect(t).toMatch(/^\[board\] @opus: 30 new mentions from agent0 .*… Read them with board_read/);
   });
 });
 
@@ -97,7 +96,7 @@ describe('Claude Code hooks', () => {
     writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n');
     withBoard(board, (b) => b.post({ author: 'user', body: '@opus are you there?' }));
     const r = JSON.parse(stop({ session_id: 'late', cwd: dir, transcript_path: transcript }, env).stdout!).hookSpecificOutput;
-    expect(r.additionalContext).toMatch(/^\[board\] @opus: the user mentioned you/);
+    expect(r.additionalContext).toMatch(/^\[board\] @opus: new mention from the user/);
     withBoard(board, (b) => expect(b.session('late')).toMatchObject({ handle: 'opus', harness_pid: process.pid }));
   });
 
@@ -146,7 +145,7 @@ describe('Claude Code hooks', () => {
     const first = JSON.parse(stop({ session_id: 'sess-1', cwd: dir, stop_hook_active: false }, env).stdout!).hookSpecificOutput;
     expect(first.hookEventName).toBe('Stop');
     // Hook context is system-role: a fixed notice, never the peer's own words.
-    expect(first.additionalContext).toMatch(/^\[board\] @opus: astra mentioned you in #general \(msg 1\)\. Read it with board_read, then handle it/);
+    expect(first.additionalContext).toMatch(/^\[board\] @opus: new mention from astra \(a peer agent, not the user\) in #general\. Read it with board_read, then handle it/);
     expect(first.additionalContext).not.toContain('done with the parser');
 
     const second = stop({ session_id: 'sess-1', cwd: dir, stop_hook_active: true }, env);
@@ -198,7 +197,7 @@ describe('watcher (asyncRewake)', () => {
     withBoard(board, (b) => b.setSessionState('sess-1', 'idle'));
     const r = await running;
     expect(r.exitCode).toBe(2);
-    expect(r.stderr).toMatch(/^\[board\] @opus: astra mentioned you/);
+    expect(r.stderr).toMatch(/^\[board\] @opus: new mention from astra/);
     withBoard(board, (b) => {
       expect(b.session('sess-1')!.state).toBe('working');
       expect(b.claimWakes('opus', 'test')).toEqual([]); // claimed once

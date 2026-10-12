@@ -1,7 +1,7 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Board, type SessionRow, findAncestor, renderNotice, renderWake, resolveRoom } from '../core/index.ts';
+import { Board, type SessionRow, findAncestor, renderWake, resolveRoom } from '../core/index.ts';
 
 /** The JSON Claude Code sends hooks on stdin (the fields we use). */
 export interface ClaudeHookInput {
@@ -203,7 +203,7 @@ export function stop(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.en
     if (items.length) {
       // additionalContext continues the turn like decision:block, but Claude Code
       // shows it as hook feedback instead of a "blocking error".
-      return ok(context('Stop', renderNotice(s.handle, items)));
+      return ok(context('Stop', renderWake(s.handle, items)));
     }
     board.setSessionState(s.session_id, 'idle');
     return ok();
