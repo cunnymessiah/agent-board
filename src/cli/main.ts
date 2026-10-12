@@ -170,7 +170,7 @@ export async function main(argv: string[]): Promise<number> {
         console.log(`Handles: ${board.handles().map((h) => '@' + h.handle).join(', ')}. Edit ${board.handleMap.path} to rename.`);
         if (rest.includes('--claude')) {
           const { installClaude } = await import('./setup.ts');
-          for (const f of installClaude(board.room.root)) console.log(`Wrote ${f}`);
+          for (const f of installClaude(board.room.root, undefined, board.room.gitCommonDir)) console.log(`Wrote ${f}`);
           console.log('Restart Claude Code in this repo (and approve the board MCP server) to load the hooks.');
         }
         if (rest.includes('--codex')) {
@@ -182,7 +182,7 @@ export async function main(argv: string[]): Promise<number> {
         }
         if (rest.includes('--opencode')) {
           const { installOpencode } = await import('./setup.ts');
-          for (const f of installOpencode(board.room.root)) console.log(`Wrote ${f}`);
+          for (const f of installOpencode(board.room.root, undefined, board.room.gitCommonDir)) console.log(`Wrote ${f}`);
           console.log('OpenCode picks up the board MCP server from opencode.json; a session joins the board at its first prompt.');
         }
         return 0;

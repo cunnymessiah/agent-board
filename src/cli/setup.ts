@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { excludeFromGit } from '../core/index.ts';
 
 /** The etiquette skill shipped with the package (works from src/ and dist/). */
 const SKILL_SOURCE = fileURLToPath(new URL('../../skill/SKILL.md', import.meta.url));
@@ -117,16 +118,20 @@ export function installCodex(root: string, entry?: string): { files: string[]; m
  * board MCP server polls the OpenCode service for sessions and wakes. OpenCode
  * reads AGENTS.md and the skills in `.agents/skills`.
  */
-export function installOpencode(root: string, entry?: string): string[] {
+export function installOpencode(root: string, entry?: string, gitCommonDir: string | null = null): string[] {
   const cli = cliCommand(entry);
   const jsonc = join(root, 'opencode.jsonc');
   const path = existsSync(jsonc) && !existsSync(join(root, 'opencode.json')) ? jsonc : join(root, 'opencode.json');
+  const created = !existsSync(path);
   const config = readJson(path);
   config.$schema ??= 'https://opencode.ai/config.json';
   config.mcp ??= {};
   config.mcp.servers ??= {};
   config.mcp.servers.board = { type: 'local', command: ['node', ...cli.args, 'mcp'], environment: { BOARD_HARNESS: 'opencode' } };
   writeJson(path, config);
+  // It holds this machine's absolute path to the board CLI: keep a file we
+  // created out of git; one that existed may hold shared settings, so leave it.
+  if (created) excludeFromGit(gitCommonDir, '/' + basename(path));
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
   return [path, skill, join(root, 'AGENTS.md')];
@@ -139,15 +144,19 @@ type HookGroup = { matcher?: string; hooks: Record<string, unknown>[] };
  * `.claude/settings.local.json` (machine-specific: it holds absolute paths),
  * preserving every unrelated entry.
  */
-export function installClaude(root: string, entry?: string): string[] {
+export function installClaude(root: string, entry?: string, gitCommonDir: string | null = null): string[] {
   const cli = cliCommand(entry);
   const changed: string[] = [];
 
   const mcpPath = join(root, '.mcp.json');
+  const created = !existsSync(mcpPath);
   const mcp = readJson(mcpPath);
   mcp.mcpServers ??= {};
   mcp.mcpServers.board = { command: 'node', args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'claude-code' } };
   writeJson(mcpPath, mcp);
+  // Machine-specific (absolute CLI path): keep it out of git if we created it;
+  // an existing .mcp.json may list the team's shared servers, so leave it.
+  if (created) excludeFromGit(gitCommonDir, '/.mcp.json');
   changed.push(mcpPath);
 
   const settingsPath = join(root, '.claude', 'settings.local.json');

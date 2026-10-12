@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export interface Room {
@@ -50,4 +50,20 @@ export function resolveRoom(cwd: string = process.cwd(), env: NodeJS.ProcessEnv 
     id: createHash('sha256').update(root).digest('hex').slice(0, 12),
     gitCommonDir: common,
   };
+}
+
+/**
+ * Adds `pattern` (rooted at the repo, like `/.board/`) to the repo's
+ * `info/exclude`, which git honours like .gitignore without the file being
+ * committed. No-op outside git or when the pattern is already there.
+ */
+export function excludeFromGit(gitCommonDir: string | null, pattern: string): void {
+  if (!gitCommonDir) return;
+  const infoDir = join(gitCommonDir, 'info');
+  const exclude = join(infoDir, 'exclude');
+  const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
+  const bare = pattern.replace(/^\//, '');
+  if (current.split(/\r?\n/).some((l) => l.trim() === bare || l.trim() === `/${bare}`)) return;
+  mkdirSync(infoDir, { recursive: true });
+  appendFileSync(exclude, `${current && !current.endsWith('\n') ? '\n' : ''}${pattern}\n`);
 }

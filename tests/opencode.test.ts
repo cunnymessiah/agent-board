@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { type Server, createServer } from 'node:http';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type Delivery, type OpencodeApi, type OpencodeMessage, type OpencodeSession, OpencodeService } from '../src/adapters/opencode-client.ts';
-import { installOpencode } from '../src/cli/setup.ts';
+import { installClaude, installOpencode } from '../src/cli/setup.ts';
 import { Board, formatProfile, formatWho, resolveRoom } from '../src/core/index.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from '../src/mcp/opencode-session.ts';
 import { tempBoard, tempDir } from './helpers.ts';
@@ -303,6 +303,26 @@ describe('member profiles (board_who with a handle)', () => {
     expect(formatProfile(board, 'sol')).toContain('has not joined the board yet');
     expect(() => formatProfile(board, 'nobody')).toThrow(/No member @nobody/);
     expect(formatWho(board, board.who())).toContain('@kimi (kimi-k3, Moonshot AI): working in OpenCode');
+  });
+});
+
+describe('board init keeps machine-specific config out of git', () => {
+  it('excludes .mcp.json and opencode.json it creates, but not ones a repo already had', () => {
+    const root = tempDir();
+    const git = join(root, '.git');
+    mkdirSync(git);
+    const exclude = () => (existsSync(join(git, 'info', 'exclude')) ? readFileSync(join(git, 'info', 'exclude'), 'utf8') : '');
+    installClaude(root, join(root, 'cli', 'index.ts'), git);
+    installOpencode(root, join(root, 'cli', 'index.ts'), git);
+    expect(exclude().split('\n')).toEqual(expect.arrayContaining(['/.mcp.json', '/opencode.json']));
+
+    const shared = tempDir();
+    const sharedGit = join(shared, '.git');
+    mkdirSync(sharedGit);
+    writeFileSync(join(shared, '.mcp.json'), JSON.stringify({ mcpServers: { team: { command: 'team-server' } } }));
+    installClaude(shared, join(shared, 'cli', 'index.ts'), sharedGit);
+    expect(existsSync(join(sharedGit, 'info', 'exclude'))).toBe(false);
+    expect(JSON.parse(readFileSync(join(shared, '.mcp.json'), 'utf8')).mcpServers.team).toEqual({ command: 'team-server' });
   });
 });
 

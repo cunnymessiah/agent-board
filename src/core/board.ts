@@ -1,10 +1,10 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { HANDLE_RE, HandleMap, RESERVED, normalizeModel } from './handles.ts';
 import { parseMentions } from './mentions.ts';
 import type { MessageRow } from './render.ts';
-import type { Room } from './room.ts';
+import { type Room, excludeFromGit } from './room.ts';
 import { MIGRATIONS } from './schema.ts';
 
 export const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -222,13 +222,7 @@ export class Board {
   }
 
   private excludeFromGit(): void {
-    if (!this.room.gitCommonDir) return;
-    const infoDir = join(this.room.gitCommonDir, 'info');
-    const exclude = join(infoDir, 'exclude');
-    const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
-    if (current.split(/\r?\n/).some((l) => l.trim() === '.board/' || l.trim() === '/.board/')) return;
-    mkdirSync(infoDir, { recursive: true });
-    appendFileSync(exclude, `${current && !current.endsWith('\n') ? '\n' : ''}/.board/\n`);
+    excludeFromGit(this.room.gitCommonDir, '/.board/');
   }
 
   getMeta(key: string): string | null {
