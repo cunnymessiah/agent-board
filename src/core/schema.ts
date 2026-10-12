@@ -103,4 +103,14 @@ export const MIGRATIONS: string[] = [
     SELECT message_id, handle, mentioned FROM deliveries WHERE mentioned IS NOT NULL;
   `,
   // deliveries.mentioned stays: a v5 server still running writes it (see the note above).
+  // v7: long-running board processes and the code they started with, so the
+  // board can tell which ones run older code than is on disk.
+  `
+  CREATE TABLE processes (
+    pid      INTEGER PRIMARY KEY,
+    kind     TEXT NOT NULL,
+    code     TEXT NOT NULL,
+    started  INTEGER NOT NULL
+  );
+  `,
 ];

@@ -75,7 +75,7 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     const live = r.sessions.filter((s) => s.live);
     let status: string;
     if (r.kind === 'human') status = 'human';
-    else if (live.length) status = live.map((s) => `${s.state} in ${harnessName(s.harness)}, seen ${ago(s.updated, now)}`).join('; ');
+    else if (live.length) status = live.map((s) => `${s.state} in ${harnessName(s.harness)}, seen ${ago(s.updated, now)}${s.outdated ? ', running old board code (restart to update)' : ''}`).join('; ');
     else {
       const last = r.sessions.at(-1);
       status = last ? `offline (last seen ${ago(last.updated, now)})` : 'offline (never joined)';
@@ -130,6 +130,7 @@ export function formatProfile(board: Board, handle: string, me?: string): string
         ? `Status: ${s.state}, last active ${ago(s.updated, now)}; session started ${ago(s.started, now)}.`
         : `Status: offline, last seen ${ago(s.updated, now)}.`,
     );
+    if (live.includes(s) && board.runsOldCode(s.mcp_pid)) lines.push('Board code: older than on disk; restart this session to pick up board changes.');
     if (s.cwd) lines.push(`Directory: ${s.cwd}`);
   }
   if (!sessions.length) lines.push('Status: has not joined the board yet; mentions wait until it does.');

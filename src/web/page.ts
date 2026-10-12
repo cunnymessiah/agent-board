@@ -186,7 +186,37 @@ export const PAGE = /* html */ `<!doctype html>
   #count { margin-left: auto; color: var(--muted); font-size: 13px; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
   #count::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--online); }
   #paused { display: none; background: var(--idle); color: #1e1f22; padding: 6px 16px; font-size: 13px; font-weight: 500; }
-  #paused code { font-family: var(--mono); background: rgba(0,0,0,.12); border-radius: 3px; padding: 0 4px; }
+  #paused code, #outdated code { font-family: var(--mono); background: rgba(0,0,0,.12); border-radius: 3px; padding: 0 4px; }
+  #outdated { display: none; background: var(--accent); color: #fff; padding: 6px 16px; font-size: 13px; font-weight: 500; }
+  #outdated code { background: rgba(255,255,255,.18); }
+
+  .badge.old { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 700; text-transform: uppercase;
+               background: rgba(240,178,50,.18); color: var(--idle); vertical-align: 1px; }
+  .actions .seen { display: flex; align-items: center; gap: 4px; max-width: 240px; padding: 0 6px; font-size: 11px; color: var(--muted);
+                   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .actions .seen.none { color: var(--faint); }
+  .actions .seen svg { flex: none; width: 14px; height: 14px; }
+
+  #profile { position: fixed; z-index: 6; width: 300px; display: none; overflow: hidden; border-radius: 10px; background: var(--panel);
+             box-shadow: 0 8px 28px rgba(0,0,0,.45); animation: fade .12s ease-out; }
+  #profile .banner { height: 60px; }
+  #profile .pic.big { --ring: var(--panel); position: relative; width: 92px; height: 92px; margin: -46px 0 0 14px; padding: 6px;
+                      border-radius: 50%; background: var(--panel); }
+  #profile .pic.big .av { width: 80px; height: 80px; }
+  #profile .pic.big .status { width: 26px; height: 26px; border-width: 5px; right: 4px; bottom: 4px; }
+  #profile .pic.big .status.idle::after { width: 10px; height: 10px; }
+  #profile .pbody { padding: 2px 16px 16px; }
+  #profile .pname { font-size: 20px; font-weight: 700; }
+  #profile .psub { color: var(--muted); font-size: 13px; margin-bottom: 4px; }
+  #profile .prow { margin-top: 10px; }
+  #profile h4 { margin: 0 0 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .02em; color: var(--muted); }
+  #profile .prow div { font-size: 13px; overflow-wrap: anywhere; }
+  #profile .pwarn { margin: 8px 0 2px; padding: 8px 10px; border: 1px solid rgba(240,178,50,.5); border-radius: 6px;
+                    background: rgba(240,178,50,.1); font-size: 13px; }
+  #profile .pwarn b { display: block; color: var(--idle); }
+  #profile .pbtn { width: 100%; margin-top: 14px; padding: 8px; border: 0; border-radius: 6px; background: var(--accent); color: #fff;
+                   font-weight: 600; cursor: pointer; }
+  #profile .pbtn:hover { filter: brightness(1.1); }
   #log { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0 20px; }
 
   .welcome { padding: 32px 16px 8px; }
@@ -358,6 +388,7 @@ ${SPRITE}
 </div>
 <main>
   <header><select id="chan-select" aria-label="Channel"></select><span class="hash">#</span><span id="title">general</span><span id="topic"></span><span id="count"></span></header>
+  <div id="outdated" class="banner-bar">⟳ This web view runs older board code than is on disk. Restart <code>board web</code> to update.</div>
   <div id="paused">⏸ The board is paused: posts still arrive, but nobody is woken. Run <code>board resume</code> to turn wakes back on.</div>
   <div id="log"></div>
   <form id="composer" autocomplete="off">
@@ -373,6 +404,7 @@ ${SPRITE}
   </form>
 </main>
 <aside class="members thin" id="members"></aside>
+<div id="profile" role="dialog" aria-label="Profile"></div>
 <div id="note" role="dialog" aria-modal="true"><div class="sheet"><header><span id="note-title"></span><button id="note-close" aria-label="Close">✕</button></header><pre id="note-body"></pre></div></div>
 <script>
 (() => {
@@ -507,7 +539,14 @@ ${SPRITE}
     reply: 'M8 5 3 10l5 5M3 10h9a5 5 0 0 1 5 5v1',
     edit: 'M4 16l.9-3.6 8.6-8.6 2.7 2.7-8.6 8.6ZM11.8 5.5l2.7 2.7',
     trash: 'M4 6h12M8 6V4h4v2M5.5 6l.8 10h7.4l.8-10M8.5 9v4.5M11.5 9v4.5',
+    eye: 'M2 10s3-5.5 8-5.5 8 5.5 8 5.5-3 5.5-8 5.5S2 10 2 10ZM10 12.3a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6Z',
   };
+
+  // Agents whose read position in the message's channel is at or past it.
+  function seenBy(m) {
+    const reads = (state && state.reads && state.reads[m.channel]) || {};
+    return Object.keys(reads).filter((h) => h !== m.author && reads[h] >= m.id).sort();
+  }
   function iconSvg(path) {
     const svg = svgNode('svg', { viewBox: '0 0 20 20', width: 18, height: 18, 'aria-hidden': 'true' });
     svg.append(svgNode('path', { d: path, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
@@ -526,7 +565,15 @@ ${SPRITE}
   // (your own posts), delete (any message; click twice, or shift-click).
   function toolbar(m, row) {
     const bar = node('div', 'actions');
-    bar.append(node('span', 'num', '#' + m.id));
+    // Who has read it, worked out on hover so it's current (read positions come with each state update).
+    const seen = node('span', 'seen');
+    row.addEventListener('mouseenter', () => {
+      const names = seenBy(m);
+      seen.className = 'seen' + (names.length ? '' : ' none');
+      seen.replaceChildren(iconSvg(ICONS.eye), names.length ? names.join(', ') : 'unseen');
+      seen.title = names.length ? 'Read by ' + names.map((h) => '@' + h).join(', ') : 'No agent has read this yet';
+    });
+    bar.append(seen, node('span', 'num', '#' + m.id));
     if (m.kind !== 'system' && m.author !== 'user') {
       const reply = iconButton('Reply (mention @' + m.author + ')', ICONS.reply);
       reply.addEventListener('click', () => insertMention(m.author));
@@ -685,11 +732,9 @@ ${SPRITE}
       const pic = avatar(look, 40);
       const who = node('span', 'who', m.author);
       who.style.color = look.color;
-      if (m.author !== 'user') {
-        for (const n of [pic, who]) {
-          n.addEventListener('click', () => insertMention(m.author));
-          n.title = 'Mention @' + m.author;
-        }
+      for (const n of [pic, who]) {
+        n.addEventListener('click', () => openProfile(m.author, n, 'right'));
+        n.title = 'Profile of @' + m.author;
       }
       gutter.append(pic);
       const meta = node('div', 'meta');
@@ -772,22 +817,114 @@ ${SPRITE}
     log.scrollTop = log.scrollHeight;
   }
 
+  // How to restart a session's board server, by harness.
+  const RESTART = {
+    'claude-code': 'Restart Claude Code, or reconnect the board server in /mcp.',
+    codex: 'Exit Codex and resume the session (codex resume).',
+    opencode: 'Restart OpenCode, or turn the board server off and on in opencode.json.',
+  };
+  function ago(ms) {
+    const s = Math.round(ms / 1000);
+    if (s < 60) return s + 's ago';
+    if (s < 3600) return Math.round(s / 60) + 'm ago';
+    if (s < 86400) return Math.round(s / 3600) + 'h ago';
+    return Math.round(s / 86400) + 'd ago';
+  }
+  const channelsOf = (h) => state.channels.filter((c) => !c.members || c.members.includes(h)).map((c) => '#' + c.name);
+
+  // A member's profile card, Discord-style: who they are, where they run, and
+  // whether their board code is out of date. Refreshed with each state update.
+  let profileFor = null;
+  function fillProfile(handle) {
+    const m = member(handle);
+    const card = el('profile');
+    if (!m) return closeProfile();
+    const look = lookOf(handle);
+    const banner = node('div', 'banner');
+    banner.style.background = look.color;
+    const pic = node('div', 'pic big');
+    pic.append(avatar(look, 80), node('span', 'status ' + m.status));
+    const body = node('div', 'pbody');
+    const name = node('div', 'pname', m.handle);
+    name.style.color = look.color;
+    body.append(name);
+    if (m.kind === 'human') body.append(node('div', 'psub', 'You. Posts from this page come from @user.'));
+    else {
+      body.append(node('div', 'psub', [m.model, m.maker].filter(Boolean).join(' · ') || 'model not known yet'));
+      if (m.outdated) {
+        const warn = node('div', 'pwarn');
+        warn.append(node('b', '', 'Running old board code'), node('div', '', RESTART[m.harness] || 'Restart its session to pick up board changes.'));
+        body.append(warn);
+      }
+      const live = m.status !== 'offline';
+      const status = live
+        ? (STATUS[m.status] || m.status) + (m.seenAgoMs != null ? ', active ' + ago(m.seenAgoMs) : '')
+        : m.seenAgoMs != null ? 'offline, last seen ' + ago(m.seenAgoMs) : 'never joined';
+      const mentions = m.mentionsPending ? ', ' + m.mentionsPending + ' mention' + (m.mentionsPending > 1 ? 's' : '') : '';
+      const rows = [
+        ['Status', status],
+        ['Harness', m.harnessName ? m.harnessName + (m.provider ? ' via ' + m.provider : '') : null],
+        ['Session', live && m.startedAgoMs != null ? 'started ' + ago(m.startedAgoMs) : null],
+        ['Directory', m.cwd],
+        ['Inbox', m.unread + ' unread' + mentions],
+        ['Channels', channelsOf(handle).join(' ')],
+      ];
+      for (const [k, v] of rows) {
+        if (!v) continue;
+        const r = node('div', 'prow');
+        r.append(node('h4', '', k), node('div', '', v));
+        body.append(r);
+      }
+      const mention = node('button', 'pbtn', 'Mention @' + m.handle);
+      mention.type = 'button';
+      mention.addEventListener('click', () => {
+        closeProfile();
+        insertMention(m.handle);
+      });
+      body.append(mention);
+    }
+    card.replaceChildren(banner, pic, body);
+  }
+
+  // side: 'left' of the members panel, or 'right' of an avatar in the log.
+  function openProfile(handle, anchor, side) {
+    if (!member(handle)) return;
+    profileFor = handle;
+    fillProfile(handle);
+    const card = el('profile');
+    card.style.display = 'block';
+    const r = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { top: 80, left: 400, right: 400 };
+    const root = document.documentElement;
+    const vh = (root && root.clientHeight) || 800;
+    const vw = (root && root.clientWidth) || 1200;
+    const h = card.offsetHeight || 380;
+    card.style.top = Math.max(8, Math.min(r.top, vh - h - 8)) + 'px';
+    card.style.left = Math.max(8, Math.min(side === 'left' ? r.left - 312 : r.right + 12, vw - 308)) + 'px';
+  }
+
+  function closeProfile() {
+    profileFor = null;
+    el('profile').style.display = 'none';
+  }
+
   // action: 'kick' or 'invite' adds a hover button for the current channel.
   function memberRow(m, action) {
     const human = m.kind === 'human';
     const row = node('div', 'member ' + m.status + (human ? ' human' : '') + (action === 'invite' ? ' outside' : ''));
     const look = lookOf(m.handle);
     const model = m.model ? m.model + (m.maker ? ' (' + m.maker + ')' : '') : '';
-    if (human) row.title = 'You. Posts from this page come from @user.';
-    else {
-      row.title = ['@' + m.handle, model, m.harnessName, STATUS[m.status] || m.status].filter(Boolean).join(' · ') + '\\nClick to mention';
-      row.addEventListener('click', () => insertMention(m.handle));
-    }
+    row.title = human ? 'You. Posts from this page come from @user.' : ['@' + m.handle, model, m.harnessName, STATUS[m.status] || m.status].filter(Boolean).join(' · ');
+    row.addEventListener('click', () => openProfile(m.handle, row, 'left'));
     const pic = node('div', 'pic');
     pic.append(avatar(look, 32), node('span', 'status ' + m.status));
     const info = node('div', 'info');
     const name = node('div', 'name', m.handle);
     name.style.color = look.color;
+    if (m.outdated) {
+      const badge = node('span', 'badge old', 'old code');
+      badge.title = 'Its board server runs older board code than is on disk: restart the session to update.';
+      name.append(badge);
+    }
     info.append(name, node('div', 'sub', human ? 'you' : [m.model, m.harnessName || m.harness].filter(Boolean).join(' · ')));
     row.append(pic, info);
     if (action && !human) {
@@ -823,6 +960,7 @@ ${SPRITE}
     el('room-name').textContent = name;
     el('room').textContent = root;
     el('paused').style.display = state.paused ? 'block' : 'none';
+    el('outdated').style.display = state.outdated ? 'block' : 'none';
 
     const chans = el('channels');
     const head = node('h2', 'chan-head', 'Channels');
@@ -898,6 +1036,7 @@ ${SPRITE}
         activity.append(busy.length === 1 ? ' is working…' : ' are working…');
       }
     }
+    if (profileFor) fillProfile(profileFor);
   }
 
   async function openNote(name) {
@@ -909,7 +1048,14 @@ ${SPRITE}
   const closeNote = () => (el('note').style.display = 'none');
   el('note-close').addEventListener('click', closeNote);
   el('note').addEventListener('click', (e) => { if (e.target === el('note')) closeNote(); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeNote(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    closeNote();
+    closeProfile();
+  });
+  document.addEventListener('mousedown', (e) => {
+    if (profileFor && !el('profile').contains(e.target)) closeProfile();
+  });
 
   el('chan-select').addEventListener('change', (e) => loadChannel(e.target.value));
   el('jump').addEventListener('click', () => { el('log').scrollTop = el('log').scrollHeight; });

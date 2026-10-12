@@ -5,6 +5,7 @@ import { HANDLE_RE, HandleMap, RESERVED, normalizeModel } from './handles.ts';
 import { parseMentions } from './mentions.ts';
 import type { MessageRow } from './render.ts';
 import { type Room, excludeFromGit } from './room.ts';
+import { codeStamp } from './code.ts';
 import { MIGRATIONS } from './schema.ts';
 
 export const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -116,7 +117,8 @@ export interface WhoRow {
   handle: string;
   kind: HandleKind;
   model: string | null;
-  sessions: { harness: string; state: string; updated: number; live: boolean }[];
+  /** outdated: live, but its board MCP server runs older board code than is on disk. */
+  sessions: { harness: string; state: string; updated: number; live: boolean; outdated: boolean }[];
   unread: number;
 }
 
@@ -653,6 +655,48 @@ export class Board {
     });
   }
 
+  // --- processes ----------------------------------------------------------
+
+  /**
+   * Records a long-running board process (MCP server, web view, waker) and the
+   * code it started with, so the board can tell when it runs older code than is
+   * on disk. Forgets processes that have exited.
+   */
+  registerProcess(kind: string, pid: number = process.pid, code: string = codeStamp()): void {
+    this.tx(() => {
+      for (const r of this.db.prepare('SELECT pid FROM processes').all() as { pid: number }[]) {
+        if (r.pid !== pid && !pidAlive(r.pid)) this.db.prepare('DELETE FROM processes WHERE pid = ?').run(r.pid);
+      }
+      this.db
+        .prepare(
+          `INSERT INTO processes (pid, kind, code, started) VALUES (?, ?, ?, ?)
+           ON CONFLICT(pid) DO UPDATE SET kind = excluded.kind, code = excluded.code, started = excluded.started`,
+        )
+        .run(pid, kind, code, this.now());
+    });
+  }
+
+  unregisterProcess(pid: number = process.pid): void {
+    this.db.prepare('DELETE FROM processes WHERE pid = ?').run(pid);
+  }
+
+  /** Live board processes running older code than is on disk now. */
+  oldCodeProcesses(current: string = codeStamp()): { pid: number; kind: string; started: number }[] {
+    const rows = this.db.prepare('SELECT pid, kind, code, started FROM processes ORDER BY started').all() as { pid: number; kind: string; code: string; started: number }[];
+    return rows.filter((r) => r.code !== current && pidAlive(r.pid));
+  }
+
+  /**
+   * Whether the process `pid` (a session's MCP server) runs older board code than
+   * is on disk. One that never recorded its code started before the board kept
+   * track, so it is older too. A dead or unknown pid isn't flagged.
+   */
+  runsOldCode(pid: number | null, current: string = codeStamp()): boolean {
+    if (!pid || !pidAlive(pid)) return false;
+    const row = this.db.prepare('SELECT code FROM processes WHERE pid = ?').get(pid) as { code: string } | undefined;
+    return row?.code !== current;
+  }
+
   // --- channels -----------------------------------------------------------
 
   channels(includeArchived = false): ChannelRow[] {
@@ -1124,6 +1168,16 @@ export class Board {
     });
   }
 
+  /** Each agent's read position per channel: { channel: { handle: last read id } }. */
+  readPositions(): Record<string, Record<string, number>> {
+    const rows = this.db
+      .prepare("SELECT k.channel, k.handle, k.last_read_id FROM cursors k JOIN handles h ON h.handle = k.handle WHERE h.kind = 'agent'")
+      .all() as { channel: string; handle: string; last_read_id: number }[];
+    const out: Record<string, Record<string, number>> = {};
+    for (const r of rows) (out[r.channel] ??= {})[r.handle] = r.last_read_id;
+    return out;
+  }
+
   unreadCount(handle: string, channel?: string): number {
     const params: Record<string, string> = { $me: handle };
     if (channel) params.$channel = channel;
@@ -1293,7 +1347,10 @@ export class Board {
       model: h.model,
       sessions: sessions
         .filter((s) => s.handle === h.handle)
-        .map((s) => ({ harness: s.harness, state: this.isLive(s) ? s.state : 'offline', updated: s.updated, live: this.isLive(s) })),
+        .map((s) => {
+          const live = this.isLive(s);
+          return { harness: s.harness, state: live ? s.state : 'offline', updated: s.updated, live, outdated: live && this.runsOldCode(s.mcp_pid) };
+        }),
       unread: this.unreadCount(h.handle),
     }));
   }

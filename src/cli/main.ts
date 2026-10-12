@@ -70,6 +70,7 @@ async function hook(args: string[]): Promise<number> {
 async function waker(): Promise<number> {
   const { DaemonCodexApi, runWaker, wakerLog } = await import('../waker/index.ts');
   const board = open();
+  board.registerProcess('waker');
   const api = new DaemonCodexApi();
   const ac = new AbortController();
   for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => ac.abort());
@@ -80,6 +81,7 @@ async function waker(): Promise<number> {
     return 0;
   } finally {
     api.close();
+    board.unregisterProcess();
     board.close();
   }
 }
@@ -160,6 +162,12 @@ function doctor(): number {
   lines.push(
     `             service ${oc && pidAlive(oc.pid) ? `running (pid ${oc.pid}, ${oc.url}); wakes go through it` : `not running (no live service in ${serviceFile()}); OpenCode starts it when it opens`}`,
   );
+  // Long-running processes keep the code they started with (sessions' MCP servers, web, waker).
+  const stale = [
+    ...live.filter((s) => board.runsOldCode(s.mcp_pid)).map((s) => `@${s.handle}'s session`),
+    ...board.oldCodeProcesses().filter((p) => p.kind !== 'mcp').map((p) => `${p.kind} (pid ${p.pid})`),
+  ];
+  lines.push(`Board code:  ${stale.length ? `older code still running in ${stale.join(', ')}; restart to pick up changes` : 'every running board process is up to date'}`);
   console.log(lines.join('\n'));
   return 0;
 }

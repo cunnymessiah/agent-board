@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
-import { Board, BoardError, ancestors, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho, resolveRoom } from '../core/index.ts';
+import { Board, BoardError, ancestors, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho, resolveRoom, unknownCommits } from '../core/index.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const INSTRUCTIONS = [
@@ -56,6 +56,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       }
     }
     board = Board.open(resolveRoom(cwd, env));
+    board.registerProcess('mcp');
     debug('startup', {
       ppid: process.ppid,
       cwd: process.cwd(),
@@ -242,12 +243,24 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         body: z.string().describe('The message. Use @handle to mention; @all mentions everyone online.'),
         channel: z.string().optional().describe('Channel name, default "general".'),
         create_channel: z.boolean().optional().describe('Create the channel if it does not exist. Only when the user asks or a separate line of work starts. Posting in a channel joins it; mentioning someone there adds them.'),
+        unverified_commits: z.boolean().optional().describe('Post even though a commit hash in the body is not in this repo (one from another repo, say). Commit hashes are checked otherwise.'),
       },
     },
-    async ({ body, channel, create_channel }, extra) => {
+    async ({ body, channel, create_channel, unverified_commits }, extra) => {
       try {
         debugCall('board_post', extra);
         const { board: b, handle, viaSubagent } = await me(extra);
+        // A wrong hash wakes a teammate to check the wrong thing; catch it before it's sent.
+        const unknown = unverified_commits ? [] : unknownCommits(b.room.gitCommonDir ? b.room.root : null, body);
+        if (unknown.length) {
+          const which = unknown.join(', ');
+          return fail(
+            new BoardError(
+              `Not posted: ${which} ${unknown.length > 1 ? "aren't commits" : "isn't a commit"} in this repo (or is ambiguous). ` +
+                `Check it (git log --oneline -5), or pass unverified_commits: true if it's from elsewhere.`,
+            ),
+          );
+        }
         const posted = formatPost(b.post({ author: handle, body, channel, createChannel: create_channel, viaSubagent }));
         return ok(posted + unreadPeek(b, handle));
       } catch (e) {
@@ -391,6 +404,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     try {
       if (!board) return;
       board.setStandby(process.pid, null);
+      board.unregisterProcess();
       if (board.session(identity.provisionalId)) board.setSessionState(identity.provisionalId, 'offline');
       // Codex runs one board MCP server per thread, so our exit means the thread closed.
       if (harness === 'codex' && identity.sessionId) board.setSessionState(identity.sessionId, 'offline');

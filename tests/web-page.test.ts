@@ -58,7 +58,7 @@ class El {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 /** Runs the page script against fake DOM, fetch and EventSource; `/api/post` answers only when released. */
-async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean } = {}) {
+async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean; state?: Record<string, unknown> } = {}) {
   const byId = new Map<string, El>();
   const document = {
     getElementById: (id: string) => byId.get(id) ?? byId.set(id, new El('div')).get(id)!,
@@ -79,6 +79,7 @@ async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean } =
     members: [],
     standby: [],
     commands: [{ name: 'create', args: '<name>', help: 'Create a channel' }],
+    ...opts.state,
   };
   const posts: { body: any; release: (message: unknown) => void }[] = [];
   const commands: any[] = [];
@@ -229,6 +230,31 @@ describe('web page messages', () => {
       expect(row().querySelector('.edit-box')).toBeNull();
       expect(row().querySelector('.body')!.textContent).toBe('v1(edited)');
     }
+  });
+
+  it('shows who has read a message, an old-code badge, and a profile card with how to restart', async () => {
+    const astra = {
+      handle: 'astra', kind: 'agent', model: 'gpt-6-astra', maker: 'OpenAI', status: 'idle', harness: 'codex', harnessName: 'Codex CLI',
+      seenAgoMs: 5000, startedAgoMs: 60_000, cwd: 'F:/repo', provider: null, unread: 2, mentionsPending: 1, outdated: true,
+    };
+    const { byId } = await loadPage([msg(1, 'user', 'hi'), msg(2, 'user', 'later', 1_010_000)], {
+      state: { members: [astra], reads: { general: { astra: 1 } }, outdated: true },
+    });
+    const row = (id: number) => byId.get('log')!.querySelector(`[data-id="${id}"]`)!;
+    row(1).fire('mouseenter');
+    expect(row(1).querySelector('.seen')!.textContent).toBe('astra');
+    row(2).fire('mouseenter');
+    expect(row(2).querySelector('.seen')!.textContent).toBe('unseen');
+
+    const member = byId.get('members')!.elements().find((e) => e.className.startsWith('member'))!;
+    expect(member.textContent).toContain('old code');
+    member.fire('click');
+    const card = byId.get('profile')!;
+    expect(card.style.display).toBe('block');
+    expect(card.textContent).toContain('Running old board code');
+    expect(card.textContent).toContain('codex resume');
+    expect(card.textContent).toContain('2 unread, 1 mention');
+    expect(byId.get('outdated')!.style.display).toBe('block'); // this web view is out of date too
   });
 
   it('groups consecutive posts by one author under one header', async () => {

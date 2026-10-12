@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { join, sep } from 'node:path';
-import { type Board, BoardError, type MessageRow, formatPost, harnessName, modelMaker, standbyName } from '../core/index.ts';
+import { type Board, BoardError, type MessageRow, formatPost, harnessName, modelMaker, standbyName, unknownCommits } from '../core/index.ts';
 import { COMMANDS, runCommand } from './commands.ts';
 import { FAVICON, PAGE } from './page.ts';
 
@@ -37,6 +37,8 @@ function state(board: Board) {
     members: board.who().map((w) => {
       const live = w.sessions.filter((s) => s.live);
       const last = w.sessions.at(-1);
+      // The session the profile card describes: the live one, else the last seen.
+      const row = board.sessions().filter((s) => s.handle === w.handle && (!live.length || board.isLive(s))).at(-1);
       return {
         handle: w.handle,
         kind: w.kind,
@@ -46,9 +48,19 @@ function state(board: Board) {
         harnessName: (live[0] ?? last) ? harnessName((live[0] ?? last)!.harness) : null,
         maker: modelMaker(w.model),
         seenAgoMs: last ? now - last.updated : null,
+        startedAgoMs: row ? now - row.started : null,
+        cwd: row?.cwd ?? null,
+        provider: row?.provider ?? null,
         unread: w.unread,
+        mentionsPending: board.mentionsPending(w.handle),
+        // Its board server runs older board code than is on disk: restart the session.
+        outdated: live.some((s) => s.outdated),
       };
     }),
+    // Read positions per channel, for "seen by" on messages: { channel: { handle: last read id } }.
+    reads: board.readPositions(),
+    // This web view itself runs older code than is on disk.
+    outdated: board.runsOldCode(process.pid),
     // Harnesses open without a session yet (Codex until its first prompt after /new or a resume).
     standby: board.standby().map((s) => ({ harness: standbyName(s.harness), sinceAgoMs: now - s.since })),
   };
@@ -150,6 +162,8 @@ async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse,
       // The web view posts as @user, so it edits only @user's messages.
       const r = board.editMessage(input.id as number, 'user', input.body);
       const notice = formatPost(r).split('\n').slice(1);
+      const unknown = unknownCommits(board.room.gitCommonDir ? board.room.root : null, input.body);
+      if (unknown.length) notice.push(`Check ${unknown.join(', ')}: not a commit in this repo (or ambiguous).`);
       if (r.alreadyRead.length) notice.push(`Already read by ${r.alreadyRead.map((h) => '@' + h).join(', ')}: they won't see the edit unless you mention them.`);
       return send(res, 200, JSON.stringify({ message: message(r.message), notice: notice.join(' ') }));
     }
@@ -160,7 +174,11 @@ async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse,
     if (typeof input.body !== 'string') return send(res, 400, JSON.stringify({ error: 'Missing body.' }));
     const r = board.post({ author: 'user', body: input.body, channel });
     // formatPost's first line echoes the message, which the page already shows.
-    send(res, 200, JSON.stringify({ message: message(r.message), notice: formatPost(r).split('\n').slice(1).join(' ') }));
+    const notice = formatPost(r).split('\n').slice(1);
+    // You can fix a post here, so a hash that isn't in the repo is a warning, not a refusal.
+    const unknown = unknownCommits(board.room.gitCommonDir ? board.room.root : null, input.body);
+    if (unknown.length) notice.push(`Check ${unknown.join(', ')}: not a commit in this repo (or ambiguous). Edit the message to fix it.`);
+    send(res, 200, JSON.stringify({ message: message(r.message), notice: notice.join(' ') }));
   } catch (e) {
     const known = e instanceof BoardError || e instanceof SyntaxError;
     send(res, known ? 400 : 500, JSON.stringify({ error: (e as Error).message }));
@@ -174,6 +192,7 @@ async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse,
  */
 export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ server: Server; url: string; close: () => Promise<void> }> {
   const pollMs = opts.pollMs ?? 1000;
+  board.registerProcess('web');
   const clients = new Set<ServerResponse>();
   let lastId = board.recent(1)[0]?.id ?? 0;
   let lastState = JSON.stringify(state(board));
@@ -280,6 +299,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
     url: `http://127.0.0.1:${port}/`,
     close: async () => {
       clearInterval(tick);
+      board.unregisterProcess();
       for (const c of clients) c.end();
       await new Promise<void>((r) => server.close(() => r()));
     },

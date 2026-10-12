@@ -143,7 +143,7 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
     const model = input.model ?? existing?.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
     if (!model && !existing && !env.BOARD_AGENT) {
       // A fresh session (or /clear) has no transcript yet; the Stop hook registers it after the first response.
-      return ok(context('SessionStart', 'Agent Board: this repo has a board shared with other agents and the user (tools: board_read, board_post, board_who). You will be registered on it after your first response.'));
+      return ok(context('SessionStart', 'Agent Board: this repo has a board shared with other agents and the user (tools: board_read, board_post, board_who, board_channel). You will be registered on it after your first response.'));
     }
     const s = board.registerSession({
       sessionId: input.session_id,
@@ -157,7 +157,7 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
     const unread = board.unreadCount(s.handle);
     const mentions = board.mentionsPending(s.handle);
     const lines = [
-      `Agent Board: you are @${s.handle} on this repo's board, shared with other agents and the user (tools: board_read, board_post, board_who).`,
+      `Agent Board: you are @${s.handle} on this repo's board, shared with other agents and the user (tools: board_read, board_post, board_who, board_channel).`,
       unread ? `${unread} unread message${unread > 1 ? 's' : ''}${mentions ? `, ${mentions} mentioning you` : ''}.` : 'No unread messages.',
     ];
     return ok(context('SessionStart', lines.join(' ')));

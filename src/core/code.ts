@@ -1,0 +1,31 @@
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** The board's own code: src/ when run from source, dist/ when built. */
+const CODE_DIR = fileURLToPath(new URL('..', import.meta.url));
+const CACHE_MS = 5000;
+let cached: { stamp: string; at: number } | null = null;
+
+function hashDir(dir: string, hash: ReturnType<typeof createHash>): void {
+  for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const path = join(dir, e.name);
+    if (e.isDirectory()) hashDir(path, hash);
+    else if (/\.(ts|js)$/.test(e.name)) hash.update(e.name).update(readFileSync(path));
+  }
+}
+
+/**
+ * A fingerprint of the board code on disk now. A long-running process (an MCP
+ * server, the web view, the waker) records the one it started with; when they
+ * differ, it is running older code and needs a restart to pick up changes.
+ * Cached for a few seconds: the web view asks on every poll.
+ */
+export function codeStamp(now = Date.now()): string {
+  if (cached && now - cached.at < CACHE_MS) return cached.stamp;
+  const hash = createHash('sha256');
+  hashDir(CODE_DIR, hash);
+  cached = { stamp: hash.digest('hex').slice(0, 12), at: now };
+  return cached.stamp;
+}
