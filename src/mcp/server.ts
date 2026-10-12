@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
-import { Board, BoardError, ancestors, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho, resolveRoom, startupCode } from '../core/index.ts';
+import { Board, BoardError, ancestors, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho, pidAlive, resolveRoom, startupCode } from '../core/index.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const INSTRUCTIONS = [
@@ -132,7 +132,12 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const { registerThread } = await import('./codex-session.ts');
     const api = new DaemonCodexApi();
     try {
-      const s = registerThread(b, await api.readThread(threadId), process.pid, process.ppid);
+      // A subagent's thread speaks for the session that started it: register the
+      // root thread, never the child as a numbered handle of its own (as discovery does).
+      let thread = await api.readThread(threadId);
+      for (let depth = 0; thread.parentThreadId && depth < 5; depth++) thread = await api.readThread(thread.parentThreadId);
+      if (thread.parentThreadId) return null;
+      const s = registerThread(b, thread, process.pid, process.ppid);
       if (!s) return null;
       identity.sessionId = s.session_id;
       if (fromDiscovery) discovered = { id: threadId, created: !existing };
@@ -149,9 +154,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
    * the agent to call board_join when nothing identifies it.
    */
   /** The OpenCode service, found through the state file it writes; looked up again until it is up. */
-  let opencode: OpencodeApi | null = null;
+  let opencode: OpencodeService | null = null;
   function opencodeApi(): OpencodeApi | null {
-    opencode ??= OpencodeService.discover(env);
+    // Found again once the one we had exits: a restarted service has a new port and password.
+    if (!opencode || !pidAlive(opencode.pid)) opencode = OpencodeService.discover(env);
     return opencode;
   }
 
@@ -490,6 +496,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         const api = opencodeApi();
         if (!api) return;
         sync ??= new OpencodeSync(b, api, process.cwd(), startedAt, { log: wakerLog(b) });
+        sync.useApi(api);
         await sync.tick();
       } catch (e) {
         debug('opencode-sync-error', { error: (e as Error).message });

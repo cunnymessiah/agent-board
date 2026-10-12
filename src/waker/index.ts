@@ -211,9 +211,10 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
         const items = board.claimWakes(handle, 'waker');
         if (!items.length) continue;
         // The turn's user message is only a marker; the wake itself reaches the
-        // agent through the session's prompt hook as developer context.
-        board.setWakeContext(s.session_id, renderWake(handle, items));
+        // agent through the session's prompt hook as developer context. Anything
+        // failing from here gives the claimed mentions back.
         try {
+          board.setWakeContext(s.session_id, renderWake(handle, items));
           const turnId = await api.startTurn(s.session_id, wakeMarker());
           inflight.set(turnId, { handle, threadId: s.session_id, items, started: Date.now(), polled: Date.now() });
           board.setSessionState(s.session_id, 'working');

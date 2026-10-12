@@ -582,6 +582,16 @@ export class Board {
            AND s.status = 'sent' AND (d.status = 'pending' OR (d.status = 'sent' AND s.updated >= d.updated))`,
       )
       .run({ $from: from, $to: to });
+    // Likewise a wake, waiting or in flight, merging into a mention the policy
+    // suppressed for the destination: the conversation was cleared to be woken.
+    this.db
+      .prepare(
+        `UPDATE deliveries AS d SET status = s.status, via = s.via, attempts = s.attempts, claim = s.claim, updated = s.updated
+         FROM deliveries AS s
+         WHERE d.handle = $to AND s.handle = $from AND s.message_id = d.message_id
+           AND s.status IN ('pending', 'sent') AND d.status = 'suppressed'`,
+      )
+      .run({ $from: from, $to: to });
     this.db
       .prepare(
         `INSERT OR IGNORE INTO deliveries (message_id, handle, status, via, attempts, claim, updated)
@@ -624,9 +634,14 @@ export class Board {
       // Same model under its mapped handle (or a numbered variant like astra-2): nothing to do.
       if (s.model === id && s.handle.replace(/-\d+$/, '') === mapped) return { handle: s.handle, previous: null };
       const next = this.handleForModel(id, sessionId);
+      const moving = next !== s.handle && !this.heldByOther(s.handle, sessionId);
+      // A new handle whose inbox doesn't come from this one starts at the latest
+      // message, as on registering; done before this session holds it, since
+      // startInbox leaves a handle with a session alone.
+      if (next !== s.handle && !moving) this.startInbox(next);
       this.db.prepare('UPDATE sessions SET model = ?, handle = ?, updated = ? WHERE session_id = ?').run(id, next, this.now(), sessionId);
       if (next === s.handle) return { handle: next, previous: null };
-      if (!this.heldByOther(s.handle, sessionId)) this.moveInbox(s.handle, next);
+      if (moving) this.moveInbox(s.handle, next);
       this.system(`${s.handle} is now ${next} in this session (model ${id}).`);
       return { handle: next, previous: s.handle };
     });

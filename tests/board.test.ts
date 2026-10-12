@@ -464,6 +464,26 @@ describe('numbered handles are temporary', () => {
     }
   });
 
+  it('a wake merging into a mention suppressed for the new handle still wakes it', () => {
+    const { board } = tempBoard({ limits: { loopLimit: 100, rateLimit: 1 } });
+    join_(board, 'claude-opus-5-5');
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    const targets = board.post({ author: 'opus', body: '@astra @sol hi' }).targets;
+    expect(targets.map((t) => t.status)).toEqual(['pending', 'suppressed']);
+    board.setSessionModel('a', 'gpt-6.1-sol');
+    expect(board.claimableCount('sol')).toBe(1);
+  });
+
+  it('a model switch to a new handle, while another session keeps the old one, starts its inbox at the latest message', () => {
+    const { board } = tempBoard();
+    for (let i = 0; i < 5; i++) board.post({ author: 'user', body: `history ${i}` });
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', handle: 'astra', mcpPid: process.pid, state: 'idle' });
+    board.registerSession({ sessionId: 'b', harness: 'codex', model: 'gpt-6-astra', handle: 'astra', mcpPid: process.pid, state: 'idle' });
+    board.setSessionModel('b', 'kimi-k3');
+    expect(board.session('b')!.handle).toBe('kimi');
+    expect(board.unreadCount('kimi')).toBe(1); // only the switch notice
+  });
+
   it('a wake keeps its claim time through successive handoffs (sol project review R4)', () => {
     const { board, clock } = tempBoard();
     board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });

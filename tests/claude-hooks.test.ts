@@ -232,8 +232,21 @@ describe('watcher (asyncRewake)', () => {
     const quick = await watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 20, maxMs: 100 });
     expect(quick.exitCode).toBe(0);
     sessionEnd({ session_id: 'sess-1', cwd: dir }, env);
-    const ended = await watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 20, maxMs: 5000 });
+    const t = Date.now();
+    const ended = await watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 20, maxMs: 5000, registerMs: 200 });
     expect(ended.exitCode).toBe(0);
+    expect(Date.now() - t).toBeLessThan(2000); // once SessionStart had its chance
+  });
+
+  it('on a resume, waits for SessionStart to bring the offline session back', async () => {
+    const { dir, env, board, start } = setup();
+    start();
+    sessionEnd({ session_id: 'sess-1', cwd: dir }, env);
+    const running = watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 20, maxMs: 5000 });
+    await new Promise((r) => setTimeout(r, 100));
+    start(); // the resumed session's SessionStart, slower than its watcher
+    withBoard(board, (b) => b.post({ author: 'user', body: '@opus welcome back' }));
+    expect((await running).exitCode).toBe(2);
   });
 
   it('waits for SessionStart to register the session', async () => {

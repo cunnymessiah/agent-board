@@ -128,7 +128,7 @@ export interface SyncOptions {
  */
 export class OpencodeSync {
   private readonly board: Board;
-  private readonly api: OpencodeApi;
+  private api: OpencodeApi;
   private readonly directory: string;
   private readonly startedAt: number;
   private readonly log: (line: string) => void;
@@ -149,6 +149,11 @@ export class OpencodeSync {
     this.mcpPid = opts.mcpPid ?? process.pid;
   }
 
+  /** The service to talk to: a restarted OpenCode service has a new address and password. */
+  useApi(api: OpencodeApi): void {
+    this.api = api;
+  }
+
   async tick(): Promise<void> {
     const [all, active] = await Promise.all([this.api.listSessions(), this.api.activeSessions()]);
     const here = all.filter((s) => !s.parentID && s.location && samePath(s.location.directory, this.directory));
@@ -156,7 +161,14 @@ export class OpencodeSync {
     // handle whatever order the API lists them in.
     here.sort((a, b) => activity(a) - activity(b));
     const byId = new Map(here.map((s) => [s.id, s]));
-    for (const s of here) await this.follow(s, active, byId);
+    // One session failing to register mustn't hold up the others or delivery.
+    for (const s of here) {
+      try {
+        await this.follow(s, active, byId);
+      } catch (e) {
+        this.log(`opencode: following ${s.id} failed: ${(e as Error).message}`);
+      }
+    }
     this.markGone(new Set(byId.keys()));
     await this.deliver(active);
   }
@@ -176,16 +188,24 @@ export class OpencodeSync {
       return active.has(peerId) || (!!peer && activity(peer) > activity(s));
     };
     const row = registerOpencodeSession(this.board, s, { servicePid: this.api.pid, mcpPid: this.mcpPid, state: running ? 'working' : 'idle', keep });
-    if (row && s.time.updated > before.updated) await this.noteHumanPrompts(s.id, before.updated);
+    if (row && s.time.updated > before.updated && !(await this.noteHumanPrompts(s.id, before.updated))) {
+      // Look at these prompts again next tick rather than miss one.
+      this.seen.set(s.id, { ...this.seen.get(s.id)!, updated: before.updated });
+    }
   }
 
-  /** A prompt the user typed in OpenCode (not a board wake) counts as the user taking part. */
-  private async noteHumanPrompts(id: string, since: number): Promise<void> {
+  /**
+   * A prompt the user typed in OpenCode (not a board wake) counts as the user
+   * taking part. Returns false when the messages couldn't be read.
+   */
+  private async noteHumanPrompts(id: string, since: number): Promise<boolean> {
     try {
       const recent = await this.api.messages(id, 20);
       if (recent.some((m) => m.type === 'user' && m.time.created > since && isHumanPrompt(m.text))) this.board.noteHumanPrompt();
+      return true;
     } catch (e) {
       this.log(`opencode: reading messages of ${id} failed: ${(e as Error).message}`);
+      return false;
     }
   }
 
@@ -215,12 +235,14 @@ export class OpencodeSync {
       const delivery = active.has(r.session_id) ? 'steer' : 'queue';
       try {
         await this.api.prompt(r.session_id, renderWakePrompt(r.handle, items), delivery);
-        this.board.setSessionState(r.session_id, 'working');
-        this.log(`opencode: woke @${r.handle} in ${r.session_id} (${delivery}, ${items.length} mention${items.length > 1 ? 's' : ''})`);
       } catch (e) {
         this.board.releaseWakes(r.handle, items);
         this.log(`opencode: prompt for @${r.handle} failed: ${(e as Error).message}`);
+        continue;
       }
+      // Sent: nothing after this may give the mentions back to be sent twice.
+      this.board.setSessionState(r.session_id, 'working');
+      this.log(`opencode: woke @${r.handle} in ${r.session_id} (${delivery}, ${items.length} mention${items.length > 1 ? 's' : ''})`);
     }
   }
 }

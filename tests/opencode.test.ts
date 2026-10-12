@@ -285,6 +285,29 @@ describe('OpenCode sync', () => {
     await sync.tick();
     expect(board.lastHumanPostId()).toBe(after);
   });
+
+  it("looks at a user's prompt again when its messages couldn't be read, and one bad session doesn't stop delivery", async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_1', 'glm-5.3');
+    oc.session('ses_2', 'kimi-k3');
+    oc.use('ses_1', 'hi');
+    oc.use('ses_2', 'hi');
+    await sync.tick();
+    board.post({ author: 'user', body: '@kimi ping' });
+    board.post({ author: 'opus', body: 'agent chatter' });
+    const chatter = board.recent(1)[0].id;
+    oc.use('ses_1', 'keep going'); // typed by the user in OpenCode
+    const messages = oc.messages.bind(oc);
+    oc.messages = async () => {
+      throw new Error('service busy');
+    };
+    await sync.tick(); // the read fails: not counted yet, and kimi is still woken
+    expect(oc.prompts.map((p) => p.id)).toContain('ses_2');
+    expect(board.lastHumanPostId()).toBeLessThan(chatter);
+    oc.messages = messages;
+    await sync.tick();
+    expect(board.lastHumanPostId()).toBeGreaterThanOrEqual(chatter);
+  });
 });
 
 describe('member profiles (board_who with a handle)', () => {

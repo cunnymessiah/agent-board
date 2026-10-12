@@ -245,6 +245,8 @@ export interface WatchOptions {
   pollMs?: number;
   /** Exit quietly after this long, before the hook's own timeout kills us. */
   maxMs?: number;
+  /** How long to wait for SessionStart to register (or bring back) the session. */
+  registerMs?: number;
   signal?: AbortSignal;
 }
 
@@ -271,12 +273,14 @@ export async function watch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
     if (!acquired) return ok();
 
     try {
-      // At SessionStart this runs alongside the hook that registers the session.
-      const registerBy = Date.now() + 15_000;
+      // At SessionStart this runs alongside the hook that registers the session,
+      // or, on a resume, brings its offline row back (finding its pid can take a
+      // second), so wait for that too rather than leave the session unwatched.
+      const registerBy = Date.now() + (opts.registerMs ?? 15_000);
       while (Date.now() < deadline && !opts.signal?.aborted) {
         if (board.getMeta(lockKey) !== mine) return ok();
         const s = ensureSession(board, input, env, 'working');
-        if (!s && Date.now() < registerBy) {
+        if ((!s || s.state === 'offline' || !board.isLive(s)) && Date.now() < registerBy) {
           await sleep(Math.min(pollMs, 250));
           continue;
         }
