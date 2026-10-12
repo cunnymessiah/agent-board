@@ -280,11 +280,29 @@ export const PAGE = /* html */ `<!doctype html>
                    border-radius: 6px; font: 13px/1.45 var(--mono); white-space: pre-wrap; }
   .body a { color: var(--link); text-decoration: none; }
   .body a:hover { text-decoration: underline; }
-  .body a.note::before { content: '📄'; margin-right: 3px; }
+  .body a.file::before { content: '📄'; margin-right: 3px; }
+  .body a.file.image::before { content: '🖼️'; }
+  .body a.file code { color: inherit; }
+  .thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; white-space: normal; }
+  .thumbs img { display: block; max-width: min(360px, 100%); max-height: 260px; border-radius: 6px; cursor: zoom-in; background: var(--code-bg); }
 
   #composer { position: relative; flex: none; padding: 0 16px; }
-  .box { display: flex; align-items: flex-end; background: var(--input); border-radius: 8px; padding: 0 6px 0 16px; }
-  #input { flex: 1; resize: none; border: 0; background: none; color: var(--text); font: inherit; padding: 11px 0; max-height: 40vh; outline: none; }
+  .box { display: flex; align-items: flex-end; background: var(--input); border-radius: 8px; padding: 0 6px; }
+  #input { flex: 1; resize: none; border: 0; background: none; color: var(--text); font: inherit; padding: 11px 6px; max-height: 40vh; outline: none; }
+  #attach { flex: none; width: 36px; height: 36px; margin: 4px 0; border: 0; border-radius: 6px; padding: 0; background: none; color: var(--muted);
+            cursor: pointer; display: grid; place-items: center; }
+  #attach:hover { color: var(--strong); background: var(--chan-hover); }
+  #pending { display: none; flex-wrap: wrap; gap: 8px; padding: 0 0 8px; }
+  #pending .chip { position: relative; display: flex; align-items: center; gap: 8px; max-width: 260px; padding: 4px 30px 4px 4px; border-radius: 8px;
+                   background: var(--input); font-size: 12px; color: var(--muted); }
+  #pending .chip img { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; }
+  #pending .chip.busy { opacity: .6; }
+  #pending .chip.failed { color: var(--danger); }
+  #pending .cname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #pending .x { position: absolute; right: 4px; top: 4px; width: 20px; height: 20px; border: 0; border-radius: 50%; padding: 0;
+                background: var(--chan-active); color: var(--muted); cursor: pointer; line-height: 20px; }
+  #pending .x:hover { background: var(--danger); color: #fff; }
+  body.dropping #composer .box { outline: 2px dashed var(--accent); outline-offset: 2px; }
   #input::placeholder { color: var(--faint); }
   #send { flex: none; width: 36px; height: 36px; margin: 4px 0; border: 0; border-radius: 6px; background: none; color: var(--accent);
           cursor: pointer; display: grid; place-items: center; transition: transform .1s; }
@@ -362,7 +380,14 @@ export const PAGE = /* html */ `<!doctype html>
                  overflow: hidden; box-shadow: 0 16px 48px rgba(0,0,0,.5); }
   #note header { height: 48px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 8px 0 16px;
                  box-shadow: var(--shadow); font-weight: 600; color: var(--strong); font-family: var(--mono); font-size: 13px; }
-  #note pre { flex: 1; overflow: auto; margin: 0; padding: 16px 20px; white-space: pre-wrap; font: 13px/1.6 var(--mono); }
+  #note-body { flex: 1; overflow: auto; margin: 0; padding: 12px 0; font: 13px/1.6 var(--mono); }
+  #note-body.plain { padding: 16px 20px; white-space: pre-wrap; }
+  #note-body .line { display: flex; white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 20px; }
+  #note-body .ln { flex: none; width: 56px; padding-right: 14px; text-align: right; color: var(--faint); user-select: none; }
+  #note-body .line.hit { background: var(--me-bg); box-shadow: inset 3px 0 var(--me-bar); }
+  #note-body.image { display: flex; align-items: center; justify-content: center; padding: 16px;
+                     background: repeating-conic-gradient(var(--code-bg) 0 25%, transparent 0 50%) 0 0 / 20px 20px; }
+  #note-body.image img { max-width: 100%; max-height: 100%; object-fit: contain; }
   #note button { width: 32px; height: 32px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 18px; cursor: pointer; }
   #note button:hover { background: var(--chan-hover); color: var(--strong); }
 
@@ -394,7 +419,12 @@ ${SPRITE}
   <form id="composer" autocomplete="off">
     <button id="jump" type="button"></button>
     <div id="suggest"></div>
+    <div id="pending"></div>
     <div class="box">
+      <button id="attach" type="button" aria-label="Attach images" title="Attach images (or paste / drop them)">
+        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m21 11.5-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.7 3.7 0 0 1 5.2 5.2L9.8 17.5a1.8 1.8 0 0 1-2.6-2.6l8.1-8.1"/></svg>
+      </button>
+      <input id="file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
       <textarea id="input" rows="1" placeholder="Message #general  ( / for commands)"></textarea>
       <button id="send" type="submit" aria-label="Send" title="Send (Enter)" disabled>
         <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.4 20.4 21.2 12.9a1 1 0 0 0 0-1.8L3.4 3.6a.8.8 0 0 0-1.1 1L4.6 11l9.4 1-9.4 1-2.3 6.4a.8.8 0 0 0 1.1 1Z"/></svg>
@@ -405,7 +435,7 @@ ${SPRITE}
 </main>
 <aside class="members thin" id="members"></aside>
 <div id="profile" role="dialog" aria-label="Profile"></div>
-<div id="note" role="dialog" aria-modal="true"><div class="sheet"><header><span id="note-title"></span><button id="note-close" aria-label="Close">✕</button></header><pre id="note-body"></pre></div></div>
+<div id="note" role="dialog" aria-modal="true"><div class="sheet"><header><span id="note-title"></span><button id="note-close" aria-label="Close">✕</button></header><div id="note-body"></div></div></div>
 <script>
 (() => {
   const el = (id) => document.getElementById(id);
@@ -424,8 +454,16 @@ ${SPRITE}
   let hasStart = false; // the history reaches the channel's first message
   let missed = 0; // messages that arrived while scrolled up
   const AUTH = '__BOARD_TOKEN__';
-  // Fenced code, inline code, a mention, a note path, a URL.
-  const TOKEN = /\\x60\\x60\\x60(?:[a-z0-9_+-]*\\n)?([\\s\\S]*?)\\x60\\x60\\x60|\\x60([^\\x60\\n]+)\\x60|(?<![\\w@.])(@[a-z][a-z0-9_-]{0,31})|(\\.board\\/notes\\/[A-Za-z0-9][A-Za-z0-9._-]*\\.md)|(https?:\\/\\/[^\\s<>"'\\x60]+)/gi;
+  // A message's tokens: fenced code, inline code, a mention, a URL, a file path.
+  const FENCE = /\\x60\\x60\\x60(?:[a-z0-9_+-]*\\n)?([\\s\\S]*?)\\x60\\x60\\x60/;
+  const INLINE = /\\x60([^\\x60\\n]+)\\x60/;
+  const MENTION = /(?<![\\w@.])(@[a-z][a-z0-9_-]{0,31})/;
+  const LINK = /(https?:\\/\\/[^\\s<>"'\\x60]+)/;
+  // A path with a directory (or ./ or a drive) and a known extension, maybe :line.
+  const FILE = /(?<![\\w@.\\/\\\\:-])((?:(?:[A-Za-z]:[\\\\\\/]|\\.{1,2}[\\\\\\/])(?:[\\w@.-]+[\\\\\\/])*|(?:[\\w@.-]+[\\\\\\/])+)[\\w@-][\\w@.-]*\\.(?:png|jpe?g|gif|webp|svg|bmp|ico|md|txt|log|csv|json|jsonc|ya?ml|toml|ini|xml|html?|css|scss|tsx?|jsx?|mjs|cjs|py|rs|go|java|kt|swift|c|cc|cpp|h|hpp|cs|rb|php|sh|ps1|bat|sql|lua|vue|svelte))(?::(\\d+))?(?![\\w@\\\\\\/-])/;
+  const TOKEN = new RegExp([FENCE, INLINE, MENTION, LINK, FILE].map((r) => r.source).join('|'), 'gi');
+  const FILE_ONLY = new RegExp('^' + FILE.source + '$', 'i');
+  const IMAGE = /\\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
 
   // Who looks like what: a character per model family, a color per handle.
   const LOOKS = {
@@ -490,8 +528,26 @@ ${SPRITE}
   }
 
   // Splits a body into text, code, mention, note and link pieces, all via textContent.
-  function renderBody(body) {
+  // The page's token rides in the query, so <img> tags can load repo files too.
+  const fileUrl = (path) => '/api/file?t=' + AUTH + '&path=' + encodeURIComponent(path);
+
+  function fileLink(path, line, inner) {
+    const a = node('a', 'file' + (IMAGE.test(path) ? ' image' : ''));
+    a.append(inner || path + (line ? ':' + line : ''));
+    a.href = '#';
+    a.title = 'Open ' + path + (line ? ' at line ' + line : '');
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      openFile(path, line);
+    });
+    return a;
+  }
+
+  // Splits a body into text, code, mention, link and file pieces, all via
+  // textContent; images it names show below as thumbnails. tail goes after the text.
+  function renderBody(body, tail) {
     const out = node('div', 'body');
+    const images = [];
     let last = 0;
     for (const m of body.matchAll(TOKEN)) {
       let end = m.index + m[0].length;
@@ -503,36 +559,49 @@ ${SPRITE}
       }
       if (before) out.append(before);
       if (m[1] !== undefined) out.append(node('pre', 'code', m[1].replace(/\\n$/, '')));
-      else if (m[2]) out.append(node('code', '', m[2]));
-      else if (m[3]) out.append(node('span', 'mention', m[3]));
+      else if (m[2]) {
+        // A path in backticks is still a path: keep it code, but clickable.
+        const code = node('code', '', m[2]);
+        const f = FILE_ONLY.exec(m[2]);
+        out.append(f ? fileLink(f[1], f[2], code) : code);
+      } else if (m[3]) out.append(node('span', 'mention', m[3]));
       else if (m[4]) {
-        const a = node('a', 'note', m[4]);
-        a.href = '#';
-        a.addEventListener('click', (e) => { e.preventDefault(); openNote(m[4].split('/').pop()); });
-        out.append(a);
-      } else {
-        const url = m[5].replace(/[.,;:!?)\\]]+$/, ''); // trailing punctuation is the sentence's
+        const url = m[4].replace(/[.,;:!?)\\]]+$/, ''); // trailing punctuation is the sentence's
         end = m.index + url.length;
         const a = node('a', 'link', url);
         a.href = url;
         a.target = '_blank';
         a.rel = 'noopener noreferrer';
         out.append(a);
+      } else {
+        out.append(fileLink(m[5], m[6]));
+        if (IMAGE.test(m[5]) && !images.includes(m[5])) images.push(m[5]);
       }
       last = end;
     }
     if (last < body.length) out.append(body.slice(last));
+    if (tail) out.append(...tail);
+    if (images.length) {
+      const thumbs = node('div', 'thumbs');
+      for (const path of images.slice(0, 4)) {
+        const img = node('img');
+        img.src = fileUrl(path);
+        img.alt = path;
+        img.loading = 'lazy';
+        img.addEventListener('click', () => openFile(path));
+        img.addEventListener('error', () => (img.style.display = 'none')); // not in the repo, or gone
+        thumbs.append(img);
+      }
+      out.append(thumbs);
+    }
     return out;
   }
 
   function messageBody(m) {
-    const body = renderBody(m.body);
-    if (m.edited) {
-      const mark = node('span', 'edited', '(edited)');
-      mark.title = 'Edited ' + stamp(m.edited);
-      body.append(mark);
-    }
-    return body;
+    if (!m.edited) return renderBody(m.body);
+    const mark = node('span', 'edited', '(edited)');
+    mark.title = 'Edited ' + stamp(m.edited);
+    return renderBody(m.body, [mark]);
   }
 
   const ICONS = {
@@ -1040,11 +1109,46 @@ ${SPRITE}
     if (profileFor) fillProfile(profileFor);
   }
 
-  async function openNote(name) {
-    const res = await fetch('/notes/' + encodeURIComponent(name));
-    el('note-title').textContent = '.board/notes/' + name;
-    el('note-body').textContent = res.ok ? await res.text() : 'Note not found.';
+  const MAX_NUMBERED = 5000; // longer files show as plain text
+
+  // Shows a repo file a message points at: an image as itself, text with line
+  // numbers, scrolled to \`line\` when the message named one (src/x.ts:120).
+  async function openFile(path, line) {
+    const view = el('note-body');
+    el('note-title').textContent = path + (line ? ':' + line : '');
     el('note').style.display = 'flex';
+    if (IMAGE.test(path)) {
+      const img = node('img');
+      img.src = fileUrl(path);
+      img.alt = path;
+      view.className = 'image';
+      view.replaceChildren(img);
+      return;
+    }
+    view.className = 'plain';
+    view.textContent = 'Loading…';
+    const res = await fetch(fileUrl(path));
+    const text = await res.text();
+    if (!res.ok) {
+      view.textContent = text || 'Could not open ' + path + '.';
+      return;
+    }
+    const lines = text.split('\\n');
+    if (lines.length > MAX_NUMBERED) {
+      view.textContent = text;
+      return;
+    }
+    view.className = 'numbered';
+    let target = null;
+    view.replaceChildren(
+      ...lines.map((t, i) => {
+        const row = node('div', 'line' + (Number(line) === i + 1 ? ' hit' : ''));
+        row.append(node('span', 'ln', String(i + 1)), t || ' ');
+        if (Number(line) === i + 1) target = row;
+        return row;
+      }),
+    );
+    if (target && target.scrollIntoView) target.scrollIntoView({ block: 'center' });
   }
   const closeNote = () => (el('note').style.display = 'none');
   el('note-close').addEventListener('click', closeNote);
@@ -1084,7 +1188,7 @@ ${SPRITE}
     input.style.height = input.scrollHeight + 'px';
     const max = state ? state.maxChars : 1000;
     const len = input.value.trim().length;
-    el('send').disabled = !len || len > max;
+    el('send').disabled = (!len && !attached().length) || len > max;
     if (len > max * 0.8) {
       counting = true;
       setHint(len + ' / ' + max + (len > max ? ': too long, put details in .board/notes/ and post a pointer' : ''), len > max);
@@ -1152,9 +1256,100 @@ ${SPRITE}
     updateSuggest();
   }
 
+  // Images attached to the message being written: uploaded right away into
+  // .board/attachments/, then sent as their paths, which agents can open.
+  let pending = []; // { name, preview, path, error }
+  const attached = () => pending.filter((p) => p.path).map((p) => p.path);
+
+  function renderPending() {
+    const box = el('pending');
+    box.replaceChildren();
+    for (const p of pending) {
+      const chip = node('div', 'chip' + (p.path ? '' : p.error ? ' failed' : ' busy'));
+      if (p.preview) {
+        const img = node('img');
+        img.src = p.preview;
+        chip.append(img);
+      }
+      chip.append(node('span', 'cname', p.error || (p.path ? p.name : 'Uploading ' + p.name + '…')));
+      chip.title = p.path || p.error || p.name;
+      const x = node('button', 'x', '×');
+      x.type = 'button';
+      x.title = 'Remove';
+      x.addEventListener('click', () => {
+        pending = pending.filter((q) => q !== p);
+        renderPending();
+      });
+      chip.append(x);
+      box.append(chip);
+    }
+    box.style.display = pending.length ? 'flex' : 'none';
+    autosize();
+  }
+
+  async function attach(files) {
+    for (const f of files) {
+      if (!/^image\\/(png|jpeg|gif|webp)$/.test(f.type)) {
+        setHint((f.name || 'That file') + ': only PNG, JPEG, GIF and WebP images can be attached.', true);
+        continue;
+      }
+      let preview = '';
+      try {
+        preview = URL.createObjectURL(f);
+      } catch {
+        // No preview, still attachable.
+      }
+      const p = { name: f.name || 'pasted image', preview, path: null, error: null };
+      pending.push(p);
+      renderPending();
+      try {
+        const res = await fetch('/api/upload', {
+          method: 'POST',
+          headers: { 'content-type': f.type, 'x-file-name': encodeURIComponent(p.name), 'x-board-token': AUTH },
+          body: f,
+        });
+        const r = await res.json().catch(() => ({ error: 'Upload failed (' + res.status + ').' }));
+        if (r.error) p.error = r.error;
+        else p.path = r.path;
+      } catch (e) {
+        p.error = 'Upload failed: ' + e.message;
+      }
+      renderPending();
+    }
+  }
+
+  el('attach').addEventListener('click', () => el('file').click());
+  el('file').addEventListener('change', (e) => {
+    attach([...e.target.files]);
+    e.target.value = '';
+  });
+  input.addEventListener('paste', (e) => {
+    const files = [...((e.clipboardData && e.clipboardData.files) || [])].filter((f) => f.type.startsWith('image/'));
+    if (!files.length) return;
+    e.preventDefault();
+    attach(files);
+  });
+  // Drop images anywhere on the page.
+  const dragsFiles = (e) => !!e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
+  document.addEventListener('dragover', (e) => {
+    if (!dragsFiles(e)) return;
+    e.preventDefault();
+    document.body.className = 'dropping';
+  });
+  document.addEventListener('dragleave', (e) => {
+    if (!e.relatedTarget) document.body.className = '';
+  });
+  document.addEventListener('drop', (e) => {
+    document.body.className = '';
+    if (!dragsFiles(e)) return;
+    e.preventDefault();
+    attach([...e.dataTransfer.files]);
+  });
+
   async function send() {
     const raw = input.value.trim();
-    if (!raw || input.disabled) return;
+    if ((!raw && !attached().length) || input.disabled) return;
+    if (pending.some((p) => !p.path && !p.error)) return setHint('Still uploading; send again in a moment.');
     input.disabled = true;
     try {
       // "/cmd" runs a command; "//text" posts "/text".
@@ -1165,11 +1360,13 @@ ${SPRITE}
         }
         return;
       }
-      const body = raw[0] === '/' ? raw.slice(1) : raw;
+      // Attachments go in as their paths, one per line, after the text.
+      const body = [raw[0] === '/' ? raw.slice(1) : raw, ...attached()].filter(Boolean).join('\\n');
       const r = await api('/api/post', { channel, body });
       if (r.error) return setHint(r.error, true);
       input.value = '';
-      autosize();
+      pending = [];
+      renderPending();
       // The user may have switched channels while this was in flight: only show
       // it here if it belongs here; the event stream counts it for its own channel.
       if (r.message.channel === channel) {

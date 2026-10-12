@@ -1,5 +1,5 @@
 import { request } from 'node:http';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startWeb } from '../src/web/server.ts';
@@ -308,5 +308,72 @@ describe('board web reconnects (review #7)', () => {
     const { board, port } = await web(20);
     for (const b of ['one', 'two', 'three']) board.post({ author: 'user', body: b });
     expect(await events(port, '/api/events?after=0', { 'last-event-id': '1' }, 2)).toEqual([2, 3]);
+  });
+});
+
+describe('board web files and attachments', () => {
+  /** A raw request: any method, headers and body; returns status, headers and body bytes. */
+  function raw(port: number, path: string, opts: { method?: string; headers?: Record<string, string>; body?: Buffer } = {}) {
+    return new Promise<{ status: number; headers: Record<string, unknown>; body: Buffer }>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path, method: opts.method ?? 'GET', headers: { host: `127.0.0.1:${port}`, ...opts.headers } }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (d) => chunks.push(d));
+        res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers, body: Buffer.concat(chunks) }));
+      });
+      req.on('error', reject);
+      req.end(opts.body);
+    });
+  }
+
+  async function setup() {
+    const w = await web();
+    const token = /const AUTH = '([0-9a-f]+)'/.exec((await get(w.port, '/')).body)![1];
+    const file = (path: string, t = token) => raw(w.port, `/api/file?t=${t}&path=${encodeURIComponent(path)}`);
+    return { ...w, token, file };
+  }
+
+  const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest of a png')]);
+
+  it('serves repo files a message points at, sandboxed, and nothing outside the repo or in .git', async () => {
+    const { board, file } = await setup();
+    const root = board.room.root;
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 1;\n');
+    writeFileSync(join(root, 'shot.png'), PNG);
+    writeFileSync(join(root, 'blob.dat'), Buffer.from([1, 0, 2, 0]));
+    mkdirSync(join(root, '.git'), { recursive: true });
+    writeFileSync(join(root, '.git', 'config'), '[core]');
+
+    const text = await file('src/a.ts');
+    expect(text.status).toBe(200);
+    expect(text.body.toString()).toBe('export const a = 1;\n');
+    expect(text.headers['content-security-policy']).toMatch(/sandbox/);
+    expect((await file('src\\a.ts')).status).toBe(200); // Windows separators
+    expect((await file(join(root, 'src', 'a.ts'))).status).toBe(200); // absolute, inside the repo
+    expect((await file('shot.png')).headers['content-type']).toBe('image/png');
+
+    expect((await file('../outside.txt')).status).toBe(404);
+    expect((await file(join(root, '..'))).status).toBe(403);
+    expect((await file('.git/config')).status).toBe(403);
+    expect((await file('blob.dat')).status).toBe(415);
+    expect((await file('src/missing.ts')).status).toBe(404);
+    expect((await file('src/a.ts', 'wrong-token')).status).toBe(403);
+  });
+
+  it('saves attached images under .board/attachments, checking type, content and token', async () => {
+    const { board, port, token } = await setup();
+    const upload = (body: Buffer, type: string, t = token) =>
+      raw(port, '/api/upload', { method: 'POST', body, headers: { 'content-type': type, 'x-file-name': encodeURIComponent('my shot?.png'), 'x-board-token': t } });
+
+    const ok = await upload(PNG, 'image/png');
+    expect(ok.status).toBe(200);
+    const path = JSON.parse(ok.body.toString()).path as string;
+    expect(path).toMatch(/^\.board\/attachments\/\d{8}-\d{6}-[0-9a-f]{4}-my-shot\.png$/);
+    expect(readFileSync(join(board.room.root, path))).toEqual(PNG);
+
+    expect((await upload(Buffer.from('not a png'), 'image/png')).status).toBe(415); // content must match the type
+    expect((await upload(Buffer.from('<svg/>'), 'image/svg+xml')).status).toBe(415); // SVG can carry script
+    expect((await upload(PNG, 'image/png', 'wrong-token')).status).toBe(403);
+    expect((await upload(Buffer.concat([PNG, Buffer.alloc(11 * 1024 * 1024)]), 'image/png')).status).toBe(413);
   });
 });

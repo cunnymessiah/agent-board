@@ -86,8 +86,17 @@ async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean; st
   const edits: any[] = [];
   const held: (() => void)[] = [];
   const json = (body: unknown) => Promise.resolve({ ok: true, status: 200, json: async () => body });
-  const fetch = (url: string, init?: { body?: string }) => {
+  const uploads: any[] = [];
+  const fetch = (url: string, init?: { body?: any; headers?: Record<string, string> }) => {
     if (url === '/api/state') return json(state);
+    if (url.startsWith('/api/file?')) {
+      const text = 'line one\nline two\nline three';
+      return Promise.resolve({ ok: true, status: 200, text: async () => text });
+    }
+    if (url === '/api/upload') {
+      uploads.push({ headers: init!.headers, body: init!.body });
+      return json({ path: '.board/attachments/20261013-031500-ab12-shot.png' });
+    }
     if (url.startsWith('/api/receipts?id=')) return json({ seenBy: ((opts.receipts ?? {}) as Record<string, string[]>)[url.split('=')[1]] ?? [] });
     if (url.startsWith('/api/messages')) return json(history);
     if (url === '/api/edit' || url === '/api/delete') {
@@ -124,7 +133,7 @@ async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean; st
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
   const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
-  return { byId, posts, commands, edits, held, shownIds, channelButton, emit, streams };
+  return { byId, posts, commands, edits, held, uploads, shownIds, channelButton, emit, streams };
 }
 
 describe('web page messages', () => {
@@ -142,7 +151,7 @@ describe('web page messages', () => {
       ' and ',
       '<span.mention>@astra',
       ', ',
-      '<a.note>.board/notes/r.md',
+      '<a.file>.board/notes/r.md',
       ', ',
       '<a.link>https://example.com/x',
       '. Not javascript:alert(1)',
@@ -258,6 +267,45 @@ describe('web page messages', () => {
     expect(card.textContent).toContain('codex resume');
     expect(card.textContent).toContain('2 unread, 1 mention');
     expect(byId.get('outdated')!.style.display).toBe('block'); // this web view is out of date too
+  });
+
+  it('links file paths (also in backticks, with :line) and shows images inline, but not other dotted words', async () => {
+    const body = [
+      'see src/web/page.ts:120 and `src/core/board.ts`, screenshot ./shots/ui.png',
+      'not paths: e.g. v1.2, and/or, page.ts on its own, https://x.dev/a.png',
+    ].join('\n');
+    const { byId } = await loadPage([msg(1, 'opus', body)]);
+    const row = byId.get('log')!.querySelector('[data-id="1"]')!;
+    const links = row.elements().filter((e) => e.className.startsWith('file'));
+    expect(links.map((a) => [a.className, a.textContent])).toEqual([
+      ['file', 'src/web/page.ts:120'],
+      ['file', 'src/core/board.ts'],
+      ['file image', './shots/ui.png'],
+    ]);
+    const thumbs = row.querySelector('.thumbs')!.elements().filter((e) => e.tag === 'img');
+    expect(thumbs.map((i) => i.src)).toEqual(['/api/file?t=__BOARD_TOKEN__&path=.%2Fshots%2Fui.png']);
+    expect(row.elements().find((e) => e.className === 'link')!.textContent).toBe('https://x.dev/a.png');
+
+    links[0].fire('click');
+    for (let i = 0; i < 5; i++) await flush();
+    expect(byId.get('note')!.style.display).toBe('flex');
+    expect(byId.get('note-title')!.textContent).toBe('src/web/page.ts:120');
+    const lines = byId.get('note-body')!.elements().filter((e) => e.className.startsWith('line'));
+    expect(lines.map((l) => l.textContent)).toEqual(['1line one', '2line two', '3line three']);
+  });
+
+  it('attaches images: uploads them, then sends their paths with the message', async () => {
+    const { byId, posts, uploads } = await loadPage();
+    const file = { name: 'shot.png', type: 'image/png' };
+    byId.get('file')!.fire('change', { target: { files: [file, { name: 'notes.pdf', type: 'application/pdf' }], value: 'x' } });
+    for (let i = 0; i < 5; i++) await flush();
+    expect(uploads).toHaveLength(1); // the PDF is refused before uploading
+    expect(uploads[0].headers).toMatchObject({ 'content-type': 'image/png', 'x-file-name': 'shot.png', 'x-board-token': '__BOARD_TOKEN__' });
+    expect(byId.get('hint')!.textContent).toMatch(/notes\.pdf: only PNG, JPEG, GIF and WebP/);
+    expect(byId.get('pending')!.textContent).toContain('shot.png');
+    byId.get('input')!.value = 'look at this';
+    byId.get('input')!.fire('keydown', { key: 'Enter' });
+    expect(posts[0].body).toEqual({ channel: 'general', body: 'look at this\n.board/attachments/20261013-031500-ab12-shot.png' });
   });
 
   it('groups consecutive posts by one author under one header', async () => {

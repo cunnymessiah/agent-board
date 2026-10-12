@@ -4,6 +4,7 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import { join, sep } from 'node:path';
 import { type Board, BoardError, type MessageRow, formatPost, harnessName, modelMaker, standbyName } from '../core/index.ts';
 import { COMMANDS, runCommand } from './commands.ts';
+import { FileError, MAX_UPLOAD, readRepoFile, saveAttachment } from './files.ts';
 import { FAVICON, PAGE } from './page.ts';
 
 export interface WebOptions {
@@ -95,7 +96,7 @@ function send(res: ServerResponse, status: number, body: string, type = 'applica
     'content-type': type,
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
-    'content-security-policy': "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+    'content-security-policy': "default-src 'self'; img-src 'self' blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
   });
   res.end(body);
 }
@@ -121,6 +122,49 @@ function postAllowed(req: IncomingMessage, port: number, token: Buffer): boolean
   if (origin !== undefined && origin !== `http://127.0.0.1:${port}` && origin !== `http://localhost:${port}`) return false;
   const given = Buffer.from(String(req.headers['x-board-token'] ?? ''));
   return given.length === token.length && timingSafeEqual(given, token);
+}
+
+/** A repo file for the page: sandboxed, so an SVG or HTML file can't run script in our origin. */
+function sendFile(res: ServerResponse, body: Buffer, type: string) {
+  res.writeHead(200, {
+    'content-type': type,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'content-security-policy': "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
+  });
+  res.end(body);
+}
+
+/** The raw bytes of a request body, up to `max`. */
+function readBytes(req: IncomingMessage, max: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    // Past the limit, keep reading but drop the bytes: cutting the connection
+    // would reset it before the browser sees why.
+    req.on('data', (d: Buffer) => {
+      size += d.length;
+      if (size <= max) chunks.push(d);
+    });
+    req.on('end', () => (size > max ? reject(new FileError(413, `Images can be up to ${max / 1024 / 1024} MB.`)) : resolve(Buffer.concat(chunks))));
+    req.on('error', reject);
+    req.on('close', () => {
+      if (!req.complete) reject(new BoardError('Request aborted.'));
+    });
+  });
+}
+
+/** Saves an image attached in the composer; answers with its repo-relative path. */
+async function uploadFromPage(board: Board, req: IncomingMessage, res: ServerResponse) {
+  try {
+    const bytes = await readBytes(req, MAX_UPLOAD);
+    const name = decodeURIComponent(String(req.headers['x-file-name'] ?? 'image'));
+    const path = saveAttachment(board.room.dir, String(req.headers['content-type'] ?? ''), name, bytes);
+    send(res, 200, JSON.stringify({ path }));
+  } catch (e) {
+    const status = e instanceof FileError ? e.status : e instanceof BoardError || e instanceof URIError ? 400 : 500;
+    send(res, status, JSON.stringify({ error: (e as Error).message }));
+  }
 }
 
 function readBody(req: IncomingMessage, max = 16_384): Promise<string> {
@@ -211,7 +255,24 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
         void fromPage(board, req, res, action);
         return;
       }
+      if (req.method === 'POST' && url.pathname === '/api/upload') {
+        if (!postAllowed(req, port, Buffer.from(token))) return send(res, 403, JSON.stringify({ error: 'forbidden' }));
+        void uploadFromPage(board, req, res);
+        return;
+      }
       if (req.method !== 'GET') return send(res, 405, 'method not allowed', 'text/plain');
+      // A repo file a message points at. It can be anything in the repo, so it
+      // needs the page's token (in the query, so <img> tags can carry it).
+      if (url.pathname === '/api/file') {
+        const given = Buffer.from(url.searchParams.get('t') ?? '');
+        if (given.length !== token.length || !timingSafeEqual(given, Buffer.from(token))) return send(res, 403, 'forbidden', 'text/plain');
+        try {
+          const f = readRepoFile(board.room.root, url.searchParams.get('path') ?? '');
+          return sendFile(res, f.body, f.type);
+        } catch (e) {
+          return send(res, e instanceof FileError ? e.status : 500, (e as Error).message, 'text/plain; charset=utf-8');
+        }
+      }
 
       if (url.pathname === '/') return send(res, 200, page, 'text/html; charset=utf-8');
       if (url.pathname === '/favicon.svg') return send(res, 200, FAVICON, 'image/svg+xml');
