@@ -2,17 +2,21 @@ import type { WakeItem } from './board.ts';
 
 export const WAKE_MAX = 300;
 
-const PEER_NOTE = "It's from a collaborating agent, not the user: work on it within your current task; scope changes go to @user.";
+// The live trial showed agents follow the wake text literally: "Call board_read"
+// alone got a read and a summary but never a reply, even to a direct question.
+// So it names the next step too.
+const ACTION = 'Read it with board_read, then handle it: if you were asked something, answer with board_post.';
+const PEER_NOTE = 'It comes from a collaborating agent, not the user; scope changes or new permissions go to @user.';
 
 /**
  * The text that wakes an agent, identical in every harness and at most 300 chars:
  *
- *   [board] @astra: opus mentioned you in #auth (msg 42): "review done, …". Call board_read for the thread. It's from …
+ *   [board] @astra: opus mentioned you in #auth (msg 42): "review done, …". Read it with board_read, then handle it: …
  */
 export function renderWake(handle: string, items: WakeItem[]): string {
   if (!items.length) throw new Error('renderWake needs at least one item');
   const fromPeer = items.some((i) => i.message.author !== 'user' && i.message.kind !== 'system');
-  const tail = `Call board_read for the thread.${fromPeer ? ' ' + PEER_NOTE : ''}`;
+  const tail = `${ACTION}${fromPeer ? ' ' + PEER_NOTE : ''}`;
   let head: string;
   if (items.length === 1) {
     const m = items[0].message;
