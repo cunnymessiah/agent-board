@@ -319,10 +319,10 @@ export class Board {
    * creates or picks the thread only at the first prompt, so until then there is
    * nothing to register or wake.
    */
-  setStandby(mcpPid: number, info: { harness: string; harnessPid: number; cwd: string } | null): void {
+  setStandby(mcpPid: number, info: Omit<StandbyRow, 'mcpPid'> | null): void {
     const key = `standby:${mcpPid}`;
     if (!info) return this.setMeta(key, null);
-    if (!this.getMeta(key)) this.setMeta(key, JSON.stringify({ ...info, since: this.now() }));
+    if (!this.getMeta(key)) this.setMeta(key, JSON.stringify(info));
   }
 
   /**

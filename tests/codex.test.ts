@@ -382,7 +382,7 @@ describe('standby: Codex open without a thread (after /new, /clear or a resume)'
     const { open } = setup();
     const b = open();
     try {
-      b.setStandby(process.pid, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root });
+      b.setStandby(process.pid, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root, since: Date.now() });
       expect(b.standby()).toMatchObject([{ harness: 'codex', mcpPid: process.pid, harnessPid: codexPid }]);
       expect(formatWho(b, b.who())).toMatch(/Codex open since \d+s ago, waiting for its first prompt/);
       // The first prompt's hook registers the new thread under the same Codex process.
@@ -398,7 +398,7 @@ describe('standby: Codex open without a thread (after /new, /clear or a resume)'
     const { open } = setup();
     const b = open();
     try {
-      b.setStandby(dead, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root });
+      b.setStandby(dead, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root, since: Date.now() });
       expect(b.standby()).toEqual([]);
       expect(b.getMeta(`standby:${dead}`)).toBeNull();
     } finally {
@@ -416,7 +416,7 @@ describe('standby: Codex open without a thread (after /new, /clear or a resume)'
     const { open } = setup();
     const b = open();
     try {
-      b.setStandby(process.pid, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root });
+      b.setStandby(process.pid, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root, since: Date.now() });
       backdate(b, process.pid, 1000);
       b.registerSession({ sessionId: 'th-new', harness: 'codex', model: 'gpt-6-astra', harnessPid: codexPid, state: 'working' });
       expect(b.sessionJoinedFor(process.pid)?.session_id).toBe('th-new');
@@ -432,6 +432,23 @@ describe('standby: Codex open without a thread (after /new, /clear or a resume)'
     }
   });
 
+  it('a first prompt that lands before the standby entry is written still links (web review R1 repro)', () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      const serverStart = Date.now() - 1000;
+      // The hook registers the thread while the server is still in discovery...
+      b.registerSession({ sessionId: 'th-new', harness: 'codex', model: 'gpt-6-astra', harnessPid: codexPid, state: 'working' });
+      b.db.prepare('UPDATE sessions SET started = ?').run(serverStart + 500);
+      // ...and only then does the server record standby, stamped with its own start.
+      b.setStandby(process.pid, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root, since: serverStart });
+      expect(b.sessionJoinedFor(process.pid)?.session_id).toBe('th-new');
+      expect(b.standby()).toEqual([]);
+    } finally {
+      b.close();
+    }
+  });
+
   it('two windows waiting under the shared daemon pid stay apart (web review #3 repro)', () => {
     const { open } = setup();
     const b = open();
@@ -440,10 +457,10 @@ describe('standby: Codex open without a thread (after /new, /clear or a resume)'
     try {
       // One Codex window joined and is linked; another is open with no thread yet.
       b.registerSession({ sessionId: 'th-joined', harness: 'codex', model: 'gpt-6-astra', harnessPid: codexPid, mcpPid: other.pid!, state: 'idle' });
-      b.setStandby(process.pid, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root });
+      b.setStandby(process.pid, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root, since: Date.now() });
       expect(b.standby().map((s) => s.mcpPid)).toEqual([process.pid]);
       // Two windows waiting: a new session can't be attributed to either one.
-      b.setStandby(third.pid!, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root });
+      b.setStandby(third.pid!, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root, since: Date.now() });
       backdate(b, process.pid, 1000);
       backdate(b, third.pid!, 1000);
       b.registerSession({ sessionId: 'th-new', harness: 'codex', model: 'gpt-6.1-sol', harnessPid: codexPid, state: 'working' });
@@ -467,7 +484,7 @@ describe('standby: Codex open without a thread (after /new, /clear or a resume)'
       b.registerSession({ sessionId: 'th-old', harness: 'codex', model: 'gpt-6-astra', harnessPid: codexPid, mcpPid: dead, state: 'idle' });
       b.setSessionState('th-old', 'offline');
       b.db.prepare('UPDATE sessions SET started = 0').run();
-      b.setStandby(process.pid, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root });
+      b.setStandby(process.pid, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root, since: Date.now() });
       backdate(b, process.pid, 1000);
       // What the Codex hook does when the resumed thread's first prompt arrives.
       b.restartSession('th-old', codexPid);

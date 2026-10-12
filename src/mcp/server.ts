@@ -351,7 +351,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
           }
         }
         // Until we have a thread, show "Codex open, waiting for its first prompt" rather than plain offline.
-        b.setStandby(process.pid, identity.sessionId ? null : { harness, harnessPid: process.ppid, cwd: process.cwd() });
+        // `since` is when we started, not now: a hook that registered our thread
+        // during discovery must still count as joining after us (web review R1).
+        b.setStandby(process.pid, identity.sessionId ? null : { harness, harnessPid: process.ppid, cwd: process.cwd(), since: startedAt });
         if (b.liveSessions().some((s) => s.harness === 'codex') && ensureWaker(b)) debug('waker-started', {});
       } catch (e) {
         debug('supervise-error', { error: (e as Error).message });
