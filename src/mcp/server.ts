@@ -334,8 +334,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         const b = await getBoard();
         let mine = identity.sessionId ? b.session(identity.sessionId) : null;
         // After /new, /clear or a resume the thread appears only at the first
-        // prompt, whose hook registers it under our Codex process: link to it.
-        const hooked = mine ? null : b.sessionStartedUnder('codex', process.ppid, startedAt, process.pid);
+        // prompt, whose hook registers it: link to it once it is provably ours.
+        const hooked = mine ? null : b.sessionJoinedFor(process.pid);
         if (hooked) {
           await adoptCodexThread(b, hooked.session_id);
           mine = b.session(hooked.session_id);

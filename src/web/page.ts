@@ -273,8 +273,12 @@ export const PAGE = /* html */ `<!doctype html>
       if (!res.ok) return setHint(r.error || 'Post failed.', true);
       input.value = '';
       autosize();
-      append(r.message);
-      el('log').scrollTop = el('log').scrollHeight;
+      // The user may have switched channels while this was in flight: only show
+      // it here if it belongs here; the event stream counts it for its own channel.
+      if (r.message.channel === channel) {
+        append(r.message);
+        el('log').scrollTop = el('log').scrollHeight;
+      }
       setHint(r.notice || '');
     } catch (e) {
       setHint('Post failed: ' + e.message, true);

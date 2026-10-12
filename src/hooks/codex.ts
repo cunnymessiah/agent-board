@@ -55,10 +55,11 @@ function ensureSession(board: Board, input: CodexHookInput, env: NodeJS.ProcessE
   const existing = board.session(input.session_id);
   if (existing) {
     if (input.model) board.setSessionModel(existing.session_id, input.model);
-    // Coming back (a resume, or a thread reopened after SessionEnd): record the
-    // Codex process it now runs under, so the board MCP server waiting there in
-    // standby can find it (see Board.sessionStartedUnder).
-    if (existing.state === 'offline' || !pidAlive(existing.harness_pid)) {
+    // Coming back (a resume, a thread reopened after SessionEnd, or one whose MCP
+    // server died without SessionEnd): record the Codex process it now runs
+    // under and restart it, so the board MCP server waiting in standby can find
+    // it (see Board.sessionJoinedFor).
+    if (existing.state === 'offline' || !board.isLive(existing) || !pidAlive(existing.harness_pid)) {
       board.restartSession(existing.session_id, findAncestor(CODEX_EXE)?.pid ?? null);
     }
     if (existing.state === 'offline') board.setSessionState(existing.session_id, state);
