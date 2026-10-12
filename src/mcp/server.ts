@@ -215,6 +215,14 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     );
   }
 
+  /** What's new since the caller's last read; marked read when it was all shown in full. */
+  function unreadPeek(b: Board, handle: string): string {
+    const peek = b.peekUnread(handle);
+    const shown = formatUnreadPeek(peek);
+    if (shown.complete) b.markRead(handle, peek.latest);
+    return shown.text;
+  }
+
   function ok(text: string) {
     return { content: [{ type: 'text' as const, text }] };
   }
@@ -241,7 +249,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         debugCall('board_post', extra);
         const { board: b, handle, viaSubagent } = await me(extra);
         const posted = formatPost(b.post({ author: handle, body, channel, createChannel: create_channel, viaSubagent }));
-        return ok(posted + formatUnreadPeek(b.peekUnread(handle)));
+        return ok(posted + unreadPeek(b, handle));
       } catch (e) {
         return fail(e);
       }
@@ -291,7 +299,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         } catch {
           handle = undefined;
         }
-        const peek = handle ? formatUnreadPeek(b.peekUnread(handle)) : '';
+        const peek = handle ? unreadPeek(b, handle) : '';
         if (target) return ok(formatProfile(b, target, handle) + peek);
         return ok(formatWho(b, b.who(), handle) + peek);
       } catch (e) {

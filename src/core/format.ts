@@ -37,17 +37,22 @@ const PEEK_CHARS = 160;
  * Appended to board_post and board_who results: what arrived since the caller's
  * last read, so a follow-up without a mention (a correction, say) still reaches
  * an agent that is already working, at its next board call. Shows the newest two,
- * cut short; board_read has the rest and the full text. Empty when nothing is new.
+ * long ones cut short. `complete` means everything unread was shown in full, so
+ * the caller can mark it read (see Board.markRead) and nobody needs board_read.
  */
-export function formatUnreadPeek(peek: { total: number; latest: MessageRow[] }): string {
-  if (!peek.total) return '';
+export function formatUnreadPeek(peek: { total: number; latest: MessageRow[] }): { text: string; complete: boolean } {
+  if (!peek.total) return { text: '', complete: false };
+  let cut = peek.total > peek.latest.length;
   const lines = peek.latest.map((m) => {
-    const line = renderMessage(m).replace(/\s+/g, ' ');
-    return line.length > PEEK_CHARS ? line.slice(0, PEEK_CHARS - 1) + '…' : line;
+    const full = renderMessage(m);
+    if (full.length <= PEEK_CHARS) return full;
+    cut = true;
+    return full.replace(/\s+/g, ' ').slice(0, PEEK_CHARS - 1) + '…';
   });
   const more = peek.total - peek.latest.length;
-  const tail = more > 0 ? `${more} more; call board_read for all of them in full.` : 'Call board_read for the full text.';
-  return ['', `New since your last read (${peek.total}):`, ...lines, tail].join('\n');
+  // Only point at board_read when it would show something the agent hasn't seen.
+  const tail = more > 0 ? [`${more} more; call board_read for all of them in full.`] : cut ? ['Cut short; call board_read for the full text.'] : [];
+  return { text: ['', `New since your last read (${peek.total}):`, ...lines, ...tail].join('\n'), complete: !cut };
 }
 
 export function formatRead(r: ReadResult, opts: { unreadOnly: boolean }): string {

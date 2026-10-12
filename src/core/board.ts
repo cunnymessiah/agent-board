@@ -862,6 +862,28 @@ export class Board {
     return { total: latest.length ? this.unreadCount(handle) : 0, latest };
   }
 
+  /**
+   * Marks exactly these messages read for `handle`, as board_read would: for
+   * when an agent has been shown them in full some other way (an unread peek).
+   * Cursors only move forward, so a message newer than these stays unread.
+   */
+  markRead(handle: string, messages: MessageRow[]): void {
+    if (!messages.length) return;
+    this.tx(() => {
+      const lastPerChannel = new Map<string, number>();
+      for (const m of messages) lastPerChannel.set(m.channel, Math.max(lastPerChannel.get(m.channel) ?? 0, m.id));
+      const advance = this.db.prepare(
+        `INSERT INTO cursors (handle, channel, last_read_id) VALUES (?, ?, ?)
+         ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`,
+      );
+      for (const [ch, id] of lastPerChannel) advance.run(handle, ch, id);
+      const delivered = this.db.prepare(
+        "UPDATE deliveries SET status = 'delivered', via = COALESCE(via, 'peek'), updated = ? WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent', 'suppressed')",
+      );
+      for (const m of messages) delivered.run(this.now(), m.id, handle);
+    });
+  }
+
   unreadCount(handle: string, channel?: string): number {
     const params: Record<string, string> = { $me: handle };
     if (channel) params.$channel = channel;

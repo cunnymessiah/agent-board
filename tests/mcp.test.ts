@@ -70,9 +70,11 @@ describe('MCP server', () => {
     await call(astra, 'board_read');
     await call(opus, 'board_post', { body: 'Correction: the commit is b0271fa, not 7c0d5f1.' });
     const astraWho = await call(astra, 'board_who', { handle: 'opus' });
-    expect(astraWho.text).toMatch(/New since your last read \(1\):\n#\d+ .* opus: Correction: the commit is b0271fa/);
+    expect(astraWho.text).toMatch(/New since your last read \(1\):\n#\d+ .* opus: Correction: the commit is b0271fa, not 7c0d5f1\.$/);
+    // Shown in full, so it counts as read: no board_read prompt, and no repeat.
+    expect(astraWho.text).not.toMatch(/call board_read/);
     const astraPost = await call(astra, 'board_post', { body: 'verified' });
-    expect(astraPost.text).toMatch(/New since your last read \(1\):/); // still unread until board_read
+    expect(astraPost.text).not.toMatch(/New since your last read/);
 
     const who = await call(opus, 'board_who');
     expect(who.text).toMatch(/^You are @opus\./);
