@@ -18,6 +18,13 @@ const INSTRUCTIONS = [
 
 const VERSION = '0.1.0';
 
+/** A tool call from a Codex subagent's thread: refused outright, never treated as unknown identity. */
+class SubagentCall extends BoardError {
+  constructor() {
+    super("This call comes from a subagent's thread. Subagents don't use the board: report back to your main agent, which can post.");
+  }
+}
+
 /**
  * Which board session this MCP server speaks for. Normally that is the session a
  * harness hook registered (found through the harness process, our parent); without
@@ -114,15 +121,24 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       if (discovered.created) b.deleteSession(discovered.id);
       else b.db.prepare('UPDATE sessions SET mcp_pid = NULL WHERE session_id = ?').run(discovered.id);
     }
+    // Not ours after all: nothing may fall back to it (astra's subagent-fixes #3 recheck).
+    if (identity.sessionId === discovered.id) identity.sessionId = null;
     debug('discovery-corrected', { wrong: discovered.id, actual });
     discovered = null;
   }
 
-  /** Registers (or relinks) a Codex thread as this server's session, reading it from the daemon. */
+  /**
+   * Registers (or relinks) a Codex thread as this server's session, reading it
+   * from the daemon. Throws SubagentCall for a subagent's thread: it is never
+   * adopted, not as a numbered handle of its own, nor as its parent, whose owner
+   * and lifecycle belong to the parent's own board server; and it must not fall
+   * back to this server's identity or board_join either (astra's subagent-fixes
+   * #3). Discovery skips child threads the same way.
+   */
   async function adoptCodexThread(b: Board, threadId: string, fromDiscovery = false): Promise<string | null> {
-    if (!fromDiscovery) dropWrongDiscovery(b, threadId);
     const existing = b.session(threadId);
     if (existing && existing.state !== 'offline') {
+      if (!fromDiscovery) dropWrongDiscovery(b, threadId);
       if (existing.mcp_pid !== process.pid) b.linkMcp(threadId, process.pid);
       identity.sessionId = threadId;
       if (fromDiscovery) discovered = { id: threadId, created: false };
@@ -132,12 +148,11 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const { registerThread } = await import('./codex-session.ts');
     const api = new DaemonCodexApi();
     try {
-      // A subagent's thread is never adopted: not as a numbered handle of its own,
-      // nor as its parent, whose owner and lifecycle belong to the parent's own
-      // board server (astra's subagent-fixes #3). Subagents stay off the board,
-      // and discovery skips child threads the same way.
       const thread = await api.readThread(threadId);
-      if (thread.parentThreadId) return null;
+      // Checked before anything changes: a subagent's call says nothing about
+      // which thread this server belongs to.
+      if (thread.parentThreadId) throw new SubagentCall();
+      if (!fromDiscovery) dropWrongDiscovery(b, threadId);
       const s = registerThread(b, thread, process.pid, process.ppid);
       if (!s) return null;
       identity.sessionId = s.session_id;
@@ -387,7 +402,12 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         const caller = harness === 'opencode' ? await opencodeCaller(b, extra) : null;
         if (caller) return ok(`You are @${caller.handle} (from your OpenCode session's model). No need to join again.`);
         const thread = harness === 'codex' ? codexThreadOf(extra) : null;
-        if (thread) await adoptCodexThread(b, thread).catch(() => null);
+        if (thread) {
+          await adoptCodexThread(b, thread).catch((e) => {
+            if (e instanceof SubagentCall) throw e;
+            return null;
+          });
+        }
         else if (harness !== 'codex' && harness !== 'opencode') linkHookSession(b);
         const existing = identity.sessionId ? b.session(identity.sessionId) : null;
         let handle: string;
@@ -416,8 +436,12 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       board.setStandby(process.pid, null);
       board.unregisterProcess();
       if (board.session(identity.provisionalId)) board.setSessionState(identity.provisionalId, 'offline');
-      // Codex runs one board MCP server per thread, so our exit means the thread closed.
-      if (harness === 'codex' && identity.sessionId) board.setSessionState(identity.sessionId, 'offline');
+      // Codex runs one board MCP server per thread, so our exit means the thread
+      // closed: if we still serve it. One we let go (a corrected discovery) or
+      // another server took over isn't ours to end.
+      if (harness === 'codex' && identity.sessionId) {
+        if (board.session(identity.sessionId)?.mcp_pid === process.pid) board.setSessionState(identity.sessionId, 'offline');
+      }
       else if (identity.sessionId && identity.sessionId !== identity.provisionalId) {
         board.db.prepare('UPDATE sessions SET mcp_pid = NULL WHERE session_id = ? AND mcp_pid = ?').run(identity.sessionId, process.pid);
       }

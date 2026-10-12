@@ -1,0 +1,52 @@
+// A stand-in for `codex app-server proxy` in front of a daemon with scripted
+// threads: answers initialize, thread/loaded/list and thread/read from the JSON
+// file FAKE_CODEX_THREADS names (an array of threads), and errors on anything
+// else (so nothing is ever started). Exits when its stdin closes.
+import { readFileSync } from 'node:fs';
+
+const threads = JSON.parse(readFileSync(process.env.FAKE_CODEX_THREADS, 'utf8'));
+let buf = Buffer.alloc(0);
+let upgraded = false;
+
+function frame(text) {
+  const payload = Buffer.from(text);
+  const header = payload.length < 126 ? Buffer.from([0x81, payload.length]) : Buffer.from([0x81, 126, payload.length >> 8, payload.length & 0xff]);
+  return Buffer.concat([header, payload]);
+}
+
+function answer(msg) {
+  if (msg.method === 'initialize') return { result: {} };
+  if (msg.method === 'thread/loaded/list') return { result: { data: threads.map((t) => t.id) } };
+  if (msg.method === 'thread/read') {
+    const thread = threads.find((t) => t.id === msg.params.threadId);
+    return thread ? { result: { thread } } : { error: { code: -32000, message: 'no such thread' } };
+  }
+  return { error: { code: -32000, message: `fake daemon: ${msg.method} not scripted` } };
+}
+
+process.stdin.on('data', (chunk) => {
+  buf = Buffer.concat([buf, chunk]);
+  if (!upgraded) {
+    const end = buf.indexOf('\r\n\r\n');
+    if (end < 0) return;
+    buf = buf.subarray(end + 4);
+    upgraded = true;
+    process.stdout.write('HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\r\n');
+  }
+  while (buf.length >= 2) {
+    let len = buf[1] & 0x7f;
+    let off = 2;
+    if (len === 126) {
+      len = buf.readUInt16BE(2);
+      off = 4;
+    }
+    if (buf.length < off + 4 + len) return;
+    const mask = buf.subarray(off, off + 4);
+    const body = Buffer.alloc(len);
+    for (let i = 0; i < len; i++) body[i] = buf[off + 4 + i] ^ mask[i % 4];
+    buf = buf.subarray(off + 4 + len);
+    const msg = JSON.parse(body.toString());
+    if (msg.id !== undefined) process.stdout.write(frame(JSON.stringify({ jsonrpc: '2.0', id: msg.id, ...answer(msg) })));
+  }
+});
+process.stdin.on('end', () => process.exit(0));

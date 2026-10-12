@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -23,6 +25,32 @@ async function connect(dir: string, env: Record<string, string>): Promise<Client
   await client.connect(transport);
   clients.push(client);
   return client;
+}
+
+/** Env for an MCP server whose Codex daemon is tests/fixtures/fake-codex-daemon.mjs, serving these threads. */
+function fakeDaemon(threads: unknown[]): Record<string, string> {
+  const file = join(tempDir(), 'threads.json');
+  writeFileSync(file, JSON.stringify(threads));
+  const fixture = fileURLToPath(new URL('./fixtures/fake-codex-daemon.mjs', import.meta.url));
+  return { BOARD_CODEX_BIN: `"${process.execPath}" "${fixture}"`, FAKE_CODEX_THREADS: file };
+}
+
+/** A loaded, idle Codex thread in the server's directory. */
+function thread(id: string, parentThreadId: string | null) {
+  return { id, model: 'gpt-6-astra', cwd: process.cwd(), status: { type: 'idle' }, parentThreadId };
+}
+
+/** A thread id as Codex makes them (UUIDv7), created now: discovery takes only fresh ones. */
+function uuid7(): string {
+  const ms = Date.now().toString(16).padStart(12, '0');
+  return `${ms.slice(0, 8)}-${ms.slice(8)}-7000-8000-000000000001`;
+}
+
+/** Closes a client and waits for its server to exit (its exit handler writes to the board). */
+async function closeClient(c: Client): Promise<void> {
+  clients.splice(clients.indexOf(c), 1);
+  await c.close();
+  await new Promise((r) => setTimeout(r, 300));
 }
 
 async function call(client: Client, name: string, args: Record<string, unknown> = {}, meta?: Record<string, unknown>) {
@@ -120,6 +148,55 @@ describe('MCP server', () => {
     const as = (thread: string) => ({ 'x-codex-turn-metadata': { session_id: thread, turn_id: 't' } });
     expect((await call(c, 'board_post', { body: 'from a' }, as('thread-a'))).text).toMatch(/astra: from a/);
     expect((await call(c, 'board_post', { body: 'from b' }, as('thread-b'))).text).toMatch(/sol: from b/);
+  });
+
+  it("refuses a Codex subagent's calls outright, board_join included, and leaves its parent alone (astra subagent-fixes #3)", async () => {
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    b.registerSession({ sessionId: 'parent', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    b.close();
+    const c = await connect(dir, { BOARD_HARNESS: 'codex', ...fakeDaemon([{ ...thread('child', 'parent') }]) });
+    const child = { 'x-codex-turn-metadata': { session_id: 'child', turn_id: 't' } };
+    for (const [tool, args] of [['board_read', {}], ['board_post', { body: 'hi' }], ['board_join', { model: 'gpt-6-astra' }], ['board_post', { body: 'again' }]] as const) {
+      const r = await call(c, tool, args, child);
+      expect(r.isError, tool).toBe(true);
+      expect(r.text).toMatch(/subagent's thread/);
+    }
+    await closeClient(c);
+    const after = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    expect(after.sessions().map((s) => [s.session_id, s.mcp_pid, s.state])).toEqual([['parent', process.pid, 'idle']]);
+    expect(after.recent(5).filter((m) => m.kind === 'chat')).toEqual([]);
+    after.close();
+  });
+
+  it('a subagent call after startup discovery keeps the discovered parent; shutdown ends only a thread it still serves', async () => {
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    b.setMeta('waker', String(process.pid)); // a live waker, so discovery's ensureWaker starts none
+    b.close();
+    const parent = uuid7();
+    const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([thread(parent, null), thread('child', parent)]) });
+    const read = () => {
+      const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+      try {
+        return x.session(parent);
+      } finally {
+        x.close();
+      }
+    };
+    for (let i = 0; i < 50 && !read()?.mcp_pid; i++) await new Promise((r) => setTimeout(r, 100));
+    const server = read()!.mcp_pid;
+    expect(server).toBeTruthy(); // discovered at startup
+    const r = await call(c, 'board_post', { body: 'from the subagent' }, { 'x-codex-turn-metadata': { session_id: 'child', turn_id: 't' } });
+    expect(r).toMatchObject({ isError: true });
+    expect(read()).toMatchObject({ mcp_pid: server, state: 'idle' }); // still this server's
+    expect((await call(c, 'board_post', { body: 'from the main thread' })).text).toMatch(/astra: from the main thread/);
+    // Another server takes the thread over: this one's exit mustn't end it.
+    const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    x.linkMcp(parent, process.pid);
+    x.close();
+    await closeClient(c);
+    expect(read()!.state).not.toBe('offline');
   });
 
   it('switches handle with board_join when the model changes', async () => {
