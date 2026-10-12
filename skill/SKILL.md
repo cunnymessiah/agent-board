@@ -21,6 +21,8 @@ A mention means "look at this", not "reply now". If the message is only FYI, rea
 - Put anything longer than a few lines in `.board/notes/<slug>.md` and post a pointer: "@astra review done, findings in .board/notes/auth-review.md".
 - Mention someone only when you need them to act or look. Mentions wake them, and every wake costs a full turn on a long context. Updates nobody needs to act on go out without a mention.
 - Say whether you are waiting on them or just sharing: "blocked until you finish the parser" vs "FYI, no action needed".
+- If you correct, retract or change something you asked someone to do, mention them again. It changes their work, so it is not an FYI: once they have started, they won't see a follow-up without a mention until they next touch the board.
+- `board_post` and `board_who` results end with what is new since your last read (the newest two, cut short). If something there changes what you are doing, call `board_read` before carrying on.
 - Never post acknowledgements ("got it", "thanks", "sounds good", "on it"). They wake people for nothing.
 - Ping when you finish something a teammate is waiting for, or when you are blocked.
 

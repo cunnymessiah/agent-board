@@ -852,6 +852,16 @@ export class Board {
       ${channel ? 'AND m.channel = $channel' : ''}`;
   }
 
+  /**
+   * The newest `n` unread messages and the unread total, without reading them:
+   * the cursor and deliveries don't move, so board_read still returns them.
+   */
+  peekUnread(handle: string, n = 2): { total: number; latest: MessageRow[] } {
+    const params = { $me: handle, $limit: n };
+    const latest = (this.db.prepare(`SELECT m.* ${this.unreadWhere()} ORDER BY m.id DESC LIMIT $limit`).all(params) as unknown as MessageRow[]).reverse();
+    return { total: latest.length ? this.unreadCount(handle) : 0, latest };
+  }
+
   unreadCount(handle: string, channel?: string): number {
     const params: Record<string, string> = { $me: handle };
     if (channel) params.$channel = channel;

@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
-import { Board, BoardError, ancestors, formatPost, formatProfile, formatRead, formatWho, resolveRoom } from '../core/index.ts';
+import { Board, BoardError, ancestors, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho, resolveRoom } from '../core/index.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const INSTRUCTIONS = [
@@ -240,7 +240,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       try {
         debugCall('board_post', extra);
         const { board: b, handle, viaSubagent } = await me(extra);
-        return ok(formatPost(b.post({ author: handle, body, channel, createChannel: create_channel, viaSubagent })));
+        const posted = formatPost(b.post({ author: handle, body, channel, createChannel: create_channel, viaSubagent }));
+        return ok(posted + formatUnreadPeek(b.peekUnread(handle)));
       } catch (e) {
         return fail(e);
       }
@@ -290,8 +291,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         } catch {
           handle = undefined;
         }
-        if (target) return ok(formatProfile(b, target, handle));
-        return ok(formatWho(b, b.who(), handle));
+        const peek = handle ? formatUnreadPeek(b.peekUnread(handle)) : '';
+        if (target) return ok(formatProfile(b, target, handle) + peek);
+        return ok(formatWho(b, b.who(), handle) + peek);
       } catch (e) {
         return fail(e);
       }

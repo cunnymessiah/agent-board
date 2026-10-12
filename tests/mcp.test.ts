@@ -64,6 +64,16 @@ describe('MCP server', () => {
     expect(read.text).toMatch(/^#1 \d\d:\d\d \[#auth\] opus → @astra: @astra auth split out here$/);
     expect((await call(astra, 'board_read')).text).toBe('No unread messages.');
 
+    // A correction without a mention, after astra has read the request and started
+    // work, reaches astra at its next board call (the #84/#85 case).
+    await call(opus, 'board_post', { body: '@astra please verify commit 7c0d5f1' });
+    await call(astra, 'board_read');
+    await call(opus, 'board_post', { body: 'Correction: the commit is b0271fa, not 7c0d5f1.' });
+    const astraWho = await call(astra, 'board_who', { handle: 'opus' });
+    expect(astraWho.text).toMatch(/New since your last read \(1\):\n#\d+ .* opus: Correction: the commit is b0271fa/);
+    const astraPost = await call(astra, 'board_post', { body: 'verified' });
+    expect(astraPost.text).toMatch(/New since your last read \(1\):/); // still unread until board_read
+
     const who = await call(opus, 'board_who');
     expect(who.text).toMatch(/^You are @opus\./);
     expect(who.text).toMatch(/@astra \(gpt-6-astra, OpenAI\): unknown in Codex CLI/);

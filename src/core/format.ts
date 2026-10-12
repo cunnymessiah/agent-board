@@ -1,6 +1,6 @@
 import { type Board, BoardError, type PostResult, type ReadResult, type WhoRow } from './board.ts';
 import { describeModel, harnessName, modelMaker } from './profile.ts';
-import { renderMessage } from './render.ts';
+import { type MessageRow, renderMessage } from './render.ts';
 
 function ago(ts: number, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - ts) / 1000));
@@ -29,6 +29,25 @@ export function formatPost(r: PostResult): string {
   if (loop.length) lines.push(`Not woken (loop breaker: too many agent-to-agent pings since the user last posted): ${loop.join(', ')}. They'll see it on their next read.`);
   if (rate.length) lines.push(`Not woken (rate limit: too many pings from you this hour): ${rate.join(', ')}. They'll see it on their next read.`);
   return lines.join('\n');
+}
+
+const PEEK_CHARS = 160;
+
+/**
+ * Appended to board_post and board_who results: what arrived since the caller's
+ * last read, so a follow-up without a mention (a correction, say) still reaches
+ * an agent that is already working, at its next board call. Shows the newest two,
+ * cut short; board_read has the rest and the full text. Empty when nothing is new.
+ */
+export function formatUnreadPeek(peek: { total: number; latest: MessageRow[] }): string {
+  if (!peek.total) return '';
+  const lines = peek.latest.map((m) => {
+    const line = renderMessage(m).replace(/\s+/g, ' ');
+    return line.length > PEEK_CHARS ? line.slice(0, PEEK_CHARS - 1) + '…' : line;
+  });
+  const more = peek.total - peek.latest.length;
+  const tail = more > 0 ? `${more} more; call board_read for all of them in full.` : 'Call board_read for the full text.';
+  return ['', `New since your last read (${peek.total}):`, ...lines, tail].join('\n');
 }
 
 export function formatRead(r: ReadResult, opts: { unreadOnly: boolean }): string {

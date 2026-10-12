@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { formatUnreadPeek } from '../src/core/index.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -113,6 +114,30 @@ describe('reading', () => {
     expect(r.mentionsPending).toBe(1);
     board.read('opus');
     expect(board.mentionsPending('opus')).toBe(0);
+  });
+});
+
+describe('peeking at unread messages', () => {
+  it('shows the newest two and the total without reading anything', () => {
+    const { board } = tempBoard();
+    for (let i = 1; i <= 5; i++) board.post({ author: 'opus', body: `update ${i}` });
+    board.post({ author: 'astra', body: 'my own post never counts' });
+    const peek = board.peekUnread('astra');
+    expect(peek.total).toBe(5);
+    expect(peek.latest.map((m) => m.body)).toEqual(['update 4', 'update 5']);
+    expect(board.unreadCount('astra')).toBe(5); // nothing was read
+    const text = formatUnreadPeek(peek);
+    expect(text).toMatch(/^\nNew since your last read \(5\):\n#4 .*opus: update 4\n#5 .*opus: update 5\n3 more; call board_read for all of them in full\.$/);
+    board.read('astra');
+    expect(formatUnreadPeek(board.peekUnread('astra'))).toBe('');
+  });
+
+  it('cuts a long message short', () => {
+    const { board } = tempBoard();
+    board.post({ author: 'opus', body: 'x'.repeat(900) });
+    const line = formatUnreadPeek(board.peekUnread('astra')).split('\n')[2];
+    expect(line.length).toBe(160);
+    expect(line.endsWith('…')).toBe(true);
   });
 });
 
