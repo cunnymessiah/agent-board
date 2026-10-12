@@ -58,6 +58,8 @@ export interface SessionRow {
   mcp_pid: number | null;
   started: number;
   updated: number;
+  /** Who serves the model, when the harness reports it (OpenCode's provider id). */
+  provider: string | null;
 }
 
 export interface ChannelRow {
@@ -412,6 +414,7 @@ export class Board {
     harnessPid?: number | null;
     mcpPid?: number | null;
     state?: string;
+    provider?: string | null;
   }): SessionRow {
     return this.tx(() => {
       const existing = this.session(input.sessionId);
@@ -436,11 +439,12 @@ export class Board {
       const t = this.now();
       this.db
         .prepare(
-          `INSERT INTO sessions (session_id, handle, harness, model, state, cwd, harness_pid, mcp_pid, started, updated)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO sessions (session_id, handle, harness, model, state, cwd, harness_pid, mcp_pid, started, updated, provider)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(session_id) DO UPDATE SET
              harness = excluded.harness,
              model = COALESCE(excluded.model, sessions.model),
+             provider = COALESCE(excluded.provider, sessions.provider),
              state = excluded.state,
              cwd = COALESCE(excluded.cwd, sessions.cwd),
              harness_pid = COALESCE(excluded.harness_pid, sessions.harness_pid),
@@ -460,6 +464,7 @@ export class Board {
           input.mcpPid ?? (existing?.mcp_pid && pidAlive(existing.mcp_pid) ? existing.mcp_pid : null),
           existing?.started ?? t,
           t,
+          input.provider ?? null,
         );
       return this.session(input.sessionId)!;
     });
@@ -478,6 +483,10 @@ export class Board {
     this.db
       .prepare('INSERT INTO cursors (handle, channel, last_read_id) SELECT ?, channel, MAX(id) FROM messages GROUP BY channel')
       .run(handle);
+  }
+
+  setSessionProvider(sessionId: string, provider: string | null): void {
+    this.db.prepare('UPDATE sessions SET provider = ? WHERE session_id = ?').run(provider, sessionId);
   }
 
   setSessionState(sessionId: string, state: string): void {

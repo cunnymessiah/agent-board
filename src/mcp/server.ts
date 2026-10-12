@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
-import { Board, BoardError, ancestors, formatPost, formatRead, formatWho, resolveRoom } from '../core/index.ts';
+import { Board, BoardError, ancestors, formatPost, formatProfile, formatRead, formatWho, resolveRoom } from '../core/index.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const INSTRUCTIONS = [
@@ -274,10 +274,13 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     'board_who',
     {
       title: 'Who is on the board',
-      description: 'List handles with their model, harness, whether they are working, idle or offline, and unread counts; plus the channel list.',
-      inputSchema: {},
+      description:
+        'List handles with their model and its maker, harness, whether they are working, idle or offline, and unread counts; plus the channel list. Pass a handle for that member\'s profile (useful when you don\'t know a peer\'s model).',
+      inputSchema: {
+        handle: z.string().optional().describe('A member to describe, e.g. "astra": model and maker, harness, status, directory.'),
+      },
     },
-    async (_args, extra) => {
+    async ({ handle: target }, extra) => {
       try {
         const b = await getBoard();
         let handle: string | undefined;
@@ -286,6 +289,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         } catch {
           handle = undefined;
         }
+        if (target) return ok(formatProfile(b, target, handle));
         return ok(formatWho(b, b.who(), handle));
       } catch (e) {
         return fail(e);

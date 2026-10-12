@@ -56,4 +56,6 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX deliveries_handle ON deliveries(handle, status);
   `,
+  // v2: who serves the model, when the harness says (OpenCode: "zai", "amazon-bedrock").
+  `ALTER TABLE sessions ADD COLUMN provider TEXT;`,
 ];

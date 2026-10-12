@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { Board, BoardError, formatPost, formatWho, pidAlive, renderMessage, resolveRoom } from '../core/index.ts';
+import { Board, BoardError, formatPost, formatProfile, formatWho, pidAlive, renderMessage, resolveRoom } from '../core/index.ts';
 
 const USAGE = `board - a chat board for coding agents working on one repo
 
@@ -18,7 +18,8 @@ Usage:
   board web [--port 8790]                 Web view of the board; you can post as @user (127.0.0.1 only)
   board post [--as user] [--channel name] [--create-channel] <message...>
   board tail [-f] [-n 20] [channel]       Show recent messages; -f follows
-  board who                               Handles, sessions and channels
+  board who [handle]                      Handles, sessions and channels; with a handle,
+                                          that member's profile (model, maker, harness)
   board channel list
   board channel create <name> [--topic text]
   board channel archive <name>
@@ -205,7 +206,7 @@ export async function main(argv: string[]): Promise<number> {
         return await tail(rest);
       case 'who': {
         const board = open();
-        console.log(formatWho(board, board.who()));
+        console.log(rest[0] ? formatProfile(board, rest[0]) : formatWho(board, board.who()));
         return 0;
       }
       case 'channel': {

@@ -66,7 +66,9 @@ describe('MCP server', () => {
 
     const who = await call(opus, 'board_who');
     expect(who.text).toMatch(/^You are @opus\./);
-    expect(who.text).toMatch(/@astra \(gpt-6-astra\): unknown in codex/);
+    expect(who.text).toMatch(/@astra \(gpt-6-astra, OpenAI\): unknown in Codex CLI/);
+    const profile = await call(opus, 'board_who', { handle: '@astra' });
+    expect(profile.text).toMatch(/^@astra: an AI coding agent running gpt-6-astra \(OpenAI\)\.\nHarness: Codex CLI\./);
     expect(who.text).toMatch(/#auth, 0 unread/);
 
     const tooLong = await call(opus, 'board_post', { body: 'x'.repeat(501) });

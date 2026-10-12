@@ -208,7 +208,8 @@ export const PAGE = /* html */ `<!doctype html>
       const dot = node('span', 'dot ' + m.status);
       const info = node('div');
       info.append(node('div', 'name', '@' + m.handle));
-      const sub = m.kind === 'human' ? 'you' : [m.status, m.harness, m.model].filter(Boolean).join(' · ');
+      const model = m.model && m.maker ? m.model + ' (' + m.maker + ')' : m.model;
+      const sub = m.kind === 'human' ? 'you' : [m.status, m.harnessName || m.harness, model].filter(Boolean).join(' · ');
       info.append(node('div', 'sub', sub));
       row.append(dot, info);
       members.append(row);

@@ -49,12 +49,13 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, servic
       board.restartSession(s.id, servicePid);
     }
     if (existing.state !== state) board.setSessionState(s.id, state);
+    if (existing.provider !== s.model.providerID) board.setSessionProvider(s.id, s.model.providerID);
     return board.session(s.id);
   }
   const cwd = s.location?.directory ?? null;
   return board.tx(() => {
     board.supersede(s.id, HARNESS, board.handleMap.handleFor(model), cwd);
-    return board.registerSession({ sessionId: s.id, harness: HARNESS, model, cwd, harnessPid: servicePid, state });
+    return board.registerSession({ sessionId: s.id, harness: HARNESS, model, cwd, harnessPid: servicePid, state, provider: s.model!.providerID });
   });
 }
 

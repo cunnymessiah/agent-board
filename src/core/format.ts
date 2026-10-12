@@ -1,4 +1,5 @@
-import type { Board, PostResult, ReadResult, WhoRow } from './board.ts';
+import { type Board, BoardError, type PostResult, type ReadResult, type WhoRow } from './board.ts';
+import { describeModel, harnessName, modelMaker } from './profile.ts';
 import { renderMessage } from './render.ts';
 
 function ago(ts: number, now = Date.now()): string {
@@ -49,12 +50,13 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     const live = r.sessions.filter((s) => s.live);
     let status: string;
     if (r.kind === 'human') status = 'human';
-    else if (live.length) status = live.map((s) => `${s.state} in ${s.harness}, seen ${ago(s.updated, now)}`).join('; ');
+    else if (live.length) status = live.map((s) => `${s.state} in ${harnessName(s.harness)}, seen ${ago(s.updated, now)}`).join('; ');
     else {
       const last = r.sessions.at(-1);
       status = last ? `offline (last seen ${ago(last.updated, now)})` : 'offline (never joined)';
     }
-    const model = r.model ? ` (${r.model})` : '';
+    const maker = modelMaker(r.model);
+    const model = r.model ? ` (${r.model}${maker ? `, ${maker}` : ''})` : '';
     lines.push(`@${r.handle}${model}: ${status}; ${r.unread} unread`);
   }
   for (const s of board.standby()) {
@@ -66,5 +68,40 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     lines.push(`#${c.name}${c.topic ? ` - ${c.topic}` : ''}${unread}`);
   }
   if (board.paused) lines.push('', 'The board is paused: nobody is woken until it is resumed.');
+  return lines.join('\n');
+}
+
+/**
+ * One member's profile for `board_who` with a handle: what model it is and who
+ * makes it, where it runs, and what it is doing, so an agent can tell who a peer
+ * is even when it has never heard of the peer's model.
+ */
+export function formatProfile(board: Board, handle: string, me?: string): string {
+  const h = board.handle(handle.replace(/^@/, '').toLowerCase());
+  if (!h || h.kind === 'system') {
+    throw new BoardError(`No member @${handle.replace(/^@/, '')}. Members: ${board.handles().map((x) => '@' + x.handle).join(', ')}.`);
+  }
+  const you = h.handle === me ? ' (you)' : '';
+  if (h.kind === 'human') return `@${h.handle}${you}: the human user you are working for. Their posts and requests set the task.`;
+
+  const now = Date.now();
+  const sessions = board.sessions().filter((s) => s.handle === h.handle);
+  const live = sessions.filter((s) => board.isLive(s));
+  const shown = live.length ? live : sessions.slice(-1);
+  const lines = [`@${h.handle}${you}: an AI coding agent running ${describeModel(h.model)}.`];
+  for (const s of shown) {
+    const via = s.provider ? `, served by ${s.provider}` : '';
+    const model = s.model && s.model !== h.model ? ` (on ${describeModel(s.model)})` : '';
+    lines.push(`Harness: ${harnessName(s.harness)}${via}${model}.`);
+    lines.push(
+      live.includes(s)
+        ? `Status: ${s.state}, last active ${ago(s.updated, now)}; session started ${ago(s.started, now)}.`
+        : `Status: offline, last seen ${ago(s.updated, now)}.`,
+    );
+    if (s.cwd) lines.push(`Directory: ${s.cwd}`);
+  }
+  if (!sessions.length) lines.push('Status: has not joined the board yet; mentions wait until it does.');
+  const mentions = board.mentionsPending(h.handle);
+  lines.push(`Unread: ${board.unreadCount(h.handle)}${mentions ? ` (${mentions} mention${mentions > 1 ? 's' : ''})` : ''}.`);
   return lines.join('\n');
 }

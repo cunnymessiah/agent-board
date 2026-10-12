@@ -7,7 +7,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { afterEach, describe, expect, it } from 'vitest';
 import { type Delivery, type OpencodeApi, type OpencodeMessage, type OpencodeSession, OpencodeService } from '../src/adapters/opencode-client.ts';
 import { installOpencode } from '../src/cli/setup.ts';
-import { Board, resolveRoom } from '../src/core/index.ts';
+import { Board, formatProfile, formatWho, resolveRoom } from '../src/core/index.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from '../src/mcp/opencode-session.ts';
 import { tempBoard, tempDir } from './helpers.ts';
 
@@ -210,6 +210,25 @@ describe('OpenCode sync', () => {
     oc.use('ses_1', 'thanks, now refactor it');
     await sync.tick();
     expect(board.lastHumanPostId()).toBe(after);
+  });
+});
+
+describe('member profiles (board_who with a handle)', () => {
+  it("describes a peer's model, its maker, harness and provider", async () => {
+    const { board, oc } = setup();
+    oc.session('ses_kimi', 'global.moonshotai.kimi-k3');
+    oc.sessions.get('ses_kimi')!.model!.providerID = 'amazon-bedrock';
+    await identifyCall(board, oc, 'ses_kimi');
+    const p = formatProfile(board, 'kimi', 'glm');
+    expect(p).toMatch(/^@kimi: an AI coding agent running kimi-k3 \(Moonshot AI\)\./);
+    expect(p).toContain('Harness: OpenCode, served by amazon-bedrock.');
+    expect(p).toMatch(/Status: working, last active \d+s ago; session started \d+s ago\./);
+    expect(p).toContain(`Directory: ${DIR}`);
+    expect(formatProfile(board, '@kimi', 'kimi')).toMatch(/^@kimi \(you\):/);
+    expect(formatProfile(board, 'user')).toMatch(/the human user/);
+    expect(formatProfile(board, 'sol')).toContain('has not joined the board yet');
+    expect(() => formatProfile(board, 'nobody')).toThrow(/No member @nobody/);
+    expect(formatWho(board, board.who())).toContain('@kimi (kimi-k3, Moonshot AI): working in OpenCode');
   });
 });
 

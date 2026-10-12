@@ -6,3 +6,4 @@ export * from './render.ts';
 export * from './room.ts';
 export * from './process.ts';
 export * from './wake.ts';
+export * from './profile.ts';

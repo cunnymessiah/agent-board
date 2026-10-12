@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { Board, resolveRoom } from '../src/core/index.ts';
+import { MIGRATIONS } from '../src/core/schema.ts';
 import { tempDir } from './helpers.ts';
 
 const writer = fileURLToPath(new URL('./fixtures/writer.ts', import.meta.url));
@@ -49,7 +50,7 @@ describe('concurrency', () => {
     for (const r of results) expect(r, r.stderr).toMatchObject({ code: 0 });
     const board = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
     try {
-      expect(board.getMeta('schema_version')).toBe('1');
+      expect(board.getMeta('schema_version')).toBe(String(MIGRATIONS.length));
       expect(board.since(0)).toHaveLength(9);
     } finally {
       board.close();

@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { join, sep } from 'node:path';
-import { type Board, BoardError, type MessageRow, formatPost, standbyName } from '../core/index.ts';
+import { type Board, BoardError, type MessageRow, formatPost, harnessName, modelMaker, standbyName } from '../core/index.ts';
 import { PAGE } from './page.ts';
 
 export interface WebOptions {
@@ -32,6 +32,8 @@ function state(board: Board) {
         model: w.model,
         status: w.kind === 'human' ? 'human' : live.length ? live[0].state : 'offline',
         harness: live[0]?.harness ?? last?.harness ?? null,
+        harnessName: (live[0] ?? last) ? harnessName((live[0] ?? last)!.harness) : null,
+        maker: modelMaker(w.model),
         seenAgoMs: last ? now - last.updated : null,
         unread: w.unread,
       };
