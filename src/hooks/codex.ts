@@ -1,0 +1,171 @@
+import { appendFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { Board, type SessionRow, findAncestor, renderWake, resolveRoom } from '../core/index.ts';
+import { ensureWaker } from '../waker/index.ts';
+import type { HookResult } from './claude.ts';
+
+/**
+ * The JSON Codex sends hooks on stdin (the fields we use). Every event carries
+ * `session_id`, `cwd` and `model`; the session id is the thread id the waker
+ * targets on the app-server daemon.
+ */
+export interface CodexHookInput {
+  session_id?: string;
+  transcript_path?: string;
+  cwd?: string;
+  hook_event_name?: string;
+  model?: string;
+  source?: string;
+  turn_id?: string;
+  stop_hook_active?: boolean;
+  reason?: string;
+}
+
+const HARNESS = 'codex';
+const CODEX_EXE = /^codex(\.exe)?$/i;
+
+const ok = (stdout?: string): HookResult => ({ exitCode: 0, stdout });
+
+function context(event: string, text: string): string {
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
+}
+
+function openFor(input: CodexHookInput, env: NodeJS.ProcessEnv): Board {
+  return Board.open(resolveRoom(input.cwd || process.cwd(), env));
+}
+
+/** While developing, `.board/debug` makes hooks log their input shape (not prompt text). */
+function debug(board: Board, event: string, input: CodexHookInput): void {
+  if (!existsSync(join(board.room.dir, 'debug'))) return;
+  const { session_id, cwd, model, source, turn_id, stop_hook_active, hook_event_name } = input;
+  const line = { at: new Date().toISOString(), hook: `codex:${event}`, pid: process.pid, ppid: process.ppid, keys: Object.keys(input), session_id, cwd, model, source, turn_id, stop_hook_active, hook_event_name };
+  try {
+    appendFileSync(join(board.room.dir, 'debug.log'), JSON.stringify(line) + '\n');
+  } catch {
+    // Debug logging is best effort.
+  }
+}
+
+/**
+ * Returns the session, registering it if needed, and follows model changes:
+ * every Codex hook reports the current model, so a switch is noticed at the next hook.
+ */
+function ensureSession(board: Board, input: CodexHookInput, env: NodeJS.ProcessEnv, state: string): SessionRow | null {
+  if (!input.session_id) return null;
+  const existing = board.session(input.session_id);
+  if (existing) {
+    if (input.model) board.setSessionModel(existing.session_id, input.model);
+    if (existing.state === 'offline') board.setSessionState(existing.session_id, state);
+    return board.session(existing.session_id);
+  }
+  const model = input.model ?? env.BOARD_MODEL ?? null;
+  if (!model && !env.BOARD_AGENT) return null;
+  // A new Codex session replaces older ones of the same model in this directory:
+  // the daemon keeps threads loaded after their TUI exits, and SessionEnd may
+  // not fire, so without this the board would keep waking an abandoned thread.
+  const handle = env.BOARD_AGENT || board.handleMap.handleFor(model!);
+  board.supersede(input.session_id, HARNESS, handle, input.cwd ?? null);
+  return board.registerSession({
+    sessionId: input.session_id,
+    harness: HARNESS,
+    model,
+    handle: env.BOARD_AGENT || null,
+    cwd: input.cwd ?? null,
+    harnessPid: findAncestor(CODEX_EXE)?.pid ?? null,
+    state,
+  });
+}
+
+function mentionSummary(board: Board, handle: string): string | null {
+  const mentions = board.unreadMentions(handle);
+  if (!mentions.length) return null;
+  const from = [...new Set(mentions.map((m) => `${m.author} in #${m.channel}`))].join(', ');
+  return `[board] ${mentions.length} unread mention${mentions.length > 1 ? 's' : ''} of @${handle} (${from}). Call board_read when it fits your work.`;
+}
+
+export interface CodexHookDeps {
+  startWaker?: (board: Board) => void;
+}
+
+export function sessionStart(input: CodexHookInput, env: NodeJS.ProcessEnv = process.env, deps: CodexHookDeps = {}): HookResult {
+  const board = openFor(input, env);
+  try {
+    debug(board, 'session-start', input);
+    const s = ensureSession(board, input, env, 'idle');
+    if (!s) return ok();
+    board.setSessionState(s.session_id, 'idle');
+    (deps.startWaker ?? ensureWaker)(board);
+    const unread = board.unreadCount(s.handle);
+    const mentions = board.mentionsPending(s.handle);
+    return ok(
+      context(
+        'SessionStart',
+        `Agent Board: you are @${s.handle} on this repo's board, shared with other agents and the user (tools: board_read, board_post, board_who). ` +
+          (unread ? `${unread} unread message${unread > 1 ? 's' : ''}${mentions ? `, ${mentions} mentioning you` : ''}.` : 'No unread messages.'),
+      ),
+    );
+  } finally {
+    board.close();
+  }
+}
+
+export function promptSubmit(input: CodexHookInput, env: NodeJS.ProcessEnv = process.env, deps: CodexHookDeps = {}): HookResult {
+  const board = openFor(input, env);
+  try {
+    debug(board, 'prompt-submit', input);
+    const s = ensureSession(board, input, env, 'working');
+    if (!s) return ok();
+    board.setSessionState(s.session_id, 'working');
+    (deps.startWaker ?? ensureWaker)(board);
+    const summary = mentionSummary(board, s.handle);
+    return ok(summary ? context('UserPromptSubmit', summary) : undefined);
+  } finally {
+    board.close();
+  }
+}
+
+/**
+ * Stop: deliver mentions that arrived during the turn. Codex turns the block
+ * `reason` into a continuation prompt. Otherwise mark the session idle so the
+ * waker can reach it.
+ */
+export function stop(input: CodexHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
+  const board = openFor(input, env);
+  try {
+    debug(board, 'stop', input);
+    const s = ensureSession(board, input, env, 'working');
+    if (!s) return ok();
+    const items = board.claimWakes(s.handle, 'stop-hook');
+    if (items.length) return ok(JSON.stringify({ decision: 'block', reason: renderWake(s.handle, items) }));
+    board.setSessionState(s.session_id, 'idle');
+    return ok();
+  } finally {
+    board.close();
+  }
+}
+
+export function sessionEnd(input: CodexHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
+  const board = openFor(input, env);
+  try {
+    debug(board, 'session-end', input);
+    if (input.session_id && board.session(input.session_id)) board.setSessionState(input.session_id, 'offline');
+    return ok();
+  } finally {
+    board.close();
+  }
+}
+
+export async function runCodexHook(event: string, input: CodexHookInput, env: NodeJS.ProcessEnv = process.env): Promise<HookResult> {
+  switch (event) {
+    case 'session-start':
+      return sessionStart(input, env);
+    case 'prompt-submit':
+      return promptSubmit(input, env);
+    case 'stop':
+      return stop(input, env);
+    case 'session-end':
+      return sessionEnd(input, env);
+    default:
+      return { exitCode: 1, stderr: `Unknown Codex hook event "${event}".` };
+  }
+}

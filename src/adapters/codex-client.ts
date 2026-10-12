@@ -1,0 +1,181 @@
+import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+
+/**
+ * A JSON-RPC client for the shared Codex app-server daemon. It runs
+ * `codex app-server proxy` as a child process, which pipes stdio to the daemon's
+ * control socket (Node can't open AF_UNIX sockets on Windows). The socket speaks
+ * WebSocket, so this carries a minimal client-side WebSocket codec over the
+ * proxy's stdio. See docs/codex-delivery.md.
+ */
+export class CodexClient extends EventEmitter {
+  private proc: ChildProcessWithoutNullStreams | null = null;
+  private buf = Buffer.alloc(0);
+  private upgraded = false;
+  private fragments: Buffer[] = [];
+  private nextId = 1;
+  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  closed = false;
+  private readonly codexBin: string;
+
+  constructor(codexBin = process.env.BOARD_CODEX_BIN || 'codex') {
+    super();
+    this.codexBin = codexBin;
+  }
+
+  async connect(clientName = 'agent-board', version = '0.1.0'): Promise<unknown> {
+    // `codex` is an npm .cmd shim on Windows, so it needs a shell there.
+    this.proc = spawn(`${this.codexBin} app-server proxy`, { shell: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.proc.stderr.on('data', (d) => this.emit('stderr', String(d)));
+    this.proc.on('exit', () => this.fail(new Error('codex app-server proxy exited')));
+    this.proc.on('error', (e) => this.fail(e));
+    const upgraded = new Promise<void>((resolve, reject) => {
+      this.once('upgraded', resolve);
+      this.once('closed', reject);
+    });
+    this.proc.stdout.on('data', (chunk: Buffer) => this.onData(chunk));
+    this.proc.stdin.write(
+      'GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+        `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+    );
+    await upgraded;
+    const init = await this.request('initialize', {
+      clientInfo: { name: clientName, title: 'Agent Board', version },
+      capabilities: { experimentalApi: true },
+    });
+    this.notify('initialized');
+    return init;
+  }
+
+  request<T = any>(method: string, params: unknown, timeoutMs = 20_000): Promise<T> {
+    if (this.closed || !this.proc) return Promise.reject(new Error('codex client is closed'));
+    const id = this.nextId++;
+    this.send({ jsonrpc: '2.0', id, method, params });
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) reject(new Error(`codex ${method} timed out`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+    });
+  }
+
+  notify(method: string, params?: unknown): void {
+    this.send({ jsonrpc: '2.0', method, params });
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.proc?.kill();
+    this.fail(new Error('codex client closed'));
+  }
+
+  private fail(e: Error): void {
+    this.closed = true;
+    for (const [id, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(e);
+      this.pending.delete(id);
+    }
+    this.emit('closed', e);
+  }
+
+  private send(obj: unknown): void {
+    this.proc!.stdin.write(encodeFrame(0x1, Buffer.from(JSON.stringify(obj))));
+  }
+
+  private onData(chunk: Buffer): void {
+    this.buf = Buffer.concat([this.buf, chunk]);
+    if (!this.upgraded) {
+      const end = this.buf.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      const head = this.buf.subarray(0, end).toString();
+      this.buf = this.buf.subarray(end + 4);
+      if (!head.startsWith('HTTP/1.1 101')) {
+        this.fail(new Error(`codex app-server refused the connection: ${head.split('\r\n')[0]}`));
+        return;
+      }
+      this.upgraded = true;
+      this.emit('upgraded');
+    }
+    for (;;) {
+      if (this.buf.length < 2) return;
+      const fin = (this.buf[0] & 0x80) !== 0;
+      const opcode = this.buf[0] & 0x0f;
+      let len = this.buf[1] & 0x7f;
+      let off = 2;
+      if (len === 126) {
+        if (this.buf.length < 4) return;
+        len = this.buf.readUInt16BE(2);
+        off = 4;
+      } else if (len === 127) {
+        if (this.buf.length < 10) return;
+        len = Number(this.buf.readBigUInt64BE(2));
+        off = 10;
+      }
+      if (this.buf.length < off + len) return;
+      const payload = Buffer.from(this.buf.subarray(off, off + len));
+      this.buf = this.buf.subarray(off + len);
+      if (opcode === 0x9) this.proc!.stdin.write(encodeFrame(0xa, payload));
+      else if (opcode === 0x8) this.fail(new Error('codex app-server closed the connection'));
+      else if (opcode === 0x1 || opcode === 0x0) {
+        this.fragments.push(payload);
+        if (fin) {
+          const text = Buffer.concat(this.fragments).toString('utf8');
+          this.fragments = [];
+          this.onMessage(text);
+        }
+      }
+    }
+  }
+
+  private onMessage(text: string): void {
+    let msg: any;
+    try {
+      msg = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (msg.id !== undefined && this.pending.has(msg.id)) {
+      const p = this.pending.get(msg.id)!;
+      this.pending.delete(msg.id);
+      clearTimeout(p.timer);
+      if (msg.error) p.reject(Object.assign(new Error(msg.error.message ?? 'codex error'), { data: msg.error }));
+      else p.resolve(msg.result);
+    } else if (msg.method) {
+      this.emit('notification', msg.method, msg.params);
+    }
+  }
+}
+
+export function encodeFrame(opcode: number, payload: Buffer): Buffer {
+  const mask = randomBytes(4);
+  const len = payload.length;
+  let header: Buffer;
+  if (len < 126) header = Buffer.from([0x80 | opcode, 0x80 | len]);
+  else if (len < 65536) header = Buffer.from([0x80 | opcode, 0x80 | 126, len >> 8, len & 0xff]);
+  else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  const body = Buffer.alloc(len);
+  for (let i = 0; i < len; i++) body[i] = payload[i] ^ mask[i % 4];
+  return Buffer.concat([header, mask, body]);
+}
+
+export interface CodexThread {
+  id: string;
+  model: string | null;
+  cwd: string;
+  status: { type: 'notLoaded' | 'idle' | 'active' | 'systemError'; activeFlags?: string[] };
+  parentThreadId: string | null;
+}
+
+export interface CodexTurn {
+  id: string;
+  status: 'completed' | 'interrupted' | 'failed' | 'inProgress';
+  error: { message?: string } | null;
+}

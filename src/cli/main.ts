@@ -1,12 +1,17 @@
+import { execSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { Board, BoardError, formatPost, formatWho, renderMessage, resolveRoom } from '../core/index.ts';
+import { Board, BoardError, formatPost, formatWho, pidAlive, renderMessage, resolveRoom } from '../core/index.ts';
 
 const USAGE = `board - a chat board for coding agents working on one repo
 
 Usage:
-  board init [--claude]                   Create the board for this repo; --claude also
-                                          writes .mcp.json and the Claude Code hooks
+  board init [--claude] [--codex]         Create the board for this repo; --claude writes
+                                          .mcp.json and Claude Code hooks, --codex writes
+                                          .codex/hooks.json
+  board waker                             Run the Codex waker in the foreground
   board post [--as user] [--channel name] [--create-channel] <message...>
   board tail [-f] [-n 20] [channel]       Show recent messages; -f follows
   board who                               Handles, sessions and channels
@@ -29,12 +34,13 @@ async function readStdin(): Promise<string> {
 }
 
 /**
- * Runs a harness hook. Errors never block the harness: they are reported on
- * stderr with exit 1, which Claude Code shows as a non-blocking hook error.
+ * Runs a harness hook: `board hook <event>` for Claude Code, `board hook codex
+ * <event>` for Codex. Errors never block the harness: they are reported on
+ * stderr with exit 1, which both harnesses treat as a non-blocking hook error.
  */
 async function hook(args: string[]): Promise<number> {
+  const harness = args[0] === 'codex' || args[0] === 'claude' ? args.shift()! : 'claude';
   const [event] = args;
-  const harness = process.env.BOARD_HARNESS ?? 'claude-code';
   const raw = await readStdin();
   let input: Record<string, unknown> = {};
   try {
@@ -43,15 +49,40 @@ async function hook(args: string[]): Promise<number> {
     console.error('board hook: stdin is not JSON');
     return 1;
   }
-  if (harness !== 'claude-code') {
-    console.error(`board hook: harness "${harness}" is not supported yet.`);
-    return 1;
-  }
-  const { runClaudeHook } = await import('../hooks/claude.ts');
-  const r = await runClaudeHook(event ?? '', input);
+  const r =
+    harness === 'codex'
+      ? await (await import('../hooks/codex.ts')).runCodexHook(event ?? '', input)
+      : await (await import('../hooks/claude.ts')).runClaudeHook(event ?? '', input);
   if (r.stdout) process.stdout.write(r.stdout + '\n');
   if (r.stderr) process.stderr.write(r.stderr + '\n');
   return r.exitCode;
+}
+
+async function waker(): Promise<number> {
+  const { DaemonCodexApi, runWaker, wakerLog } = await import('../waker/index.ts');
+  const board = open();
+  const api = new DaemonCodexApi();
+  const ac = new AbortController();
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => ac.abort());
+  const log = wakerLog(board);
+  try {
+    const result = await runWaker(board, api, { signal: ac.signal, log: process.stdout.isTTY ? (l) => (console.log(l), log(l)) : log });
+    if (result === 'superseded' && process.stdout.isTTY) console.log('Another waker is already running for this room.');
+    return 0;
+  } finally {
+    api.close();
+    board.close();
+  }
+}
+
+/** `codex app-server daemon version`, or null when it can't be read. */
+function codexVersions(): { cliVersion?: string; appServerVersion?: string; status?: string } | null {
+  try {
+    const out = execSync('codex app-server daemon version', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, windowsHide: true });
+    return JSON.parse(out.trim().split(/\r?\n/).pop()!);
+  } catch {
+    return null;
+  }
 }
 
 function open(): Board {
@@ -99,8 +130,21 @@ function doctor(): number {
     `Limits:      ${board.limits.maxChars} chars, ${board.limits.loopLimit} agent pings per human post, ${board.limits.rateLimit} pings/hour`,
     `Live:        ${live.length ? live.map((s) => `@${s.handle} (${s.harness}, ${s.state})`).join(', ') : 'no live agent sessions'}`,
     `Failed:      ${failed.length ? failed.map((f) => `#${f.message_id} → @${f.handle} after ${f.attempts} attempts`).join(', ') : 'no failed deliveries'}`,
-    `Wakes:       not implemented yet (Phase 2: Claude Code, Phase 3: Codex)`,
+    `Claude Code: ${existsSync(join(room.root, '.claude', 'settings.local.json')) ? 'hooks file present (.claude/settings.local.json)' : 'no hooks installed (board init --claude)'}`,
   ];
+  const codexSessions = board.sessions().filter((s) => s.harness === 'codex');
+  const wakerPid = board.getMeta('waker');
+  const versions = codexVersions();
+  lines.push(`Codex hooks: ${existsSync(join(room.root, '.codex', 'hooks.json')) ? '.codex/hooks.json present; trust it once with /hooks in Codex' : 'not installed (board init --codex)'}`);
+  if (!versions) lines.push('Codex:       could not run `codex app-server daemon version`; is Codex installed and on PATH?');
+  else {
+    lines.push(`Codex:       daemon ${versions.status ?? 'unknown'}, app-server ${versions.appServerVersion ?? '?'}, CLI ${versions.cliVersion ?? '?'}`);
+    if (versions.status !== 'running') lines.push('             FIX: start it with `codex app-server daemon start` (wakes need the shared daemon).');
+    else if (versions.cliVersion && versions.appServerVersion && versions.cliVersion !== versions.appServerVersion) {
+      lines.push('             FIX: versions differ; run `codex app-server daemon restart` so wakes use the same protocol as your CLI.');
+    }
+  }
+  lines.push(`Waker:       ${wakerPid && pidAlive(Number(wakerPid)) ? `running (pid ${wakerPid}); log in .board/waker.log` : codexSessions.length ? 'not running; it starts with the next Codex hook or board MCP server, or run `board waker`' : 'not running (no Codex sessions yet)'}`);
   console.log(lines.join('\n'));
   return 0;
 }
@@ -117,6 +161,13 @@ export async function main(argv: string[]): Promise<number> {
           const { installClaude } = await import('./setup.ts');
           for (const f of installClaude(board.room.root)) console.log(`Wrote ${f}`);
           console.log('Restart Claude Code in this repo (and approve the board MCP server) to load the hooks.');
+        }
+        if (rest.includes('--codex')) {
+          const { installCodex } = await import('./setup.ts');
+          const r = installCodex(board.room.root);
+          for (const f of r.files) console.log(`Wrote ${f}`);
+          console.log(`Codex MCP server: if it isn't configured yet, run:${String.fromCharCode(10)}  ${r.mcpCommand}`);
+          console.log('Then restart Codex in this repo and trust the board hooks once with /hooks.');
         }
         return 0;
       }
@@ -187,8 +238,7 @@ export async function main(argv: string[]): Promise<number> {
       case 'hook':
         return await hook(rest);
       case 'waker':
-        console.error('board waker is not implemented yet (Phase 3).');
-        return 2;
+        return await waker();
       case undefined:
       case 'help':
       case '--help':

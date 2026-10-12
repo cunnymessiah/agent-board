@@ -1,0 +1,196 @@
+import { spawn } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { CodexClient, type CodexThread, type CodexTurn } from '../adapters/codex-client.ts';
+import { type Board, type SessionRow, type WakeItem, pidAlive, renderWake } from '../core/index.ts';
+
+/** What the waker needs from Codex; the real one talks to the app-server daemon. */
+export interface CodexApi {
+  readThread(threadId: string): Promise<CodexThread>;
+  startTurn(threadId: string, text: string): Promise<string>;
+  /** Called with every finished turn the connection hears about. */
+  onTurnCompleted(cb: (threadId: string, turn: CodexTurn) => void): void;
+  close(): void;
+}
+
+export class DaemonCodexApi implements CodexApi {
+  private client: CodexClient | null = null;
+  private listeners: ((threadId: string, turn: CodexTurn) => void)[] = [];
+
+  private async conn(): Promise<CodexClient> {
+    if (this.client && !this.client.closed) return this.client;
+    const c = new CodexClient();
+    c.on('notification', (method: string, params: any) => {
+      if (method === 'turn/completed') for (const l of this.listeners) l(params.threadId, params.turn);
+    });
+    await c.connect('agent-board-waker');
+    this.client = c;
+    return c;
+  }
+
+  async readThread(threadId: string): Promise<CodexThread> {
+    const r = await (await this.conn()).request('thread/read', { threadId });
+    return r.thread;
+  }
+
+  async startTurn(threadId: string, text: string): Promise<string> {
+    const r = await (await this.conn()).request('turn/start', { threadId, input: [{ type: 'text', text }] });
+    return r.turn.id;
+  }
+
+  onTurnCompleted(cb: (threadId: string, turn: CodexTurn) => void): void {
+    this.listeners.push(cb);
+  }
+
+  close(): void {
+    this.client?.close();
+  }
+}
+
+interface InFlight {
+  handle: string;
+  threadId: string;
+  items: WakeItem[];
+  started: number;
+}
+
+export interface WakerOptions {
+  pollMs?: number;
+  /** Exit after this long with no live Codex session in the room. */
+  idleExitMs?: number;
+  /** Stop tracking a wake turn after this long. */
+  turnTimeoutMs?: number;
+  signal?: AbortSignal;
+  log?: (line: string) => void;
+}
+
+const LOCK = 'waker';
+
+/** The live Codex session that should receive wakes for each handle: the newest. */
+function targets(board: Board): SessionRow[] {
+  const byHandle = new Map<string, SessionRow>();
+  for (const s of board.liveSessions()) {
+    if (s.harness !== 'codex') continue;
+    const cur = byHandle.get(s.handle);
+    if (!cur || s.started > cur.started) byHandle.set(s.handle, s);
+  }
+  return [...byHandle.values()];
+}
+
+/**
+ * The waker: one per room. It wakes idle Codex sessions when they are mentioned
+ * by starting a turn with the wake text in their thread on the shared app-server
+ * daemon, and counts a wake as sent only if that turn doesn't fail. Mentions for
+ * a session that is mid-turn wait for its Stop hook or the next idle check.
+ */
+export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions = {}): Promise<'superseded' | 'idle' | 'aborted'> {
+  const pollMs = opts.pollMs ?? 1000;
+  const idleExitMs = opts.idleExitMs ?? 10 * 60_000;
+  const turnTimeoutMs = opts.turnTimeoutMs ?? 60 * 60_000;
+  const log = opts.log ?? (() => {});
+  const mine = String(process.pid);
+  const inflight = new Map<string, InFlight>();
+
+  const acquired = board.tx(() => {
+    const holder = board.getMeta(LOCK);
+    if (holder && holder !== mine && pidAlive(Number(holder))) return false;
+    board.setMeta(LOCK, mine);
+    return true;
+  });
+  if (!acquired) return 'superseded';
+  log(`waker ${mine} started for room ${board.room.id}`);
+
+  api.onTurnCompleted((threadId, turn) => {
+    const f = inflight.get(turn.id);
+    if (!f) return;
+    inflight.delete(turn.id);
+    if (turn.status === 'failed') {
+      board.releaseWakes(f.handle, f.items);
+      log(`wake turn ${turn.id} for @${f.handle} failed: ${turn.error?.message ?? 'unknown error'}`);
+    } else {
+      log(`wake turn ${turn.id} for @${f.handle} ${turn.status}`);
+    }
+  });
+
+  let lastLive = Date.now();
+  try {
+    while (!opts.signal?.aborted) {
+      if (board.getMeta(LOCK) !== mine) return 'superseded';
+      for (const [turnId, f] of inflight) {
+        if (Date.now() - f.started > turnTimeoutMs) inflight.delete(turnId);
+      }
+      const sessions = targets(board);
+      if (sessions.length) lastLive = Date.now();
+      else if (Date.now() - lastLive > idleExitMs) return 'idle';
+
+      for (const s of sessions) {
+        if ([...inflight.values()].some((f) => f.threadId === s.session_id)) continue;
+        if (!board.claimableCount(s.handle) || board.paused) continue;
+        let thread: CodexThread;
+        try {
+          thread = await api.readThread(s.session_id);
+        } catch (e) {
+          log(`thread/read ${s.session_id} failed: ${(e as Error).message}`);
+          continue;
+        }
+        if (thread.status.type === 'notLoaded') {
+          board.setSessionState(s.session_id, 'offline');
+          log(`@${s.handle} thread ${s.session_id} is not loaded; marked offline`);
+          continue;
+        }
+        if (thread.status.type === 'active') {
+          board.setSessionState(s.session_id, 'working');
+          continue;
+        }
+        if (thread.model) board.setSessionModel(s.session_id, thread.model);
+        const handle = board.session(s.session_id)!.handle;
+        const items = board.claimWakes(handle, 'waker');
+        if (!items.length) continue;
+        try {
+          const turnId = await api.startTurn(s.session_id, renderWake(handle, items));
+          inflight.set(turnId, { handle, threadId: s.session_id, items, started: Date.now() });
+          board.setSessionState(s.session_id, 'working');
+          log(`woke @${handle} in thread ${s.session_id} (turn ${turnId}, ${items.length} mention${items.length > 1 ? 's' : ''})`);
+        } catch (e) {
+          board.releaseWakes(handle, items);
+          log(`turn/start for @${handle} failed: ${(e as Error).message}`);
+        }
+      }
+      await sleep(pollMs, undefined, { signal: opts.signal }).catch(() => {});
+    }
+    return 'aborted';
+  } finally {
+    board.tx(() => {
+      if (board.getMeta(LOCK) === mine) board.setMeta(LOCK, null);
+    });
+    log(`waker ${mine} stopped`);
+  }
+}
+
+export function wakerLog(board: Board): (line: string) => void {
+  const path = join(board.room.dir, 'waker.log');
+  return (line) => {
+    try {
+      appendFileSync(path, `${new Date().toISOString()} ${line}\n`);
+    } catch {
+      // Logging must never stop the waker.
+    }
+  };
+}
+
+/** Starts a detached waker for the room unless one is already running. */
+export function ensureWaker(board: Board, cliEntry: string = process.argv[1]): boolean {
+  if (process.env.BOARD_NO_WAKER) return false;
+  const holder = board.getMeta(LOCK);
+  if (holder && pidAlive(Number(holder))) return false;
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', cliEntry, 'waker'], {
+    cwd: board.room.root,
+    env: { ...process.env, BOARD_ROOM_DIR: board.room.root },
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  child.unref();
+  return true;
+}

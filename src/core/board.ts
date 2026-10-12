@@ -672,6 +672,26 @@ export class Board {
     });
   }
 
+  /** How many mentions `claimWakes` would claim for `handle` now, without claiming them. */
+  claimableCount(handle: string, opts: { resendAfterMs?: number } = {}): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM deliveries
+         WHERE handle = ? AND (status = 'pending' OR (status = 'sent' AND updated < ? AND attempts < 2))`,
+      )
+      .get(handle, this.now() - (opts.resendAfterMs ?? 120_000)) as { n: number };
+    return row.n;
+  }
+
+  /** Marks other live sessions of `harness` holding `handle` in `cwd` offline: a new session replaced them. */
+  supersede(sessionId: string, harness: string, handle: string, cwd: string | null): number {
+    const stale = this.liveSessions().filter(
+      (s) => s.session_id !== sessionId && s.harness === harness && s.handle === handle && (s.cwd ?? null) === (cwd ?? null),
+    );
+    for (const s of stale) this.setSessionState(s.session_id, 'offline');
+    return stale.length;
+  }
+
   /** Returns claimed wakes to `pending` (or `failed` after 3 attempts) when sending them failed. */
   releaseWakes(handle: string, items: WakeItem[]): void {
     const stmt = this.db.prepare(

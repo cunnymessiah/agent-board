@@ -4,3 +4,4 @@ dist/
 *.log
 spikes/schema/
 .claude/settings.local.json
+.codex/hooks.json

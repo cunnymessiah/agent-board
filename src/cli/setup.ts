@@ -30,7 +30,41 @@ const HOOK_EVENTS = ['session-start', 'prompt-submit', 'stop', 'model-switch', '
 /** Whether a hook entry's command is one of ours, so reruns replace instead of duplicating. */
 function isBoardHook(h: { command?: string }): boolean {
   const c = h.command ?? '';
-  return HOOK_EVENTS.some((e) => c.endsWith(` hook ${e}`)) && /(board|agent-board|cli[\\/]index\.(ts|js))/.test(c);
+  return HOOK_EVENTS.some((e) => c.endsWith(` hook ${e}`) || c.endsWith(` hook codex ${e}`)) && /(board|agent-board|cli[\\/]index\.(ts|js))/.test(c);
+}
+
+function mergeHooks(existing: Record<string, unknown>, ours: Record<string, HookGroup>): Record<string, HookGroup[]> {
+  const out = { ...existing } as Record<string, HookGroup[]>;
+  for (const [event, group] of Object.entries(ours)) {
+    const groups: HookGroup[] = Array.isArray(out[event]) ? out[event] : [];
+    const kept = groups
+      .map((g) => ({ ...g, hooks: (g.hooks ?? []).filter((h) => !isBoardHook(h as { command?: string })) }))
+      .filter((g) => g.hooks.length);
+    out[event] = [...kept, group];
+  }
+  return out;
+}
+
+/**
+ * Writes the Codex hooks into `<root>/.codex/hooks.json`, preserving unrelated
+ * entries. Codex runs project hooks only after the user trusts them with /hooks.
+ * Returns the `codex mcp add` command for the MCP server, which lives in the
+ * user's Codex config rather than the repo.
+ */
+export function installCodex(root: string, entry?: string): { files: string[]; mcpCommand: string } {
+  const cli = cliCommand(entry);
+  const path = join(root, '.codex', 'hooks.json');
+  const file = readJson(path);
+  const run = (event: string) => `${cli.shell} hook codex ${event}`;
+  file.hooks = mergeHooks(file.hooks ?? {}, {
+    SessionStart: { hooks: [{ type: 'command', command: run('session-start'), timeout: 30 }] },
+    UserPromptSubmit: { hooks: [{ type: 'command', command: run('prompt-submit'), timeout: 15 }] },
+    Stop: { hooks: [{ type: 'command', command: run('stop'), timeout: 15 }] },
+    SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 3 }] },
+  });
+  writeJson(path, file);
+  const mcpCommand = `codex mcp add board --env BOARD_HARNESS=codex -- node "${cli.args[0]}" mcp`;
+  return { files: [path], mcpCommand };
 }
 
 type HookGroup = { matcher?: string; hooks: Record<string, unknown>[] };
@@ -65,13 +99,7 @@ export function installClaude(root: string, entry?: string): string[] {
     PostModelSwitch: { hooks: [{ type: 'command', command: run('model-switch'), timeout: 15 }] },
     SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 5 }] },
   };
-  for (const [event, group] of Object.entries(ours)) {
-    const existing: HookGroup[] = Array.isArray(settings.hooks[event]) ? settings.hooks[event] : [];
-    const kept = existing
-      .map((g) => ({ ...g, hooks: (g.hooks ?? []).filter((h) => !isBoardHook(h as { command?: string })) }))
-      .filter((g) => g.hooks.length);
-    settings.hooks[event] = [...kept, group];
-  }
+  settings.hooks = mergeHooks(settings.hooks, ours);
   writeJson(settingsPath, settings);
   changed.push(settingsPath);
   return changed;

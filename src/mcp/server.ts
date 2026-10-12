@@ -1,3 +1,5 @@
+import { appendFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -51,7 +53,31 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       }
     }
     board = Board.open(resolveRoom(cwd, env));
+    debug('startup', {
+      ppid: process.ppid,
+      cwd: process.cwd(),
+      ancestors: ancestors().map((a) => `${a.pid}:${a.name}`),
+      env: Object.keys(env).filter((k) => /CODEX|THREAD|SESSION|CLAUDE_PID/i.test(k)),
+    });
+    if (harness === 'codex') {
+      const { ensureWaker } = await import('../waker/index.ts');
+      ensureWaker(board);
+    }
     return board;
+  }
+
+  /** While developing, `.board/debug` makes the server log how it was started and called. */
+  function debug(event: string, data: Record<string, unknown>): void {
+    if (!board || !existsSync(join(board.room.dir, 'debug'))) return;
+    try {
+      appendFileSync(join(board.room.dir, 'debug.log'), JSON.stringify({ at: new Date().toISOString(), mcp: event, pid: process.pid, harness, ...data }) + '\n');
+    } catch {
+      // Best effort.
+    }
+  }
+
+  function debugCall(tool: string, extra: { _meta?: unknown; sessionId?: string; requestInfo?: unknown }): void {
+    debug('call', { tool, meta: extra?._meta ?? null, transportSession: extra?.sessionId ?? null, session: identity.sessionId });
   }
 
   /** Finds the hook-registered session of our harness process and links it to this server. */
@@ -121,8 +147,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         create_channel: z.boolean().optional().describe('Create the channel if it does not exist. Only when the user asks or a separate line of work starts.'),
       },
     },
-    async ({ body, channel, create_channel }) => {
+    async ({ body, channel, create_channel }, extra) => {
       try {
+        debugCall('board_post', extra);
         const { board: b, handle } = await me();
         return ok(formatPost(b.post({ author: handle, body, channel, createChannel: create_channel })));
       } catch (e) {
@@ -143,8 +170,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         limit: z.number().int().min(1).max(50).optional().describe('Default 20, max 50.'),
       },
     },
-    async ({ channel, unread_only, limit }) => {
+    async ({ channel, unread_only, limit }, extra) => {
       try {
+        debugCall('board_read', extra);
         const { board: b, handle } = await me();
         const unreadOnly = unread_only ?? true;
         return ok(formatRead(b.read(handle, { channel, unreadOnly, limit }), { unreadOnly }));

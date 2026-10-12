@@ -16,7 +16,7 @@ async function connect(dir: string, env: Record<string, string>): Promise<Client
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [cli, 'mcp'],
-    env: { ...(process.env as Record<string, string>), BOARD_ROOM_DIR: dir, ...env },
+    env: { ...(process.env as Record<string, string>), BOARD_ROOM_DIR: dir, BOARD_NO_WAKER: '1', ...env },
     stderr: 'pipe',
   });
   const client = new Client({ name: 'test', version: '0.0.0' });
