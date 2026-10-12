@@ -430,10 +430,24 @@ describe('review fixes', () => {
     try {
       b.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
       b.registerSession({ sessionId: 'b', harness: 'codex', model: 'gpt-6.1-sol', mcpPid: process.pid, state: 'idle' });
-      expect(() => b.renameModelHandle('gpt-6-astra', 'sol')).toThrow(/@sol already belongs to gpt-6.1-sol/);
+      expect(() => b.renameModelHandle('gpt-6-astra', 'sol')).toThrow(/@sol is already taken by gpt-6.1-sol/);
       expect(b.session('a')!.handle).toBe('astra');
       expect(b.handleMap.read()['gpt-6-astra']).toBe('astra');
       expect(() => b.renameModelHandle('gpt-6-astra', 'Astra')).not.toThrow(); // its own handle is fine
+    } finally {
+      b.close();
+    }
+  });
+
+  it('refuses to rename onto a numbered handle of the same model (review R2 follow-up repro)', () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      b.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      b.registerSession({ sessionId: 'b', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      expect(b.session('b')!.handle).toBe('astra-2');
+      expect(() => b.renameModelHandle('gpt-6-astra', 'astra-2')).toThrow(/@astra-2 is already taken/);
+      expect([b.session('a')!.handle, b.session('b')!.handle]).toEqual(['astra', 'astra-2']);
     } finally {
       b.close();
     }

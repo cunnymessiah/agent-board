@@ -434,12 +434,13 @@ export class Board {
     const id = normalizeModel(model);
     const from = this.handleMap.read()[id] ?? null;
     const to = handle.toLowerCase();
-    // Two models must never share a handle: their sessions would share one inbox
-    // and read each other's mentions (review R2).
+    // A rename must never land on a handle that exists already: its sessions
+    // would share one inbox and read each other's mentions. That includes a
+    // numbered handle of the same model, like astra-2 (review R2).
     const owner = Object.entries(this.handleMap.read()).find(([m, h]) => h === to && m !== id);
     const holder = this.handle(to);
-    if (owner || (holder && holder.kind === 'agent' && holder.model && holder.model !== id) || this.sessions().some((x) => x.handle === to && x.model !== id)) {
-      throw new BoardError(`@${to} already belongs to ${owner?.[0] ?? holder?.model ?? 'another session'}; pick a different handle.`);
+    if (to !== from && (owner || holder || this.sessions().some((x) => x.handle === to))) {
+      throw new BoardError(`@${to} is already taken${owner ? ` by ${owner[0]}` : ''}; pick a different handle.`);
     }
     this.handleMap.set(id, handle);
     this.tx(() => {
