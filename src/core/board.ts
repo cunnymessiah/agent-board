@@ -553,9 +553,30 @@ export class Board {
       this.db.prepare('UPDATE sessions SET model = ?, handle = ?, updated = ? WHERE session_id = ?').run(id, next, this.now(), sessionId);
       if (next === s.handle) return { handle: next, previous: null };
       if (!this.heldByOther(s.handle, sessionId)) this.moveInbox(s.handle, next);
+      this.pruneNumberedHandle(s.handle);
       this.system(`${s.handle} is now ${next} in this session (model ${id}).`);
       return { handle: next, previous: s.handle };
     });
+  }
+
+  /**
+   * A numbered handle (astra-2) that isn't in handles.json: one the board made
+   * up so two sessions of a model wouldn't share an inbox.
+   */
+  isNumberedHandle(handle: string): boolean {
+    return /-\d+$/.test(handle) && !Object.values(this.handleMap.read()).includes(handle);
+  }
+
+  /**
+   * Drops a numbered handle no session uses any more, with whatever its inbox
+   * still holds (moveInbox has already carried mentions to the session's new
+   * handle). A new window gets one while a closed one still looks live (Codex
+   * takes up to a minute to report it), and it would otherwise stay in the
+   * roster as "never joined" after the session moves to its real handle.
+   */
+  pruneNumberedHandle(handle: string): void {
+    if (!this.isNumberedHandle(handle) || this.sessions().some((x) => x.handle === handle)) return;
+    for (const t of ['deliveries', 'cursors', 'handles']) this.db.prepare(`DELETE FROM ${t} WHERE handle = ?`).run(handle);
   }
 
   /**
@@ -986,9 +1007,11 @@ export class Board {
     return (rows as unknown as MessageRow[]).reverse();
   }
 
+  /** The roster. A numbered handle (astra-2) shows only while a session is live on it. */
   who(): WhoRow[] {
     const sessions = this.sessions();
-    return this.handles().map((h) => ({
+    const visible = (h: HandleRow) => h.kind !== 'agent' || !this.isNumberedHandle(h.handle) || sessions.some((s) => s.handle === h.handle && this.isLive(s));
+    return this.handles().filter(visible).map((h) => ({
       handle: h.handle,
       kind: h.kind,
       model: h.model,

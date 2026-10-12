@@ -116,6 +116,33 @@ describe('reading', () => {
   });
 });
 
+describe('numbered handles are temporary', () => {
+  it('a new window that briefly gets astra-2 and switches to sol leaves no astra-2 behind', () => {
+    const { board } = tempBoard();
+    // The old astra window was closed, but Codex hasn't reported it yet: still live.
+    board.registerSession({ sessionId: 'old', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    // The new window starts on the last-used model.
+    const s = board.registerSession({ sessionId: 'new', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    expect(s.handle).toBe('astra-2');
+    expect(board.who().map((w) => w.handle)).toContain('astra-2');
+    board.post({ author: 'user', body: '@astra-2 are you the new one?' });
+    // /model gpt-6.1-sol in the new window.
+    expect(board.setSessionModel('new', 'gpt-6.1-sol')).toEqual({ handle: 'sol', previous: 'astra-2' });
+    expect(board.who().map((w) => w.handle)).not.toContain('astra-2');
+    expect(board.handle('astra-2')).toBeNull();
+    expect(board.read('sol').messages.map((m) => m.body)).toContain('@astra-2 are you the new one?');
+  });
+
+  it('a numbered handle drops out of the roster once its session is offline', () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.registerSession({ sessionId: 'b', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.setSessionState('b', 'offline');
+    expect(board.who().map((w) => w.handle)).not.toContain('astra-2');
+    expect(board.who().map((w) => w.handle)).toContain('sol'); // mapped handles stay listed, joined or not
+  });
+});
+
 describe('joining late', () => {
   it("a handle's first session starts with the history read, but keeps the mentions waiting for it", () => {
     const { board } = tempBoard();
