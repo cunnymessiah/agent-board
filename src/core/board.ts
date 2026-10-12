@@ -633,6 +633,24 @@ export class Board {
     return this.getMeta('paused') === '1';
   }
 
+  /**
+   * Hands a wake's text from the Codex waker to that session's UserPromptSubmit
+   * hook: the waker starts the turn with only a marker, and the hook adds the
+   * wake as context, which Codex gives the developer role.
+   */
+  setWakeContext(sessionId: string, text: string | null): void {
+    this.setMeta(`wake-context:${sessionId}`, text);
+  }
+
+  /** Takes (and clears) the wake text waiting for a session's prompt hook. */
+  takeWakeContext(sessionId: string): string | null {
+    return this.tx(() => {
+      const text = this.getMeta(`wake-context:${sessionId}`);
+      if (text !== null) this.setMeta(`wake-context:${sessionId}`, null);
+      return text;
+    });
+  }
+
   setPaused(paused: boolean): void {
     this.setMeta('paused', paused ? '1' : null);
   }

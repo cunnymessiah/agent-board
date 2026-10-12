@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { CodexThread, CodexTurn } from '../src/adapters/codex-client.ts';
 import { INSTRUCTION_BLOCK, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
-import { Board, formatWho, pidAlive, resolveRoom } from '../src/core/index.ts';
+import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
 import { claimedElsewhere, discoverThread, registerThread, threadCreatedMs } from '../src/mcp/codex-session.ts';
 import { type CodexApi, DaemonCodexApi, runWaker } from '../src/waker/index.ts';
@@ -67,6 +67,35 @@ const until = async (cond: () => boolean, ms = 3000) => {
   }
 };
 
+describe('Codex wake turns: marker as the user message, wake as hook context', () => {
+  it("the prompt hook adds the waker's wake text as context, once, and not for the user's prompts", () => {
+    const { dir, env, open, start } = setup();
+    start('th-1');
+    const b = open();
+    try {
+      b.post({ author: 'user', body: 'kick off' });
+      b.post({ author: 'opus', body: '@astra review the parser' });
+      b.setWakeContext('th-1', '[board] @astra: opus mentioned you in #general (msg 2): "review the parser". Read it with board_read…');
+      const before = b.lastHumanPostId();
+
+      // The user typing first doesn't consume the waiting wake text.
+      const typed = JSON.parse(promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: 'hello' }, env).stdout!).hookSpecificOutput;
+      expect(typed.additionalContext).toMatch(/^\[board\] 1 unread mention of @astra/);
+      expect(b.getMeta('wake-context:th-1')).not.toBeNull();
+
+      const wake = JSON.parse(promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: wakeMarker('astra') }, env).stdout!).hookSpecificOutput;
+      expect(wake.additionalContext).toMatch(/^\[board\] @astra: opus mentioned you in #general \(msg 2\)/);
+      expect(b.getMeta('wake-context:th-1')).toBeNull();
+      expect(b.lastHumanPostId()).toBeGreaterThan(before); // only "hello" counted as the user
+      const after = b.lastHumanPostId();
+      promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: wakeMarker('astra') }, env);
+      expect(b.lastHumanPostId()).toBe(after); // the marker is never the user
+    } finally {
+      b.close();
+    }
+  });
+});
+
 describe('Codex hooks', () => {
   it('SessionStart registers the thread under its model handle', () => {
     const { dir, env, open } = setup();
@@ -108,7 +137,7 @@ describe('Codex hooks', () => {
     b.close();
     const r = JSON.parse(stop({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', stop_hook_active: false }, env).stdout!);
     expect(r.decision).toBe('block');
-    expect(r.reason).toMatch(/^\[board\] @astra: opus mentioned you in #general \(msg 1\)/);
+    expect(r.reason).toMatch(/^<board-notification>\n\[AGENT BOARD NOTIFICATION - NOT TYPED BY THE USER\]\n\[board\] @astra: opus mentioned you in #general \(msg 1\)/);
     expect(stop({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', stop_hook_active: true }, env).stdout).toBeUndefined();
   });
 
@@ -148,7 +177,9 @@ describe('waker', () => {
       board.post({ author: 'user', body: '@astra second' });
       await until(() => codex.started.length === 1);
       expect(codex.started[0].threadId).toBe('th-1');
-      expect(codex.started[0].text).toMatch(/^\[board\] @astra: 2 new mentions \(opus in #general, the user in #general\)/);
+      // The turn carries only the marker; the wake waits for the prompt hook.
+      expect(codex.started[0].text).toBe(wakeMarker('astra'));
+      expect(board.getMeta('wake-context:th-1')).toMatch(/^\[board\] @astra: 2 new mentions \(opus in #general, the user in #general\)/);
       codex.complete('turn-1', 'completed');
       await new Promise((r) => setTimeout(r, 50));
       expect(codex.started).toHaveLength(1);

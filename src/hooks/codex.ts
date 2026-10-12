@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { Board, type SessionRow, findAncestor, pidAlive, renderWake, resolveRoom } from '../core/index.ts';
+import { Board, type SessionRow, findAncestor, pidAlive, renderWakePrompt, resolveRoom } from '../core/index.ts';
 import { type HookResult, isHumanPrompt } from './claude.ts';
 
 /**
@@ -119,12 +119,16 @@ export function promptSubmit(input: CodexHookInput, env: NodeJS.ProcessEnv = pro
   const board = openFor(input, env);
   try {
     debug(board, 'prompt-submit', input);
-    if (isHumanPrompt(input.prompt)) board.noteHumanPrompt();
+    const human = isHumanPrompt(input.prompt);
+    if (human) board.noteHumanPrompt();
     const s = ensureSession(board, input, env, 'working');
     if (!s) return ok();
     board.setSessionState(s.session_id, 'working');
-    const summary = mentionSummary(board, s.handle);
-    return ok(summary ? context('UserPromptSubmit', summary) : undefined);
+    // A waker turn carries only a marker: its wake text is added here, as
+    // context (developer role in Codex) rather than as a user message.
+    const wake = human ? null : board.takeWakeContext(s.session_id);
+    const text = wake ?? mentionSummary(board, s.handle);
+    return ok(text ? context('UserPromptSubmit', text) : undefined);
   } finally {
     board.close();
   }
@@ -142,7 +146,7 @@ export function stop(input: CodexHookInput, env: NodeJS.ProcessEnv = process.env
     const s = ensureSession(board, input, env, 'working');
     if (!s) return ok();
     const items = board.claimWakes(s.handle, 'stop-hook');
-    if (items.length) return ok(JSON.stringify({ decision: 'block', reason: renderWake(s.handle, items) }));
+    if (items.length) return ok(JSON.stringify({ decision: 'block', reason: renderWakePrompt(s.handle, items) }));
     board.setSessionState(s.session_id, 'idle');
     return ok();
   } finally {

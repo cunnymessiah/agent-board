@@ -1,5 +1,5 @@
 import type { OpencodeApi, OpencodeSession } from '../adapters/opencode-client.ts';
-import { type Board, type SessionRow, renderWake } from '../core/index.ts';
+import { type Board, type SessionRow, renderWakePrompt } from '../core/index.ts';
 import { isHumanPrompt } from '../hooks/claude.ts';
 import { samePath } from './codex-session.ts';
 
@@ -214,7 +214,7 @@ export class OpencodeSync {
       if (!items.length) continue;
       const delivery = active.has(r.session_id) ? 'steer' : 'queue';
       try {
-        await this.api.prompt(r.session_id, renderWake(r.handle, items), delivery);
+        await this.api.prompt(r.session_id, renderWakePrompt(r.handle, items), delivery);
         this.board.setSessionState(r.session_id, 'working');
         this.log(`opencode: woke @${r.handle} in ${r.session_id} (${delivery}, ${items.length} mention${items.length > 1 ? 's' : ''})`);
       } catch (e) {

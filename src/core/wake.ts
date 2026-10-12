@@ -36,3 +36,24 @@ export function renderWake(handle: string, items: WakeItem[]): string {
   }
   return (head + tail).slice(0, WAKE_MAX);
 }
+
+const NOTICE_LABEL = '[AGENT BOARD NOTIFICATION - NOT TYPED BY THE USER]';
+
+/**
+ * A wake for harnesses that can only deliver it as a user prompt (OpenCode
+ * prompts, Codex continuations): tagged and labelled as an automated notice,
+ * the way Claude Code labels its own wake turns. Prompts starting with the tag
+ * never count as the user typing (see isHumanPrompt).
+ */
+export function renderWakePrompt(handle: string, items: WakeItem[]): string {
+  return `<board-notification>\n${NOTICE_LABEL}\n${renderWake(handle, items)}\n</board-notification>`;
+}
+
+/**
+ * The whole user message of a Codex wake turn. The wake itself follows from the
+ * board's UserPromptSubmit hook, which Codex adds as developer context, so a
+ * peer's words never arrive as a user message.
+ */
+export function wakeMarker(handle: string): string {
+  return `<board-notification>\n${NOTICE_LABEL} New board mentions for @${handle}; the details follow as board hook context. If they don't, call board_read.\n</board-notification>`;
+}

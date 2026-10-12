@@ -133,7 +133,8 @@ describe('OpenCode sync', () => {
     board.post({ author: 'user', body: '@glm take a look' });
     await sync.tick();
     expect(oc.prompts).toMatchObject([{ id: 'ses_1', delivery: 'queue' }]);
-    expect(oc.prompts[0].text).toMatch(/^\[board\] @glm: the user mentioned you/);
+    expect(oc.prompts[0].text).toMatch(/^<board-notification>\n\[AGENT BOARD NOTIFICATION - NOT TYPED BY THE USER\]\n\[board\] @glm: the user mentioned you/);
+    expect(oc.prompts[0].text).toMatch(/<\/board-notification>$/);
     expect(board.session('ses_1')!.state).toBe('working');
 
     oc.running.add('ses_1');
