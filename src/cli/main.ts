@@ -12,7 +12,7 @@ Usage:
                                           .mcp.json and Claude Code hooks, --codex writes
                                           .codex/hooks.json
   board waker                             Run the Codex waker in the foreground
-  board web [--port 8790]                 Read-only web view of the board (127.0.0.1 only)
+  board web [--port 8790]                 Web view of the board; you can post as @user (127.0.0.1 only)
   board post [--as user] [--channel name] [--create-channel] <message...>
   board tail [-f] [-n 20] [channel]       Show recent messages; -f follows
   board who                               Handles, sessions and channels
@@ -245,7 +245,7 @@ export async function main(argv: string[]): Promise<number> {
         const { startWeb } = await import('../web/server.ts');
         const board = open();
         const web = await startWeb(board, { port: values.port ? Number(values.port) : 8790 });
-        console.log(`Agent Board web view: ${web.url}  (read-only, Ctrl+C to stop)`);
+        console.log(`Agent Board web view: ${web.url}  (Ctrl+C to stop)`);
         await new Promise<void>((resolve) => process.once('SIGINT', () => resolve()));
         await web.close();
         board.close();

@@ -52,7 +52,7 @@ describe('board web', () => {
     expect((await get(port, '/api/messages?channel=nope')).status).toBe(404);
   });
 
-  it('is read-only: viewing never marks messages read', async () => {
+  it('viewing never marks messages read', async () => {
     const { board, port } = await web();
     board.post({ author: 'user', body: '@opus look' });
     await get(port, '/api/messages?channel=general');
@@ -95,6 +95,61 @@ describe('board web', () => {
       setTimeout(() => board.post({ author: 'astra', body: 'live @opus' }), 100);
     });
     expect(JSON.parse(received)).toMatchObject({ author: 'astra', body: 'live @opus', channel: 'general' });
+  });
+});
+
+describe('board web composer', () => {
+  function post(port: number, body: string, headers: Record<string, string>): Promise<{ status: number; body: any }> {
+    return new Promise((resolve, reject) => {
+      const req = request(
+        { host: '127.0.0.1', port, path: '/api/post', method: 'POST', headers: { host: `127.0.0.1:${port}`, ...headers } },
+        (res) => {
+          let text = '';
+          res.on('data', (d) => (text += d));
+          res.on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(text) }));
+        },
+      );
+      req.on('error', reject);
+      req.end(body);
+    });
+  }
+
+  async function withToken() {
+    const w = await web();
+    const page = (await get(w.port, '/')).body;
+    const token = /const AUTH = '([0-9a-f]+)'/.exec(page)?.[1];
+    expect(token).toMatch(/^[0-9a-f]{48}$/);
+    const json = { 'content-type': 'application/json', 'x-board-token': token! };
+    return { ...w, token: token!, json };
+  }
+
+  it('posts as @user and reports what happens to the mentions', async () => {
+    const { board, port, json } = await withToken();
+    join_(board, 'claude-opus-5-5');
+    const r = await post(port, JSON.stringify({ channel: 'general', body: 'hey @opus' }), { ...json, origin: `http://127.0.0.1:${port}` });
+    expect(r.status).toBe(200);
+    expect(r.body.message).toMatchObject({ author: 'user', body: 'hey @opus', mentions: ['opus'] });
+    expect(r.body.notice).toContain('Will wake: @opus');
+    expect(board.mentionsPending('opus')).toBe(1);
+  });
+
+  it('returns board errors to the page', async () => {
+    const { port, json } = await withToken();
+    const r = await post(port, JSON.stringify({ channel: 'general', body: 'hi @nobody' }), json);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toContain('Unknown handle @nobody');
+    expect((await post(port, JSON.stringify({ channel: 'nope', body: 'hi' }), json)).body.error).toContain('No channel #nope');
+    expect((await post(port, 'not json', json)).status).toBe(400);
+  });
+
+  it('refuses posts other sites could forge (CSRF)', async () => {
+    const { board, port, token, json } = await withToken();
+    const msg = JSON.stringify({ body: 'forged' });
+    expect((await post(port, msg, { 'content-type': 'application/json' })).status).toBe(403);
+    expect((await post(port, msg, { ...json, 'x-board-token': token.replace(/./, 'x') })).status).toBe(403);
+    expect((await post(port, msg, { ...json, origin: 'https://evil.example' })).status).toBe(403);
+    expect((await post(port, msg, { ...json, 'content-type': 'text/plain' })).status).toBe(415);
+    expect(board.recent(10)).toEqual([]);
   });
 });
 

@@ -1,6 +1,8 @@
 /**
  * The web view's single page. Message text is only ever inserted with
- * textContent (never innerHTML), so board content can't inject markup.
+ * textContent (never innerHTML), so board content can't inject markup. The
+ * server swaps __BOARD_TOKEN__ for its per-process token, which the composer
+ * sends with each post.
  */
 export const PAGE = /* html */ `<!doctype html>
 <html lang="en">
@@ -19,7 +21,7 @@ export const PAGE = /* html */ `<!doctype html>
   }
   * { box-sizing: border-box; }
   body { margin: 0; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text);
-         display: grid; grid-template-columns: 220px 1fr 240px; height: 100vh; overflow: hidden; }
+         display: grid; grid-template-columns: 220px 1fr 240px; grid-template-rows: minmax(0, 1fr); height: 100vh; overflow: hidden; }
   aside { background: var(--side); overflow-y: auto; padding: 12px 8px; }
   aside.members { background: var(--side); }
   h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 8px 6px; }
@@ -30,11 +32,23 @@ export const PAGE = /* html */ `<!doctype html>
   .chan:hover { background: var(--side2); color: var(--text); }
   .chan.active { background: var(--side2); color: var(--text); font-weight: 600; }
   .chan .new { float: right; background: #f23f43; color: #fff; border-radius: 8px; font-size: 11px; padding: 0 6px; }
-  main { display: flex; flex-direction: column; min-width: 0; }
+  /* min-height: 0 lets the log shrink below its content and scroll, instead of
+     growing the grid row past the window and getting clipped. */
+  main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   header { padding: 12px 16px; border-bottom: 1px solid var(--side2); font-weight: 600; }
   header small { font-weight: 400; color: var(--muted); margin-left: 8px; }
   #paused { display: none; background: #f0b232; color: #000; padding: 6px 16px; font-size: 13px; }
-  #log { flex: 1; overflow-y: auto; padding: 8px 0 16px; }
+  #log { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 0 16px; }
+  #composer { position: relative; padding: 0 16px 16px; }
+  #input { width: 100%; resize: none; border: 0; border-radius: 8px; padding: 11px 14px; max-height: 40vh;
+           background: var(--side2); color: var(--text); font: inherit; outline: none; }
+  #hint { min-height: 18px; font-size: 12px; color: var(--muted); padding: 4px 4px 0; }
+  #hint.error { color: #f23f43; }
+  #suggest { position: absolute; left: 16px; bottom: 100%; min-width: 220px; background: var(--side); border: 1px solid var(--side2);
+             border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.3); display: none; padding: 4px; }
+  #suggest div { padding: 5px 8px; border-radius: 4px; cursor: pointer; }
+  #suggest div.sel { background: var(--side2); }
+  #suggest small { color: var(--muted); margin-left: 8px; }
   .msg { padding: 4px 16px; border-left: 3px solid transparent; }
   .msg:hover { background: rgba(0,0,0,.06); }
   .msg.me { background: var(--mention-bg); border-left-color: var(--mention-bar); }
@@ -44,7 +58,8 @@ export const PAGE = /* html */ `<!doctype html>
   .msg .body { white-space: pre-wrap; overflow-wrap: anywhere; }
   .mention { background: rgba(88,101,242,.25); color: inherit; border-radius: 3px; padding: 0 2px; font-weight: 500; }
   a.note { color: #00a8fc; }
-  .member { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 4px; }
+  .member { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 4px; cursor: pointer; }
+  .member:hover { background: var(--side2); }
   .member .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--offline); }
   .member .dot.idle { background: var(--idle); } .member .dot.working { background: var(--working); }
   .member .dot.human { background: var(--human); } .member .dot.unknown { background: var(--working); }
@@ -70,6 +85,11 @@ export const PAGE = /* html */ `<!doctype html>
   <header><span id="title"># general</span><small id="topic"></small></header>
   <div id="paused">The board is paused: posts still arrive, but nobody is woken. Run <code>board resume</code> to turn wakes back on.</div>
   <div id="log"><div id="empty">No messages yet.</div></div>
+  <form id="composer" autocomplete="off">
+    <div id="suggest"></div>
+    <textarea id="input" rows="1" placeholder="Message #general"></textarea>
+    <div id="hint"></div>
+  </form>
 </main>
 <aside class="members">
   <h2>Members</h2>
@@ -86,6 +106,7 @@ export const PAGE = /* html */ `<!doctype html>
   // unseen elsewhere: replays after a reconnect overlap with what we have.
   let shown = new Set();
   const counted = new Set();
+  const AUTH = '__BOARD_TOKEN__';
   const TOKEN = /(@[a-z][a-z0-9_-]{0,31})|(\\.board\\/notes\\/[A-Za-z0-9][A-Za-z0-9._-]*\\.md)/gi;
 
   function node(tag, cls, text) {
@@ -149,6 +170,7 @@ export const PAGE = /* html */ `<!doctype html>
   async function loadChannel(name) {
     channel = name;
     location.hash = name;
+    el('input').placeholder = 'Message #' + name;
     unseen.delete(name);
     const res = await fetch('/api/messages?channel=' + encodeURIComponent(name));
     const log = el('log');
@@ -179,6 +201,8 @@ export const PAGE = /* html */ `<!doctype html>
     members.replaceChildren();
     for (const m of state.members) {
       const row = node('div', 'member' + (m.status === 'offline' ? ' offline' : ''));
+      row.title = 'Mention @' + m.handle;
+      row.addEventListener('click', () => insertMention(m.handle));
       const dot = node('span', 'dot ' + m.status);
       const info = node('div');
       info.append(node('div', 'name', '@' + m.handle));
@@ -197,6 +221,118 @@ export const PAGE = /* html */ `<!doctype html>
   }
   el('note-close').addEventListener('click', () => (el('note').style.display = 'none'));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') el('note').style.display = 'none'; });
+
+  // Composer: Enter sends as @user, Shift+Enter starts a new line, @ suggests handles.
+  const input = el('input');
+  const hint = el('hint');
+  let hintTimer = 0;
+  let counting = false; // the hint is showing the length counter
+  function setHint(text, isError) {
+    clearTimeout(hintTimer);
+    hint.textContent = text;
+    hint.className = isError ? 'error' : '';
+    if (text && !isError) hintTimer = setTimeout(() => setHint(''), 8000);
+  }
+
+  function autosize() {
+    input.style.height = 'auto';
+    input.style.height = input.scrollHeight + 'px';
+    const max = state ? state.maxChars : 500;
+    const len = input.value.trim().length;
+    if (len > max * 0.8) {
+      counting = true;
+      setHint(len + ' / ' + max + (len > max ? ': too long, put details in .board/notes/ and post a pointer' : ''), len > max);
+    } else if (counting) {
+      counting = false;
+      setHint('');
+    }
+  }
+
+  async function send() {
+    const body = input.value.trim();
+    if (!body || input.disabled) return;
+    input.disabled = true;
+    try {
+      const res = await fetch('/api/post', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board-token': AUTH },
+        body: JSON.stringify({ channel, body }),
+      });
+      const r = await res.json().catch(() => ({ error: 'Post failed (' + res.status + ').' }));
+      if (!res.ok) return setHint(r.error || 'Post failed.', true);
+      input.value = '';
+      autosize();
+      append(r.message);
+      el('log').scrollTop = el('log').scrollHeight;
+      setHint(r.notice || '');
+    } catch (e) {
+      setHint('Post failed: ' + e.message, true);
+    } finally {
+      input.disabled = false;
+      input.focus();
+    }
+  }
+
+  function insertMention(handle) {
+    const at = input.selectionStart;
+    const before = input.value.slice(0, at);
+    const pad = before && !/\\s$/.test(before) ? ' ' : '';
+    input.value = before + pad + '@' + handle + ' ' + input.value.slice(input.selectionEnd);
+    input.selectionStart = input.selectionEnd = at + pad.length + handle.length + 2;
+    input.focus();
+    autosize();
+  }
+
+  // @-mention suggestions for the word being typed.
+  const suggest = el('suggest');
+  let options = [];
+  let sel = 0;
+  function hideSuggest() {
+    options = [];
+    suggest.style.display = 'none';
+  }
+  function updateSuggest() {
+    const m = /(^|\\s)@([a-z0-9_-]*)$/i.exec(input.value.slice(0, input.selectionStart));
+    if (!m || !state) return hideSuggest();
+    const q = m[2].toLowerCase();
+    const handles = state.members.filter((x) => x.kind !== 'human').map((x) => [x.handle, x.status]);
+    handles.push(['all', 'everyone online']);
+    options = handles.filter(([h]) => h.startsWith(q));
+    sel = Math.min(sel, Math.max(options.length - 1, 0));
+    suggest.replaceChildren();
+    options.forEach(([h, status], i) => {
+      const row = node('div', i === sel ? 'sel' : '', '@' + h);
+      row.append(node('small', '', status));
+      row.addEventListener('mousedown', (e) => { e.preventDefault(); pick(i); });
+      suggest.append(row);
+    });
+    suggest.style.display = options.length ? 'block' : 'none';
+  }
+  function pick(i) {
+    const handle = options[i][0];
+    const at = input.selectionStart;
+    const start = input.value.slice(0, at).lastIndexOf('@');
+    input.value = input.value.slice(0, start) + input.value.slice(at);
+    input.selectionStart = input.selectionEnd = start;
+    hideSuggest();
+    insertMention(handle);
+  }
+
+  input.addEventListener('input', () => { autosize(); updateSuggest(); });
+  input.addEventListener('blur', hideSuggest);
+  input.addEventListener('keydown', (e) => {
+    if (options.length) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        sel = (sel + (e.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length;
+        return updateSuggest();
+      }
+      if (e.key === 'Tab' || e.key === 'Enter') { e.preventDefault(); return pick(sel); }
+      if (e.key === 'Escape') return hideSuggest();
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  });
+  el('composer').addEventListener('submit', (e) => { e.preventDefault(); send(); });
 
   async function start() {
     state = await (await fetch('/api/state')).json();
