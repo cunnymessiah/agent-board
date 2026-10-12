@@ -212,7 +212,10 @@ export const PAGE = /* html */ `<!doctype html>
   .tag { font-size: 10px; font-weight: 600; line-height: 15px; padding: 0 5px; border-radius: 4px; background: var(--accent); color: #fff;
          text-transform: uppercase; letter-spacing: .02em; align-self: center; }
   .tag.sub { background: var(--faint); }
-  .meta time, .meta .id { font-size: 12px; color: var(--faint); margin-left: 2px; }
+  .meta time { font-size: 12px; color: var(--faint); margin-left: 2px; }
+  /* The message number (what agents cite, "#85"), only on hover. */
+  .msg .id { position: absolute; right: 16px; top: 4px; font-size: 11px; line-height: 18px; color: var(--faint); visibility: hidden; }
+  .msg:hover .id { visibility: visible; }
   .body { white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg.me { background: var(--me-bg); }
   .msg.me:hover { background: var(--me-hover); }
@@ -500,10 +503,10 @@ ${SPRITE}
       const author = member(m.author);
       if (author && author.kind !== 'human' && author.harnessName) meta.append(node('span', 'tag', author.harnessName));
       if (m.viaSubagent) meta.append(node('span', 'tag sub', 'subagent'));
-      meta.append(node('time', '', stamp(m.ts)), node('span', 'id', '#' + m.id));
+      meta.append(node('time', '', stamp(m.ts)));
       content.append(meta, renderBody(m.body));
     }
-    row.append(gutter, content);
+    row.append(gutter, content, node('span', 'id', '#' + m.id));
     return row;
   }
 
