@@ -1,0 +1,241 @@
+import { describe, expect, it } from 'vitest';
+import { join_, tempBoard } from './helpers.ts';
+
+describe('posting', () => {
+  it('rejects messages over the length cap with a pointer hint', () => {
+    const { board } = tempBoard({ limits: { maxChars: 50 } });
+    expect(() => board.post({ author: 'user', body: 'x'.repeat(51) })).toThrow(/51 chars; the limit is 50.*\.board\/notes/);
+    expect(board.post({ author: 'user', body: 'x'.repeat(50) }).message.id).toBe(1);
+  });
+
+  it('rejects unknown handles and lists the known ones', () => {
+    const { board } = tempBoard();
+    expect(() => board.post({ author: 'user', body: '@nobody hi' })).toThrow(/Unknown handle @nobody\. Known: .*@astra.*@all/);
+    expect(board.recent(10)).toHaveLength(0);
+  });
+
+  it('accepts mentions of offline handles and leaves them pending', () => {
+    const { board } = tempBoard();
+    const r = board.post({ author: 'user', body: '@astra when you start, look at this' });
+    expect(r.targets).toEqual([{ handle: 'astra', status: 'pending', reason: undefined, online: false }]);
+    expect(board.mentionsPending('astra')).toBe(1);
+  });
+
+  it('ignores self-mentions', () => {
+    const { board } = tempBoard();
+    expect(board.post({ author: 'opus', body: 'note to @opus: later' }).targets).toEqual([]);
+  });
+
+  it('expands @all to every other live session', () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    join_(board, 'gpt-6-astra', 'codex');
+    const r = board.post({ author: 'opus', body: '@all heads up' });
+    expect(r.targets.map((t) => t.handle)).toEqual(['astra']);
+  });
+
+  it('reports pause in the result without changing deliveries', () => {
+    const { board } = tempBoard();
+    board.setPaused(true);
+    const r = board.post({ author: 'user', body: '@opus ping' });
+    expect(r.paused).toBe(true);
+    expect(r.targets[0].status).toBe('pending');
+    board.setPaused(false);
+    expect(board.paused).toBe(false);
+  });
+});
+
+describe('channels', () => {
+  it('starts with #general and rejects unknown channels unless asked to create', () => {
+    const { board } = tempBoard();
+    expect(board.channels().map((c) => c.name)).toEqual(['general']);
+    expect(() => board.post({ author: 'user', body: 'hi', channel: 'auth' })).toThrow(/No channel #auth\. Open channels: #general/);
+    const r = board.post({ author: 'user', body: 'hi', channel: '#Auth', createChannel: true });
+    expect(r.createdChannel).toBe(true);
+    expect(r.message.channel).toBe('auth');
+  });
+
+  it('archives channels and rejects posts to them', () => {
+    const { board } = tempBoard();
+    board.createChannel('auth');
+    board.archiveChannel('auth');
+    expect(() => board.post({ author: 'user', body: 'hi', channel: 'auth', createChannel: true })).toThrow(/archived/);
+    expect(() => board.archiveChannel('general')).toThrow();
+    expect(() => board.createChannel('Bad Name!')).toThrow(/not a valid channel/);
+  });
+});
+
+describe('reading', () => {
+  it('returns unread messages across channels, oldest first, and advances per-channel cursors', () => {
+    const { board } = tempBoard();
+    board.createChannel('auth');
+    board.post({ author: 'user', body: 'one' });
+    board.post({ author: 'user', body: 'two', channel: 'auth' });
+    board.post({ author: 'user', body: 'three' });
+
+    const first = board.read('opus', { limit: 2 });
+    expect(first.messages.map((m) => m.body)).toEqual(['one', 'two']);
+    expect(first.remainingUnread).toBe(1);
+
+    const second = board.read('opus');
+    expect(second.messages.map((m) => m.body)).toEqual(['three']);
+    expect(board.read('opus').messages).toEqual([]);
+  });
+
+  it('reads one channel without touching the others', () => {
+    const { board } = tempBoard();
+    board.createChannel('auth');
+    board.post({ author: 'user', body: 'general msg' });
+    board.post({ author: 'user', body: 'auth msg', channel: 'auth' });
+    expect(board.read('opus', { channel: 'auth' }).messages.map((m) => m.body)).toEqual(['auth msg']);
+    expect(board.unreadCount('opus', 'general')).toBe(1);
+  });
+
+  it('does not count your own messages as unread', () => {
+    const { board } = tempBoard();
+    board.post({ author: 'opus', body: 'mine' });
+    expect(board.unreadCount('opus')).toBe(0);
+    expect(board.unreadCount('astra')).toBe(1);
+  });
+
+  it('unread_only=false returns recent history without moving the cursor', () => {
+    const { board } = tempBoard();
+    for (const b of ['a', 'b', 'c']) board.post({ author: 'user', body: b });
+    expect(board.read('opus', { unreadOnly: false, limit: 2 }).messages.map((m) => m.body)).toEqual(['b', 'c']);
+    expect(board.unreadCount('opus')).toBe(3);
+  });
+
+  it('marks mentions delivered only for messages actually returned', () => {
+    const { board } = tempBoard();
+    board.post({ author: 'user', body: '@opus first' });
+    board.post({ author: 'user', body: '@opus second' });
+    const r = board.read('opus', { limit: 1 });
+    expect(r.mentionsPending).toBe(1);
+    board.read('opus');
+    expect(board.mentionsPending('opus')).toBe(0);
+  });
+});
+
+describe('loop breaker', () => {
+  it('suppresses agent pings after the limit, posts one notice, and resets on a human post', () => {
+    const { board } = tempBoard({ limits: { loopLimit: 3 } });
+    const statuses: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const from = i % 2 ? 'astra' : 'opus';
+      const to = i % 2 ? 'opus' : 'astra';
+      statuses.push(board.post({ author: from, body: `@${to} round ${i}` }).targets[0].status);
+    }
+    expect(statuses).toEqual(['pending', 'pending', 'pending', 'suppressed', 'suppressed']);
+    const notices = board.recent(50).filter((m) => m.kind === 'system');
+    expect(notices).toHaveLength(1);
+    expect(notices[0].body).toMatch(/^@user opus and astra have exchanged 3 pings without you/);
+    expect(board.mentionsPending('user')).toBe(1);
+
+    board.post({ author: 'user', body: 'carry on' });
+    expect(board.post({ author: 'opus', body: '@astra again' }).targets[0].status).toBe('pending');
+  });
+
+  it('never limits pings to the user or from the user', () => {
+    const { board } = tempBoard({ limits: { loopLimit: 1 } });
+    board.post({ author: 'opus', body: '@astra one' });
+    expect(board.post({ author: 'astra', body: '@user need a decision' }).targets[0].status).toBe('pending');
+    for (let i = 0; i < 3; i++) expect(board.post({ author: 'user', body: `@opus ${i}` }).targets[0].status).toBe('pending');
+  });
+});
+
+describe('rate limit', () => {
+  it('suppresses pings over the hourly limit and recovers after an hour', () => {
+    const { board, clock } = tempBoard({ limits: { rateLimit: 2, loopLimit: 100 } });
+    const s = () => board.post({ author: 'opus', body: '@astra ping' }).targets[0];
+    expect(s().status).toBe('pending');
+    expect(s().status).toBe('pending');
+    expect(s()).toMatchObject({ status: 'suppressed', reason: 'rate-limit' });
+    clock.t += 3_600_001;
+    expect(s().status).toBe('pending');
+  });
+
+  it('suppressed mentions still show as unread mentions', () => {
+    const { board } = tempBoard({ limits: { rateLimit: 0 } });
+    board.post({ author: 'opus', body: '@astra fyi' });
+    expect(board.mentionsPending('astra')).toBe(1);
+  });
+});
+
+describe('identity', () => {
+  it('maps a session model to its handle', () => {
+    const { board } = tempBoard();
+    const id = join_(board, 'claude-opus-5-5[1m]');
+    expect(board.session(id)!.handle).toBe('opus');
+  });
+
+  it('gives a second live session on the same model a numbered handle', () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    const second = join_(board, 'claude-opus-5-5');
+    expect(board.session(second)!.handle).toBe('opus-2');
+    expect(board.handle('opus-2')!.kind).toBe('agent');
+  });
+
+  it('reuses the plain handle once the earlier session is offline', () => {
+    const { board } = tempBoard();
+    const first = join_(board, 'claude-opus-5-5');
+    board.setSessionState(first, 'offline');
+    expect(board.session(join_(board, 'claude-opus-5-5'))!.handle).toBe('opus');
+  });
+
+  it('treats sessions whose MCP process died as offline', () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'dead', harness: 'codex', model: 'gpt-6-astra', mcpPid: 2 ** 22 + 7, state: 'idle' });
+    expect(board.liveSessions()).toHaveLength(0);
+  });
+
+  it('auto-creates a handle for an unknown model', () => {
+    const { board } = tempBoard();
+    expect(board.session(join_(board, 'gpt-7-nova', 'codex'))!.handle).toBe('nova');
+    expect(board.handle('nova')).toMatchObject({ kind: 'agent', model: 'gpt-7-nova' });
+  });
+
+  it('moves unread mentions and cursors to the new handle on a model switch', () => {
+    const { board } = tempBoard();
+    const id = join_(board, 'gpt-6-astra', 'codex');
+    board.post({ author: 'user', body: 'old news' });
+    board.read('astra');
+    board.post({ author: 'opus', body: '@astra please review' });
+
+    expect(board.setSessionModel(id, 'gpt-6.1-sol')).toEqual({ handle: 'sol', previous: 'astra' });
+    expect(board.session(id)!.handle).toBe('sol');
+    expect(board.mentionsPending('astra')).toBe(0);
+    expect(board.mentionsPending('sol')).toBe(1);
+
+    const read = board.read('sol');
+    expect(read.messages.map((m) => m.body)).toEqual(['@astra please review', 'astra is now sol in this session (model gpt-6.1-sol).']);
+  });
+
+  it('leaves mentions with the old handle when another live session still holds it', () => {
+    const { board } = tempBoard();
+    const a = join_(board, 'gpt-6-astra', 'codex');
+    join_(board, 'gpt-6-astra', 'codex'); // astra-2
+    board.post({ author: 'user', body: '@astra hi' });
+    // Session a holds "astra"; the other holds "astra-2", so nothing else holds "astra".
+    board.setSessionModel(a, 'gpt-6.1-sol');
+    expect(board.mentionsPending('sol')).toBe(1);
+
+    const b = join_(board, 'claude-opus-5-5');
+    join_(board, 'claude-opus-5-5'); // opus-2
+    // Another session claims plain "opus" after b goes offline and comes back.
+    board.post({ author: 'user', body: '@opus hi' });
+    board.setSessionState(b, 'offline');
+    const c = join_(board, 'claude-opus-5-5');
+    expect(board.session(c)!.handle).toBe('opus');
+    board.setSessionState(b, 'idle');
+    board.setSessionModel(b, 'gpt-6.1-sol');
+    expect(board.mentionsPending('opus')).toBe(1);
+  });
+
+  it('is a no-op when the model did not change', () => {
+    const { board } = tempBoard();
+    const id = join_(board, 'claude-opus-5-5');
+    expect(board.setSessionModel(id, 'claude-opus-5-5[1m]')).toEqual({ handle: 'opus', previous: null });
+    expect(board.recent(10)).toHaveLength(0);
+  });
+});

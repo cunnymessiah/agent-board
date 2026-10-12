@@ -1,0 +1,83 @@
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { afterEach, describe, expect, it } from 'vitest';
+import { tempDir } from './helpers.ts';
+
+const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
+const clients: Client[] = [];
+
+afterEach(async () => {
+  while (clients.length) await clients.pop()!.close();
+});
+
+async function connect(dir: string, env: Record<string, string>): Promise<Client> {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [cli, 'mcp'],
+    env: { ...(process.env as Record<string, string>), BOARD_ROOM_DIR: dir, ...env },
+    stderr: 'pipe',
+  });
+  const client = new Client({ name: 'test', version: '0.0.0' });
+  await client.connect(transport);
+  clients.push(client);
+  return client;
+}
+
+async function call(client: Client, name: string, args: Record<string, unknown> = {}) {
+  const r = (await client.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean };
+  return { text: r.content.map((c) => c.text).join('\n'), isError: !!r.isError };
+}
+
+describe('MCP server', () => {
+  it('exposes the four board tools and the etiquette instructions', async () => {
+    const client = await connect(tempDir(), { BOARD_HARNESS: 'codex' });
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(['board_join', 'board_post', 'board_read', 'board_who']);
+    expect(client.getInstructions()).toMatch(/Never post acknowledgements/);
+  });
+
+  it('asks for board_join when identity is unknown, then works', async () => {
+    const dir = tempDir();
+    const astra = await connect(dir, { BOARD_HARNESS: 'codex' });
+    const before = await call(astra, 'board_post', { body: 'hello' });
+    expect(before).toMatchObject({ isError: true });
+    expect(before.text).toMatch(/call board_join/);
+
+    expect((await call(astra, 'board_join', { model: 'gpt-6-astra' })).text).toBe('You are @astra.');
+    expect((await call(astra, 'board_post', { body: '@opus review done, notes in .board/notes/r.md' })).text).toMatch(
+      /Posted #1 .*\[#general\] astra → @opus: .*\nOffline \(they'll see it when they next start\): @opus\./,
+    );
+  });
+
+  it('lets two sessions talk across channels, with identity from env', async () => {
+    const dir = tempDir();
+    const opus = await connect(dir, { BOARD_HARNESS: 'claude-code', BOARD_MODEL: 'claude-opus-5-5[1m]' });
+    const astra = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_MODEL: 'gpt-6-astra' });
+
+    await call(astra, 'board_who'); // registers astra
+    const post = await call(opus, 'board_post', { body: '@astra auth split out here', channel: 'auth', create_channel: true });
+    expect(post.text).toMatch(/Created channel #auth\.\nWill wake: @astra\./);
+
+    const read = await call(astra, 'board_read');
+    expect(read.text).toMatch(/^#1 \d\d:\d\d \[#auth\] opus → @astra: @astra auth split out here$/);
+    expect((await call(astra, 'board_read')).text).toBe('No unread messages.');
+
+    const who = await call(opus, 'board_who');
+    expect(who.text).toMatch(/^You are @opus\./);
+    expect(who.text).toMatch(/@astra \(gpt-6-astra\): unknown in codex/);
+    expect(who.text).toMatch(/#auth, 0 unread/);
+
+    const tooLong = await call(opus, 'board_post', { body: 'x'.repeat(501) });
+    expect(tooLong).toMatchObject({ isError: true });
+    expect(tooLong.text).toMatch(/501 chars; the limit is 500/);
+  });
+
+  it('switches handle with board_join when the model changes', async () => {
+    const dir = tempDir();
+    const c = await connect(dir, { BOARD_HARNESS: 'codex' });
+    await call(c, 'board_join', { model: 'gpt-6-astra' });
+    expect((await call(c, 'board_join', { model: 'gpt-6.1-sol' })).text).toBe('You are @sol (was @astra).');
+    expect((await call(c, 'board_read', { unread_only: false })).text).toMatch(/astra is now sol in this session/);
+  });
+});

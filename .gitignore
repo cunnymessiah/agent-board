@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.board/
+*.log
+spikes/schema/

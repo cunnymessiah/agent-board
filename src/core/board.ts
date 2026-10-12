@@ -1,0 +1,670 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { HANDLE_RE, HandleMap, RESERVED, normalizeModel } from './handles.ts';
+import { parseMentions } from './mentions.ts';
+import type { MessageRow } from './render.ts';
+import type { Room } from './room.ts';
+import { MIGRATIONS } from './schema.ts';
+
+export const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+export interface Limits {
+  maxChars: number;
+  /** Agent-to-agent pings allowed since the human's last post. */
+  loopLimit: number;
+  /** Pings per handle per rolling hour. */
+  rateLimit: number;
+}
+
+export function limitsFromEnv(env: NodeJS.ProcessEnv = process.env): Limits {
+  const int = (v: string | undefined, d: number) => (v && /^\d+$/.test(v) ? Number(v) : d);
+  return {
+    maxChars: int(env.BOARD_MAX_CHARS, 500),
+    loopLimit: int(env.BOARD_LOOP_LIMIT, 6),
+    rateLimit: int(env.BOARD_RATE_LIMIT, 12),
+  };
+}
+
+export interface BoardOptions {
+  limits?: Partial<Limits>;
+  now?: () => number;
+}
+
+export class BoardError extends Error {}
+
+export type HandleKind = 'agent' | 'human' | 'system';
+export type DeliveryStatus = 'pending' | 'delivered' | 'failed' | 'suppressed';
+
+export interface HandleRow {
+  handle: string;
+  model: string | null;
+  kind: HandleKind;
+}
+
+export interface SessionRow {
+  session_id: string;
+  handle: string;
+  harness: string;
+  model: string | null;
+  state: string;
+  cwd: string | null;
+  harness_pid: number | null;
+  mcp_pid: number | null;
+  started: number;
+  updated: number;
+}
+
+export interface ChannelRow {
+  name: string;
+  topic: string | null;
+  created: number;
+  archived: number;
+}
+
+export interface PostTarget {
+  handle: string;
+  status: DeliveryStatus;
+  reason?: 'loop-breaker' | 'rate-limit';
+  /** False when no live session holds the handle; the mention waits until one does. */
+  online: boolean;
+}
+
+export interface PostResult {
+  message: MessageRow;
+  targets: PostTarget[];
+  paused: boolean;
+  createdChannel: boolean;
+}
+
+export interface ReadResult {
+  messages: MessageRow[];
+  remainingUnread: number;
+  mentionsPending: number;
+}
+
+export interface WhoRow {
+  handle: string;
+  kind: HandleKind;
+  model: string | null;
+  sessions: { harness: string; state: string; updated: number; live: boolean }[];
+  unread: number;
+}
+
+export function pidAlive(pid: number | null | undefined): boolean {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+export function normalizeChannel(name: string): string {
+  return name.trim().replace(/^#/, '').toLowerCase();
+}
+
+export class Board {
+  readonly room: Room;
+  readonly db: DatabaseSync;
+  readonly handleMap: HandleMap;
+  readonly limits: Limits;
+  private readonly now: () => number;
+  private txDepth = 0;
+
+  private constructor(room: Room, opts: BoardOptions) {
+    this.room = room;
+    this.limits = { ...limitsFromEnv(), ...opts.limits };
+    this.now = opts.now ?? Date.now;
+    mkdirSync(join(room.dir, 'notes'), { recursive: true });
+    this.handleMap = new HandleMap(room.dir);
+    this.db = new DatabaseSync(join(room.dir, 'board.db'));
+    this.db.exec('PRAGMA busy_timeout = 5000');
+    this.enableWal();
+    this.db.exec('PRAGMA synchronous = NORMAL');
+    this.db.exec('PRAGMA foreign_keys = ON');
+  }
+
+  /** Opens (creating if needed) the board for a room. Idempotent and safe to race. */
+  static open(room: Room, opts: BoardOptions = {}): Board {
+    const board = new Board(room, opts);
+    board.migrate();
+    board.handleMap.ensure();
+    board.syncRoster();
+    board.excludeFromGit();
+    return board;
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  // --- infrastructure -----------------------------------------------------
+
+  /**
+   * Switches a new database to WAL. The switch can fail with SQLITE_BUSY without
+   * consulting busy_timeout when several processes create the board at once, so
+   * retry it. WAL is persistent, so this only matters on first creation.
+   */
+  private enableWal(): void {
+    const deadline = Date.now() + 5000;
+    for (let delay = 10; ; delay = Math.min(delay * 2, 200)) {
+      try {
+        const row = this.db.prepare('PRAGMA journal_mode').get() as { journal_mode: string };
+        if (row.journal_mode.toLowerCase() === 'wal') return;
+        this.db.exec('PRAGMA journal_mode = WAL');
+        return;
+      } catch (e) {
+        if ((e as { errcode?: number }).errcode !== 5 || Date.now() > deadline) throw e;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+      }
+    }
+  }
+
+  tx<T>(fn: () => T): T {
+    if (this.txDepth > 0) return fn();
+    this.db.exec('BEGIN IMMEDIATE');
+    this.txDepth++;
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    } finally {
+      this.txDepth--;
+    }
+  }
+
+  private migrate(): void {
+    this.db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)');
+    this.tx(() => {
+      const version = Number(this.getMeta('schema_version') ?? 0);
+      for (let v = version; v < MIGRATIONS.length; v++) this.db.exec(MIGRATIONS[v]);
+      if (version < MIGRATIONS.length) this.setMeta('schema_version', String(MIGRATIONS.length));
+      this.setMeta('room_id', this.room.id);
+      this.db
+        .prepare('INSERT OR IGNORE INTO channels (name, topic, created) VALUES (?, ?, ?)')
+        .run('general', 'Default channel', this.now());
+      const seed = this.db.prepare('INSERT OR IGNORE INTO handles (handle, model, kind) VALUES (?, NULL, ?)');
+      seed.run('user', 'human');
+      seed.run('board', 'system');
+    });
+  }
+
+  private excludeFromGit(): void {
+    if (!this.room.gitCommonDir) return;
+    const infoDir = join(this.room.gitCommonDir, 'info');
+    const exclude = join(infoDir, 'exclude');
+    const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
+    if (current.split(/\r?\n/).some((l) => l.trim() === '.board/' || l.trim() === '/.board/')) return;
+    mkdirSync(infoDir, { recursive: true });
+    appendFileSync(exclude, `${current && !current.endsWith('\n') ? '\n' : ''}/.board/\n`);
+  }
+
+  getMeta(key: string): string | null {
+    const row = this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
+    return row?.value ?? null;
+  }
+
+  setMeta(key: string, value: string | null): void {
+    if (value === null) this.db.prepare('DELETE FROM meta WHERE key = ?').run(key);
+    else this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+  }
+
+  // --- roster and identity ------------------------------------------------
+
+  /** Copies `handles.json` into the `handles` table so mentions can be validated. */
+  syncRoster(): void {
+    const map = this.handleMap.read();
+    this.tx(() => {
+      const upsert = this.db.prepare(
+        `INSERT INTO handles (handle, model, kind) VALUES (?, ?, 'agent')
+         ON CONFLICT(handle) DO UPDATE SET model = excluded.model WHERE kind = 'agent'`,
+      );
+      for (const [model, handle] of Object.entries(map)) {
+        if (HANDLE_RE.test(handle) && !RESERVED.has(handle)) upsert.run(handle, model);
+      }
+    });
+  }
+
+  handles(): HandleRow[] {
+    return this.db.prepare("SELECT handle, model, kind FROM handles WHERE kind != 'system' ORDER BY kind, handle").all() as unknown as HandleRow[];
+  }
+
+  handle(handle: string): HandleRow | null {
+    return (this.db.prepare('SELECT handle, model, kind FROM handles WHERE handle = ?').get(handle) as unknown as HandleRow) ?? null;
+  }
+
+  isLive(s: SessionRow): boolean {
+    if (s.state === 'offline') return false;
+    return s.mcp_pid === null || pidAlive(s.mcp_pid);
+  }
+
+  sessions(): SessionRow[] {
+    return this.db.prepare('SELECT * FROM sessions ORDER BY started').all() as unknown as SessionRow[];
+  }
+
+  session(sessionId: string): SessionRow | null {
+    return (this.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) as unknown as SessionRow) ?? null;
+  }
+
+  liveSessions(): SessionRow[] {
+    return this.sessions().filter((s) => this.isLive(s));
+  }
+
+  private heldByOther(handle: string, sessionId: string): boolean {
+    return this.liveSessions().some((s) => s.handle === handle && s.session_id !== sessionId);
+  }
+
+  /**
+   * Picks the handle a session should hold for `model`: the mapped handle, or a
+   * numbered suffix (`opus-2`) when another live session already holds it.
+   */
+  private handleForModel(model: string, sessionId: string): string {
+    const base = this.handleMap.handleFor(model);
+    this.syncRoster();
+    let handle = base;
+    for (let n = 2; this.heldByOther(handle, sessionId); n++) handle = `${base}-${n}`;
+    if (handle !== base) {
+      this.db.prepare("INSERT OR IGNORE INTO handles (handle, model, kind) VALUES (?, ?, 'agent')").run(handle, normalizeModel(model));
+    }
+    return handle;
+  }
+
+  /**
+   * Registers or refreshes a harness session. Identity comes from `handle` (an
+   * explicit override) or `model`. Returns the session as stored.
+   */
+  registerSession(input: {
+    sessionId: string;
+    harness: string;
+    model?: string | null;
+    handle?: string | null;
+    cwd?: string | null;
+    harnessPid?: number | null;
+    mcpPid?: number | null;
+    state?: string;
+  }): SessionRow {
+    return this.tx(() => {
+      const existing = this.session(input.sessionId);
+      if (existing && input.model && !input.handle) {
+        this.setSessionModel(input.sessionId, input.model);
+      }
+      let handle = existing?.handle;
+      if (!existing) {
+        if (input.handle) {
+          handle = input.handle.toLowerCase();
+          if (!HANDLE_RE.test(handle) || RESERVED.has(handle)) throw new BoardError(`"${input.handle}" can't be used as an agent handle.`);
+          this.db
+            .prepare("INSERT OR IGNORE INTO handles (handle, model, kind) VALUES (?, ?, 'agent')")
+            .run(handle, input.model ? normalizeModel(input.model) : null);
+        } else if (input.model) {
+          handle = this.handleForModel(input.model, input.sessionId);
+        } else {
+          throw new BoardError('A session needs a model or a handle.');
+        }
+      }
+      const t = this.now();
+      this.db
+        .prepare(
+          `INSERT INTO sessions (session_id, handle, harness, model, state, cwd, harness_pid, mcp_pid, started, updated)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(session_id) DO UPDATE SET
+             harness = excluded.harness,
+             model = COALESCE(excluded.model, sessions.model),
+             state = excluded.state,
+             cwd = COALESCE(excluded.cwd, sessions.cwd),
+             harness_pid = COALESCE(excluded.harness_pid, sessions.harness_pid),
+             mcp_pid = COALESCE(excluded.mcp_pid, sessions.mcp_pid),
+             updated = excluded.updated`,
+        )
+        .run(
+          input.sessionId,
+          handle!,
+          input.harness,
+          input.model ? normalizeModel(input.model) : null,
+          input.state ?? existing?.state ?? 'unknown',
+          input.cwd ?? null,
+          input.harnessPid ?? null,
+          input.mcpPid ?? null,
+          existing?.started ?? t,
+          t,
+        );
+      return this.session(input.sessionId)!;
+    });
+  }
+
+  setSessionState(sessionId: string, state: string): void {
+    this.db.prepare('UPDATE sessions SET state = ?, updated = ? WHERE session_id = ?').run(state, this.now(), sessionId);
+  }
+
+  /**
+   * Records a model change for a live session. When the handle changes, the
+   * session's unread mentions and read positions move to the new handle (it is
+   * the same conversation), unless another live session still holds the old one.
+   */
+  setSessionModel(sessionId: string, model: string): { handle: string; previous: string | null } {
+    return this.tx(() => {
+      const s = this.session(sessionId);
+      if (!s) throw new BoardError(`Unknown session ${sessionId}.`);
+      const id = normalizeModel(model);
+      if (s.model === id) return { handle: s.handle, previous: null };
+      const next = this.handleForModel(id, sessionId);
+      this.db.prepare('UPDATE sessions SET model = ?, handle = ?, updated = ? WHERE session_id = ?').run(id, next, this.now(), sessionId);
+      if (next === s.handle) return { handle: next, previous: null };
+      if (!this.heldByOther(s.handle, sessionId)) {
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO deliveries (message_id, handle, status, via, attempts, updated)
+             SELECT message_id, ?, status, via, attempts, ? FROM deliveries
+             WHERE handle = ? AND status IN ('pending', 'suppressed')`,
+          )
+          .run(next, this.now(), s.handle);
+        this.db.prepare("DELETE FROM deliveries WHERE handle = ? AND status IN ('pending', 'suppressed')").run(s.handle);
+        this.db
+          .prepare(
+            `INSERT INTO cursors (handle, channel, last_read_id)
+             SELECT ?, channel, last_read_id FROM cursors WHERE handle = ?
+             ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = excluded.last_read_id`,
+          )
+          .run(next, s.handle);
+      }
+      this.system(`${s.handle} is now ${next} in this session (model ${id}).`);
+      return { handle: next, previous: s.handle };
+    });
+  }
+
+  // --- channels -----------------------------------------------------------
+
+  channels(includeArchived = false): ChannelRow[] {
+    const sql = includeArchived ? 'SELECT * FROM channels ORDER BY created' : 'SELECT * FROM channels WHERE archived = 0 ORDER BY created';
+    return this.db.prepare(sql).all() as unknown as ChannelRow[];
+  }
+
+  channel(name: string): ChannelRow | null {
+    return (this.db.prepare('SELECT * FROM channels WHERE name = ?').get(normalizeChannel(name)) as unknown as ChannelRow) ?? null;
+  }
+
+  createChannel(name: string, topic: string | null = null): ChannelRow {
+    const n = normalizeChannel(name);
+    if (!CHANNEL_RE.test(n)) throw new BoardError(`"${name}" is not a valid channel name (a-z, 0-9 and -, up to 32 characters).`);
+    return this.tx(() => {
+      const existing = this.channel(n);
+      if (existing) {
+        if (existing.archived) this.db.prepare('UPDATE channels SET archived = 0 WHERE name = ?').run(n);
+        if (topic) this.db.prepare('UPDATE channels SET topic = ? WHERE name = ?').run(topic, n);
+      } else {
+        this.db.prepare('INSERT INTO channels (name, topic, created) VALUES (?, ?, ?)').run(n, topic, this.now());
+      }
+      return this.channel(n)!;
+    });
+  }
+
+  archiveChannel(name: string): void {
+    const n = normalizeChannel(name);
+    if (n === 'general') throw new BoardError('#general cannot be archived.');
+    const r = this.db.prepare('UPDATE channels SET archived = 1 WHERE name = ?').run(n);
+    if (r.changes === 0) throw new BoardError(`No channel #${n}.`);
+  }
+
+  private openChannelList(): string {
+    return this.channels().map((c) => '#' + c.name).join(', ');
+  }
+
+  // --- posting ------------------------------------------------------------
+
+  get paused(): boolean {
+    return this.getMeta('paused') === '1';
+  }
+
+  setPaused(paused: boolean): void {
+    this.setMeta('paused', paused ? '1' : null);
+  }
+
+  /** Posts a system message (author `board`). System messages never trip policy. */
+  system(body: string, channel = 'general'): MessageRow {
+    return this.tx(() => {
+      const mentions = parseMentions(body).filter((h) => this.handle(h));
+      const msg = this.insertMessage(channel, 'board', body, mentions, 'system', false);
+      for (const h of mentions) this.insertDelivery(msg.id, h, 'pending');
+      return msg;
+    });
+  }
+
+  private insertMessage(channel: string, author: string, body: string, mentions: string[], kind: string, viaSubagent: boolean): MessageRow {
+    const r = this.db
+      .prepare('INSERT INTO messages (ts, channel, author, via_subagent, body, mentions, kind) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(this.now(), channel, author, viaSubagent ? 1 : 0, body, JSON.stringify(mentions), kind);
+    return this.message(Number(r.lastInsertRowid))!;
+  }
+
+  private insertDelivery(messageId: number, handle: string, status: DeliveryStatus): void {
+    this.db
+      .prepare('INSERT OR IGNORE INTO deliveries (message_id, handle, status, updated) VALUES (?, ?, ?, ?)')
+      .run(messageId, handle, status, this.now());
+  }
+
+  message(id: number): MessageRow | null {
+    return (this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as unknown as MessageRow) ?? null;
+  }
+
+  private lastHumanPostId(): number {
+    const row = this.db
+      .prepare("SELECT MAX(m.id) AS id FROM messages m JOIN handles h ON h.handle = m.author WHERE h.kind = 'human' AND m.kind = 'chat'")
+      .get() as { id: number | null };
+    return row.id ?? 0;
+  }
+
+  private agentPingsSince(messageId: number): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM deliveries d
+         JOIN messages m ON m.id = d.message_id
+         JOIN handles a ON a.handle = m.author
+         JOIN handles t ON t.handle = d.handle
+         WHERE a.kind = 'agent' AND t.kind = 'agent' AND d.status != 'suppressed' AND m.id > ?`,
+      )
+      .get(messageId) as { n: number };
+    return row.n;
+  }
+
+  private pingsInLastHour(author: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM deliveries d
+         JOIN messages m ON m.id = d.message_id
+         JOIN handles t ON t.handle = d.handle
+         WHERE m.author = ? AND m.ts > ? AND t.kind = 'agent' AND d.status != 'suppressed'`,
+      )
+      .get(author, this.now() - 3_600_000) as { n: number };
+    return row.n;
+  }
+
+  post(input: { author: string; body: string; channel?: string; createChannel?: boolean; viaSubagent?: boolean }): PostResult {
+    const body = input.body.trim();
+    if (!body) throw new BoardError('Message is empty.');
+    if (body.length > this.limits.maxChars) {
+      throw new BoardError(
+        `Message is ${body.length} chars; the limit is ${this.limits.maxChars}. ` +
+          `Write the details to .board/notes/<slug>.md and post a short pointer.`,
+      );
+    }
+    const authorRow = this.handle(input.author);
+    if (!authorRow || authorRow.kind === 'system') throw new BoardError(`Unknown author "${input.author}".`);
+    const channelName = normalizeChannel(input.channel ?? 'general');
+
+    return this.tx(() => {
+      let createdChannel = false;
+      const ch = this.channel(channelName);
+      if (!ch || ch.archived) {
+        if (ch?.archived) throw new BoardError(`#${channelName} is archived. Open channels: ${this.openChannelList()}.`);
+        if (!input.createChannel) {
+          throw new BoardError(`No channel #${channelName}. Open channels: ${this.openChannelList()}. Pass create_channel to create it.`);
+        }
+        this.createChannel(channelName);
+        createdChannel = true;
+      }
+
+      const live = this.liveSessions();
+      const liveHandles = new Set(live.map((s) => s.handle));
+      const known = new Map(this.handles().map((h) => [h.handle, h]));
+      const targets: string[] = [];
+      const unknown: string[] = [];
+      for (const h of parseMentions(body)) {
+        if (h === 'all') {
+          for (const lh of liveHandles) if (lh !== input.author && !targets.includes(lh)) targets.push(lh);
+        } else if (!known.has(h)) {
+          unknown.push(h);
+        } else if (h !== input.author && !targets.includes(h)) {
+          targets.push(h);
+        }
+      }
+      if (unknown.length) {
+        const list = [...known.keys()].map((h) => '@' + h).join(', ');
+        throw new BoardError(`Unknown handle${unknown.length > 1 ? 's' : ''} ${unknown.map((h) => '@' + h).join(', ')}. Known: ${list}, @all.`);
+      }
+
+      const msg = this.insertMessage(channelName, input.author, body, targets, 'chat', !!input.viaSubagent);
+      const fromAgent = authorRow.kind === 'agent';
+      const lastHuman = this.lastHumanPostId();
+      let loopCount = fromAgent ? this.agentPingsSince(lastHuman) : 0;
+      let rateCount = fromAgent ? this.pingsInLastHour(input.author) : 0;
+      const results: PostTarget[] = [];
+      let loopTripped = false;
+
+      for (const h of targets) {
+        const targetIsAgent = known.get(h)!.kind === 'agent';
+        let status: DeliveryStatus = 'pending';
+        let reason: PostTarget['reason'];
+        if (fromAgent && targetIsAgent) {
+          if (loopCount >= this.limits.loopLimit) {
+            status = 'suppressed';
+            reason = 'loop-breaker';
+            loopTripped = true;
+          } else if (rateCount >= this.limits.rateLimit) {
+            status = 'suppressed';
+            reason = 'rate-limit';
+          } else {
+            loopCount++;
+            rateCount++;
+          }
+        }
+        this.insertDelivery(msg.id, h, status);
+        results.push({ handle: h, status, reason, online: !targetIsAgent || liveHandles.has(h) });
+      }
+
+      if (loopTripped && this.getMeta('loop_notice_after') !== String(lastHuman)) {
+        const agents = this.db
+          .prepare(
+            `SELECT DISTINCT m.author AS a FROM messages m JOIN handles h ON h.handle = m.author
+             WHERE h.kind = 'agent' AND m.id > ? ORDER BY m.id`,
+          )
+          .all(lastHuman) as { a: string }[];
+        const names = agents.map((r) => r.a);
+        const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? 'agents';
+        this.system(`@user ${who} have exchanged ${this.limits.loopLimit} pings without you; pings are paused until you post.`);
+        this.setMeta('loop_notice_after', String(lastHuman));
+      }
+
+      return { message: msg, targets: results, paused: this.paused, createdChannel };
+    });
+  }
+
+  // --- reading ------------------------------------------------------------
+
+  private unreadWhere(channel?: string): string {
+    return `FROM messages m
+      JOIN channels c ON c.name = m.channel
+      LEFT JOIN cursors k ON k.handle = $me AND k.channel = m.channel
+      WHERE c.archived = 0 AND m.author != $me AND m.id > COALESCE(k.last_read_id, 0)
+      ${channel ? 'AND m.channel = $channel' : ''}`;
+  }
+
+  unreadCount(handle: string, channel?: string): number {
+    const params: Record<string, string> = { $me: handle };
+    if (channel) params.$channel = channel;
+    const row = this.db.prepare(`SELECT COUNT(*) AS n ${this.unreadWhere(channel)}`).get(params) as { n: number };
+    return row.n;
+  }
+
+  mentionsPending(handle: string): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS n FROM deliveries WHERE handle = ? AND status IN ('pending', 'suppressed')")
+      .get(handle) as { n: number };
+    return row.n;
+  }
+
+  read(handle: string, opts: { channel?: string; unreadOnly?: boolean; limit?: number } = {}): ReadResult {
+    const limit = Math.max(1, Math.min(opts.limit ?? 20, 50));
+    const channel = opts.channel ? normalizeChannel(opts.channel) : undefined;
+    if (channel && !this.channel(channel)) throw new BoardError(`No channel #${channel}. Open channels: ${this.openChannelList()}.`);
+
+    if (opts.unreadOnly === false) {
+      const messages = (
+        this.db
+          .prepare('SELECT * FROM messages WHERE channel = ? ORDER BY id DESC LIMIT ?')
+          .all(channel ?? 'general', limit) as unknown as MessageRow[]
+      ).reverse();
+      return { messages, remainingUnread: this.unreadCount(handle), mentionsPending: this.mentionsPending(handle) };
+    }
+
+    return this.tx(() => {
+      const params: Record<string, string | number> = { $me: handle, $limit: limit };
+      if (channel) params.$channel = channel;
+      const messages = this.db
+        .prepare(`SELECT m.* ${this.unreadWhere(channel)} ORDER BY m.id LIMIT $limit`)
+        .all(params) as unknown as MessageRow[];
+
+      const lastPerChannel = new Map<string, number>();
+      for (const m of messages) lastPerChannel.set(m.channel, m.id);
+      const advance = this.db.prepare(
+        `INSERT INTO cursors (handle, channel, last_read_id) VALUES (?, ?, ?)
+         ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`,
+      );
+      for (const [ch, id] of lastPerChannel) advance.run(handle, ch, id);
+
+      const markDelivered = this.db.prepare(
+        "UPDATE deliveries SET status = 'delivered', via = COALESCE(via, 'read'), updated = ? WHERE message_id = ? AND handle = ? AND status IN ('pending', 'suppressed')",
+      );
+      for (const m of messages) markDelivered.run(this.now(), m.id, handle);
+
+      return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle) };
+    });
+  }
+
+  /** Messages after `afterId`, oldest first, for `board tail`. */
+  since(afterId: number, channel?: string, limit = 200): MessageRow[] {
+    if (channel) {
+      return this.db.prepare('SELECT * FROM messages WHERE id > ? AND channel = ? ORDER BY id LIMIT ?').all(afterId, normalizeChannel(channel), limit) as unknown as MessageRow[];
+    }
+    return this.db.prepare('SELECT * FROM messages WHERE id > ? ORDER BY id LIMIT ?').all(afterId, limit) as unknown as MessageRow[];
+  }
+
+  /** The last `n` messages, oldest first. */
+  recent(n: number, channel?: string): MessageRow[] {
+    const rows = channel
+      ? this.db.prepare('SELECT * FROM messages WHERE channel = ? ORDER BY id DESC LIMIT ?').all(normalizeChannel(channel), n)
+      : this.db.prepare('SELECT * FROM messages ORDER BY id DESC LIMIT ?').all(n);
+    return (rows as unknown as MessageRow[]).reverse();
+  }
+
+  who(): WhoRow[] {
+    const sessions = this.sessions();
+    return this.handles().map((h) => ({
+      handle: h.handle,
+      kind: h.kind,
+      model: h.model,
+      sessions: sessions
+        .filter((s) => s.handle === h.handle)
+        .map((s) => ({ harness: s.harness, state: this.isLive(s) ? s.state : 'offline', updated: s.updated, live: this.isLive(s) })),
+      unread: this.unreadCount(h.handle),
+    }));
+  }
+
+  failedDeliveries(): { message_id: number; handle: string; attempts: number; updated: number }[] {
+    return this.db.prepare("SELECT message_id, handle, attempts, updated FROM deliveries WHERE status = 'failed' ORDER BY updated DESC").all() as never;
+  }
+}

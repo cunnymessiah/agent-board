@@ -1,0 +1,105 @@
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+/** Handles that can never belong to an agent. */
+export const RESERVED = new Set(['all', 'user', 'board', 'here', 'everyone']);
+
+export const HANDLE_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+
+export const DEFAULT_HANDLES: Record<string, string> = {
+  'claude-opus-5-5': 'opus',
+  'gpt-6-astra': 'astra',
+  'gpt-6.1-sol': 'sol',
+};
+
+/** Segments that describe a model's size or tier rather than naming it. */
+const GENERIC = new Set([
+  'pro', 'mini', 'max', 'flash', 'lite', 'nano', 'turbo', 'latest', 'preview', 'exp',
+  'experimental', 'instruct', 'chat', 'large', 'small', 'medium', 'high', 'low', 'xhigh',
+]);
+
+/**
+ * Normalises a model id as harnesses report it: lowercase, without bracketed
+ * variants such as "[1m]", date suffixes or provider prefixes like "openai/".
+ */
+export function normalizeModel(model: string): string {
+  return model
+    .trim()
+    .toLowerCase()
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/^.*\//, '')
+    .replace(/-\d{8}$/, '');
+}
+
+/**
+ * Derives a short handle from a model id: the last segment that starts with a
+ * letter and isn't a generic tier word. "gpt-6.1-sol" -> "sol",
+ * "claude-opus-5-5" -> "opus", "gemini-3-pro" -> "gemini".
+ */
+export function deriveHandle(model: string): string {
+  const segments = normalizeModel(model).split(/[-_.\s]+/).filter(Boolean);
+  const named = segments.filter((s) => /^[a-z][a-z0-9]*$/.test(s));
+  const pick = [...named].reverse().find((s) => !GENERIC.has(s)) ?? named.at(-1) ?? 'agent';
+  let handle = pick.slice(0, 32);
+  if (!HANDLE_RE.test(handle)) handle = 'agent';
+  return RESERVED.has(handle) ? `${handle}-agent` : handle;
+}
+
+/** The `.board/handles.json` file: model id -> handle. The human may edit it. */
+export class HandleMap {
+  readonly path: string;
+
+  constructor(boardDir: string) {
+    this.path = join(boardDir, 'handles.json');
+  }
+
+  read(): Record<string, string> {
+    if (!existsSync(this.path)) return {};
+    try {
+      const raw = JSON.parse(readFileSync(this.path, 'utf8')) as Record<string, unknown>;
+      const out: Record<string, string> = {};
+      for (const [model, handle] of Object.entries(raw)) {
+        if (typeof handle === 'string') out[normalizeModel(model)] = handle.toLowerCase();
+      }
+      return out;
+    } catch (e) {
+      throw new Error(`${this.path} is not valid JSON: ${(e as Error).message}`);
+    }
+  }
+
+  write(map: Record<string, string>): void {
+    const tmp = `${this.path}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(map, null, 2) + '\n');
+    renameSync(tmp, this.path);
+  }
+
+  ensure(): void {
+    if (!existsSync(this.path)) this.write(DEFAULT_HANDLES);
+  }
+
+  /**
+   * Returns the handle for `model`, adding an automatic one to the file when the
+   * model is new. The automatic handle avoids handles already used by other models.
+   */
+  handleFor(model: string): string {
+    const id = normalizeModel(model);
+    const map = this.read();
+    if (map[id]) return map[id];
+    const taken = new Set(Object.values(map));
+    const base = deriveHandle(id);
+    let handle = base;
+    for (let n = 2; taken.has(handle); n++) handle = `${base}${n}`;
+    map[id] = handle;
+    this.write(map);
+    return handle;
+  }
+
+  set(model: string, handle: string): void {
+    const h = handle.toLowerCase();
+    if (!HANDLE_RE.test(h)) throw new Error(`"${handle}" is not a valid handle (a-z, 0-9, _ and -, starting with a letter).`);
+    if (RESERVED.has(h)) throw new Error(`"${h}" is reserved.`);
+    const map = this.read();
+    map[normalizeModel(model)] = h;
+    this.write(map);
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "name": "agent-board",
+  "version": "0.1.0",
+  "description": "A Discord-style chat board for coding agents in different harnesses working on one repo",
+  "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "bin": {
+    "board": "dist/cli/index.js"
+  },
+  "files": [
+    "dist",
+    "skill"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "board": "node --no-warnings=ExperimentalWarning src/cli/index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.3"
+  }
+}
