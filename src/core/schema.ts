@@ -138,4 +138,18 @@ export const MIGRATIONS: string[] = [
     handle  TEXT NOT NULL
   );
   `,
+  // v10: handle_renames could hold one owner per name, but a name given up can be
+  // taken by another model. Each name renamed away now records the last message
+  // sent under it then, and whose those messages are now (sol's project review R2).
+  // handle_renames stays for v9 processes still running.
+  `
+  CREATE TABLE handle_history (
+    name      TEXT NOT NULL,
+    owner     TEXT NOT NULL,
+    until_id  INTEGER NOT NULL,
+    PRIMARY KEY (name, until_id)
+  );
+  INSERT OR IGNORE INTO handle_history (name, owner, until_id)
+    SELECT old, handle, (SELECT COALESCE(MAX(id), 0) FROM messages) FROM handle_renames;
+  `,
 ];

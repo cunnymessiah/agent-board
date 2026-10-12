@@ -568,6 +568,18 @@ export class Board {
          SELECT message_id, $to, mentioned FROM delivery_origins WHERE handle = $from AND message_id IN (${moving})`,
       )
       .run({ $from: from, $to: to });
+    // A wake in flight that merges into the destination's row for the same message
+    // takes it over, unless the destination's own wake was claimed later: the
+    // newest attempt is the one whose failure gives the mention back (sol's
+    // project review R1). An older claim's late failure then finds nothing.
+    this.db
+      .prepare(
+        `UPDATE deliveries AS d SET status = 'sent', via = s.via, attempts = MAX(d.attempts, s.attempts), claim = s.claim, updated = s.updated
+         FROM deliveries AS s
+         WHERE d.handle = $to AND s.handle = $from AND s.message_id = d.message_id
+           AND s.status = 'sent' AND (d.status = 'pending' OR (d.status = 'sent' AND s.updated >= d.updated))`,
+      )
+      .run({ $from: from, $to: to });
     this.db
       .prepare(
         `INSERT OR IGNORE INTO deliveries (message_id, handle, status, via, attempts, claim, updated)
@@ -660,10 +672,13 @@ export class Board {
         this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(from);
         // Its past pings still count toward the loop and rate budgets: the budget
         // queries take a deleted handle for an agent, and the rate limit follows
-        // the author's earlier names (sol's project review #1).
-        this.db.prepare('DELETE FROM handle_renames WHERE old = ?').run(to);
-        this.db.prepare('UPDATE handle_renames SET handle = ? WHERE handle = ?').run(to, from);
-        this.db.prepare('INSERT OR REPLACE INTO handle_renames (old, handle) VALUES (?, ?)').run(from, to);
+        // the author's earlier names (sol's project review #1). Messages sent
+        // under `from` so far are `to`'s, even if another model takes `from` later
+        // (R2). With nothing sent since an earlier rename away, that one's owner keeps them.
+        this.db.prepare('UPDATE handle_history SET owner = ? WHERE owner = ?').run(to, from);
+        this.db
+          .prepare('INSERT OR IGNORE INTO handle_history (name, owner, until_id) SELECT ?, ?, COALESCE(MAX(id), 0) FROM messages')
+          .run(from, to);
       }
       if (live.length) this.system(`${from} is now ${to} (renamed in handles.json).`);
       return { from, to };
@@ -902,8 +917,10 @@ export class Board {
         `SELECT COUNT(*) AS n FROM deliveries d
          JOIN messages m ON m.id = d.message_id
          LEFT JOIN handles t ON t.handle = d.handle
-         WHERE (m.author = $a OR m.author IN (SELECT old FROM handle_renames WHERE handle = $a))
-           AND m.ts > $since AND COALESCE(t.kind, 'agent') = 'agent' AND d.status != 'suppressed'`,
+         WHERE m.ts > $since
+           AND COALESCE(
+             (SELECT h.owner FROM handle_history h WHERE h.name = m.author AND h.until_id >= m.id ORDER BY h.until_id LIMIT 1),
+             m.author) = $a AND COALESCE(t.kind, 'agent') = 'agent' AND d.status != 'suppressed'`,
       )
       .get({ $a: author, $since: this.now() - 3_600_000 }) as { n: number };
     return row.n;

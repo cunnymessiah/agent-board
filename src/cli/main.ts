@@ -132,6 +132,8 @@ function doctor(): number {
   const room = board.room;
   const live = board.liveSessions();
   const failed = board.failedDeliveries();
+  // Harness configs live in the worktree they run in (sol's project review R3).
+  const tree = worktreeOf(room);
   const lines = [
     `Room:        ${room.root}`,
     `Room id:     ${room.id}`,
@@ -143,12 +145,12 @@ function doctor(): number {
     `Limits:      ${board.limits.maxChars} chars, ${board.limits.loopLimit} agent pings per human post, ${board.limits.rateLimit} pings/hour`,
     `Live:        ${live.length ? live.map((s) => `@${s.handle} (${s.harness}, ${s.state})`).join(', ') : 'no live agent sessions'}`,
     `Failed:      ${failed.length ? failed.map((f) => `#${f.message_id} → @${f.handle} after ${f.attempts} attempts`).join(', ') : 'no failed deliveries'}`,
-    `Claude Code: ${existsSync(join(room.root, '.claude', 'settings.local.json')) ? 'hooks file present (.claude/settings.local.json)' : 'no hooks installed (board init --claude)'}`,
+    `Claude Code: ${existsSync(join(tree, '.claude', 'settings.local.json')) ? 'hooks file present (.claude/settings.local.json)' : 'no hooks installed (board init --claude)'}`,
   ];
   const codexSessions = board.sessions().filter((s) => s.harness === 'codex');
   const wakerPid = board.getMeta('waker');
   const versions = codexVersions();
-  lines.push(`Codex hooks: ${existsSync(join(room.root, '.codex', 'hooks.json')) ? '.codex/hooks.json present; trust it once with /hooks in Codex' : 'not installed (board init --codex)'}`);
+  lines.push(`Codex hooks: ${existsSync(join(tree, '.codex', 'hooks.json')) ? '.codex/hooks.json present; trust it once with /hooks in Codex' : 'not installed (board init --codex)'}`);
   if (!versions) lines.push('Codex:       could not run `codex app-server daemon version`; is Codex installed and on PATH?');
   else {
     lines.push(`Codex:       daemon ${versions.status ?? 'unknown'}, app-server ${versions.appServerVersion ?? '?'}, CLI ${versions.cliVersion ?? '?'}`);
@@ -159,7 +161,6 @@ function doctor(): number {
   }
   lines.push(`Waker:       ${wakerPid && pidAlive(Number(wakerPid)) ? `running (pid ${wakerPid}); log in .board/waker.log` : codexSessions.length ? 'not running; it starts with the next Codex hook or board MCP server, or run `board waker`' : 'not running (no Codex sessions yet)'}`);
   const oc = readServiceInfo();
-  const tree = worktreeOf(room);
   const ocConfig = ['opencode.json', 'opencode.jsonc'].find((f) => existsSync(join(tree, f)) && readFileSync(join(tree, f), 'utf8').includes('"board"'));
   lines.push(`OpenCode:    ${ocConfig ? `board MCP server in ${ocConfig}` : 'not installed (board init --opencode)'}`);
   lines.push(

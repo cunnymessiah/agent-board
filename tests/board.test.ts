@@ -399,6 +399,21 @@ describe('numbered handles are temporary', () => {
     }
   });
 
+  it("another model taking a freed name doesn't take that name's past pings with it (sol project review R2)", () => {
+    const { board } = tempBoard({ limits: { loopLimit: 100, rateLimit: 2 } });
+    join_(board, 'claude-opus-5-5');
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.renameModelHandle('gpt-6-astra', 'star');
+    board.post({ author: 'star', body: '@opus one' });
+    board.post({ author: 'star', body: '@opus two' });
+    board.read('opus');
+    board.renameModelHandle('gpt-6-astra', 'nova');
+    expect(board.post({ author: 'nova', body: '@opus three' }).targets[0]).toMatchObject({ status: 'suppressed', reason: 'rate-limit' });
+    board.renameModelHandle('gpt-6.1-sol', 'star'); // the free name, for another model
+    expect(board.post({ author: 'nova', body: '@opus four' }).targets[0]).toMatchObject({ status: 'suppressed', reason: 'rate-limit' });
+    expect(board.post({ author: 'star', body: '@opus from sol' }).targets[0]).toMatchObject({ status: 'pending' }); // the new star's own budget
+  });
+
   it('gives a failed wake back after a model switch moved it, but never undoes a later claim (sol project review #2)', () => {
     const { board, clock } = tempBoard();
     board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
@@ -411,6 +426,27 @@ describe('numbered handles are temporary', () => {
     expect(board.claimableCount('sol')).toBe(1);
     board.releaseWakes('sol', board.claimWakes('sol', 'waker'));
     expect(board.failedDeliveries()).toHaveLength(1); // its third attempt failed, and doctor lists it
+  });
+
+  it('a wake merged into the new handle’s row for the same message keeps the newest claim (sol project review R1)', () => {
+    for (const movedIsNewer of [true, false]) {
+      const { board, clock } = tempBoard();
+      board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      board.post({ author: 'user', body: '@astra @sol merged origins' });
+      board.releaseWakes('astra', board.claimWakes('astra', 'waker'));
+      board.releaseWakes('sol', board.claimWakes('sol', 'waker'));
+      const claims: Record<string, ReturnType<typeof board.claimWakes>> = {};
+      for (const h of movedIsNewer ? ['sol', 'astra'] : ['astra', 'sol']) {
+        clock.t += 1000;
+        claims[h] = board.claimWakes(h, 'waker'); // second attempts, both sent
+      }
+      board.setSessionModel('a', 'gpt-6.1-sol'); // astra's row merges into sol's
+      const [newer, older] = movedIsNewer ? [claims.astra, claims.sol] : [claims.sol, claims.astra];
+      board.releaseWakes('x', older); // the older attempt's failure finds nothing
+      expect(board.claimableCount('sol')).toBe(0);
+      board.releaseWakes('x', newer);
+      expect(board.claimableCount('sol')).toBe(1);
+    }
   });
 
   it('an earlier claim failing late never undoes the resend that took over', () => {
