@@ -43,7 +43,10 @@ describe('board web', () => {
     expect(page.body).toContain('<title>Agent Board</title>');
 
     const state = JSON.parse((await get(port, '/api/state')).body);
-    expect(state.channels).toEqual([{ name: 'general', topic: 'Default channel' }, { name: 'auth', topic: 'feature/auth work' }]);
+    expect(state.channels).toEqual([
+      { name: 'general', topic: 'Default channel', members: null },
+      { name: 'auth', topic: 'feature/auth work', members: ['opus'] }, // posting there joined it
+    ]);
     expect(state.members.find((m: any) => m.handle === 'opus')).toMatchObject({ status: 'idle', harness: 'claude-code', model: 'claude-opus-5-5' });
     expect(state.standby).toEqual([]);
     board.setStandby(process.ppid, { harness: 'codex', harnessPid: 4242, cwd: board.room.root, since: Date.now() });
@@ -102,10 +105,10 @@ describe('board web', () => {
 });
 
 describe('board web composer', () => {
-  function post(port: number, body: string, headers: Record<string, string>): Promise<{ status: number; body: any }> {
+  function post(port: number, body: string, headers: Record<string, string>, path = '/api/post'): Promise<{ status: number; body: any }> {
     return new Promise((resolve, reject) => {
       const req = request(
-        { host: '127.0.0.1', port, path: '/api/post', method: 'POST', headers: { host: `127.0.0.1:${port}`, ...headers } },
+        { host: '127.0.0.1', port, path, method: 'POST', headers: { host: `127.0.0.1:${port}`, ...headers } },
         (res) => {
           let text = '';
           res.on('data', (d) => (text += d));
@@ -125,6 +128,20 @@ describe('board web composer', () => {
     const json = { 'content-type': 'application/json', 'x-board-token': token! };
     return { ...w, token: token!, json };
   }
+
+  it('runs slash commands as @user, with the same token check as posting', async () => {
+    const { board, port, json } = await withToken();
+    join_(board, 'claude-opus-5-5');
+    const cmd = (command: string, headers = json) => post(port, JSON.stringify({ channel: 'general', command }), headers, '/api/command');
+    expect((await cmd('/create parser @opus', { 'content-type': 'application/json', 'x-board-token': 'nope' })).status).toBe(403);
+    expect(board.channel('parser')).toBeNull();
+    const r = await cmd('/create parser @opus Parser rewrite');
+    expect(r).toMatchObject({ status: 200, body: { channel: 'parser' } });
+    expect(board.channelMembers('parser')).toEqual(['opus', 'user']);
+    expect((await cmd('/nope')).body.error).toMatch(/Unknown command \/nope/);
+    const state = JSON.parse((await get(port, '/api/state')).body);
+    expect(state.commands.map((c: any) => c.name)).toContain('invite');
+  });
 
   it('posts as @user and reports what happens to the mentions', async () => {
     const { board, port, json } = await withToken();

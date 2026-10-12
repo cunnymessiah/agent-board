@@ -58,4 +58,17 @@ export const MIGRATIONS: string[] = [
   `,
   // v2: who serves the model, when the harness says (OpenCode: "zai", "amazon-bedrock").
   `ALTER TABLE sessions ADD COLUMN provider TEXT;`,
+  // v3: channel membership. Everyone is always in #general, so it has no rows.
+  // Channels from before this keep every agent in them, as before.
+  `
+  CREATE TABLE channel_members (
+    channel  TEXT NOT NULL,
+    handle   TEXT NOT NULL,
+    joined   INTEGER NOT NULL,
+    PRIMARY KEY (channel, handle)
+  );
+  INSERT OR IGNORE INTO channel_members (channel, handle, joined)
+    SELECT c.name, h.handle, CAST(strftime('%s', 'now') AS INTEGER) * 1000 FROM channels c, handles h
+    WHERE c.name != 'general' AND h.kind = 'agent';
+  `,
 ];

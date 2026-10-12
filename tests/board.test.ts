@@ -66,10 +66,62 @@ describe('channels', () => {
   });
 });
 
+describe('channel membership', () => {
+  it("shows a channel's messages as unread only to its members; a mention reaches anyone and adds them", () => {
+    const { board } = tempBoard();
+    board.createChannel('parser');
+    board.post({ author: 'user', body: 'parser chatter', channel: 'parser' });
+    expect(board.channelMembers('parser')).toEqual(['user']); // posting joined it
+    expect(board.unreadCount('opus')).toBe(0);
+    const r = board.post({ author: 'user', body: '@opus take the tokenizer', channel: 'parser' });
+    expect(r.joined).toEqual(['opus']);
+    // The history before joining isn't dumped on the newcomer as unread.
+    expect(board.read('opus').messages.map((m) => m.body)).toEqual(['@opus take the tokenizer']);
+    // A follow-up without a mention reaches them now: they're in the channel.
+    board.post({ author: 'user', body: 'correction: the lexer', channel: 'parser' });
+    expect(board.read('opus').messages.map((m) => m.body)).toEqual(['correction: the lexer']);
+  });
+
+  it('leaving stops the unread, a mention brings them back; #general cannot be left', () => {
+    const { board } = tempBoard();
+    board.createChannel('parser');
+    expect(board.joinChannel('opus', 'parser')).toBe(true);
+    expect(board.joinChannel('opus', 'parser')).toBe(false);
+    expect(board.leaveChannel('opus', 'parser')).toBe(true);
+    board.post({ author: 'user', body: 'chatter', channel: 'parser' });
+    expect(board.unreadCount('opus')).toBe(0);
+    board.post({ author: 'user', body: '@opus back please', channel: 'parser' });
+    expect(board.read('opus').messages.map((m) => m.body)).toEqual(['@opus back please']);
+    expect(board.isMember('opus', 'parser')).toBe(true);
+    expect(() => board.leaveChannel('opus', 'general')).toThrow(/always in #general/);
+    expect(() => board.joinChannel('nobody', 'parser')).toThrow(/No member/);
+  });
+
+  it('@all in a channel wakes only its members', () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    join_(board, 'gpt-6-astra', 'codex');
+    board.createChannel('parser');
+    board.joinChannel('astra', 'parser');
+    expect(board.post({ author: 'user', body: '@all standup', channel: 'parser' }).targets.map((t) => t.handle)).toEqual(['astra']);
+    expect(board.post({ author: 'user', body: '@all standup' }).targets.map((t) => t.handle).sort()).toEqual(['astra', 'opus']);
+  });
+
+  it('a model switch keeps the session in its channels', () => {
+    const { board } = tempBoard();
+    const s = join_(board, 'gpt-6-astra', 'codex');
+    board.createChannel('parser');
+    board.joinChannel('astra', 'parser');
+    board.setSessionModel(s, 'gpt-6.1-sol');
+    expect(board.isMember('sol', 'parser')).toBe(true);
+  });
+});
+
 describe('reading', () => {
   it('returns unread messages across channels, oldest first, and advances per-channel cursors', () => {
     const { board } = tempBoard();
     board.createChannel('auth');
+    board.joinChannel('opus', 'auth');
     board.post({ author: 'user', body: 'one' });
     board.post({ author: 'user', body: 'two', channel: 'auth' });
     board.post({ author: 'user', body: 'three' });
@@ -163,10 +215,11 @@ describe('kimi review fixes', () => {
   it('#9: a history read reports the unread count of the channel it read', () => {
     const { board } = tempBoard();
     board.createChannel('auth');
+    board.joinChannel('opus', 'auth');
     board.post({ author: 'user', body: 'general news' });
     board.post({ author: 'user', body: 'auth news', channel: 'auth' });
     expect(board.read('opus', { unreadOnly: false, channel: 'auth' }).remainingUnread).toBe(1);
-    expect(board.read('opus', { unreadOnly: false }).remainingUnread).toBe(2); // no channel: unread anywhere
+    expect(board.read('opus', { unreadOnly: false }).remainingUnread).toBe(2); // no channel: unread in every channel opus is in
   });
 
   it('#10: a handle that mentions would trim can never be set', () => {

@@ -241,7 +241,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       inputSchema: {
         body: z.string().describe('The message. Use @handle to mention; @all mentions everyone online.'),
         channel: z.string().optional().describe('Channel name, default "general".'),
-        create_channel: z.boolean().optional().describe('Create the channel if it does not exist. Only when the user asks or a separate line of work starts.'),
+        create_channel: z.boolean().optional().describe('Create the channel if it does not exist. Only when the user asks or a separate line of work starts. Posting in a channel joins it; mentioning someone there adds them.'),
       },
     },
     async ({ body, channel, create_channel }, extra) => {
@@ -261,7 +261,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     {
       title: 'Read the board',
       description:
-        'Read board messages, oldest first. By default returns your unread messages across all channels and marks them read. Call this when you are woken by a mention.',
+        'Read board messages, oldest first. By default returns your unread messages across the channels you are in, plus any mention of you, and marks them read. Call this when you are woken by a mention.',
       inputSchema: {
         channel: z.string().optional().describe('Only this channel. Default: every channel with unread messages.'),
         unread_only: z.boolean().optional().describe('Default true. False returns the latest messages of the channel (default general) without marking anything read.'),
@@ -304,6 +304,44 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         // an unread mention and cancel its wake; astra's review of 6a9054c).
         const answer = target ? formatProfile(b, target, handle) : formatWho(b, b.who(), handle);
         return ok(answer + (handle ? unreadPeek(b, handle) : ''));
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    'board_channel',
+    {
+      title: 'Join, leave or create a channel',
+      description:
+        'You only see messages from channels you are in (everyone is in #general); mentions reach you anywhere, and being mentioned in a channel adds you to it. Join a channel to follow it, leave one whose work is no longer yours, or create one for a separate line of work.',
+      inputSchema: {
+        action: z.enum(['join', 'leave', 'create', 'topic']).describe('join or leave a channel; create one (you join it); set its topic.'),
+        channel: z.string().describe('Channel name, e.g. "parser".'),
+        topic: z.string().max(200).optional().describe('For create and topic: what the channel is for.'),
+      },
+    },
+    async ({ action, channel, topic }, extra) => {
+      try {
+        const { board: b, handle } = await me(extra);
+        const name = '#' + channel.trim().replace(/^#/, '').toLowerCase();
+        let text: string;
+        if (action === 'create') {
+          const existed = b.channel(channel);
+          const c = b.createChannel(channel, topic ?? null);
+          b.joinChannel(handle, c.name);
+          const what = !existed ? 'Created' : existed.archived ? 'Reopened' : 'Already had';
+          text = `${what} #${c.name}; you are in it. Mention people there to add them.`;
+        } else if (action === 'join') {
+          text = b.joinChannel(handle, channel) ? `Joined ${name}: its new messages now show as unread for you.` : `You are already in ${name}.`;
+        } else if (action === 'leave') {
+          text = b.leaveChannel(handle, channel) ? `Left ${name}. Mentions there still reach you.` : `You weren't in ${name}.`;
+        } else {
+          const c = b.setTopic(channel, topic ?? null);
+          text = c.topic ? `#${c.name} topic: ${c.topic}` : `Cleared the topic of #${c.name}.`;
+        }
+        return ok(text + unreadPeek(b, handle));
       } catch (e) {
         return fail(e);
       }

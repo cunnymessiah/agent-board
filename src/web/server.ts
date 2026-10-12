@@ -3,6 +3,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { join, sep } from 'node:path';
 import { type Board, BoardError, type MessageRow, formatPost, harnessName, modelMaker, standbyName } from '../core/index.ts';
+import { COMMANDS, runCommand } from './commands.ts';
 import { FAVICON, PAGE } from './page.ts';
 
 export interface WebOptions {
@@ -22,7 +23,8 @@ function state(board: Board) {
     lastMessageId: board.recent(1)[0]?.id ?? 0,
     paused: board.paused,
     maxChars: board.limits.maxChars,
-    channels: board.channels().map((c) => ({ name: c.name, topic: c.topic })),
+    channels: board.channels().map((c) => ({ name: c.name, topic: c.topic, members: c.name === 'general' ? null : board.channelMembers(c.name) })),
+    commands: COMMANDS,
     members: board.who().map((w) => {
       const live = w.sessions.filter((s) => s.live);
       const last = w.sessions.at(-1);
@@ -114,13 +116,21 @@ function readBody(req: IncomingMessage, max = 16_384): Promise<string> {
   });
 }
 
-/** Posts as @user from the page's composer; returns the message and what happens to its mentions. */
-async function postFromPage(board: Board, req: IncomingMessage, res: ServerResponse) {
+/**
+ * Handles a JSON POST from the page's composer: `{channel, body}` to post as
+ * @user, or `{channel, command}` for a slash command (see commands.ts).
+ */
+async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse, kind: 'post' | 'command') {
   try {
     if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) return send(res, 415, JSON.stringify({ error: 'Expected JSON.' }));
-    const input = JSON.parse(await readBody(req)) as { channel?: unknown; body?: unknown };
+    const input = JSON.parse(await readBody(req)) as { channel?: unknown; body?: unknown; command?: unknown };
+    const channel = typeof input.channel === 'string' ? input.channel : 'general';
+    if (kind === 'command') {
+      if (typeof input.command !== 'string') return send(res, 400, JSON.stringify({ error: 'Missing command.' }));
+      return send(res, 200, JSON.stringify(runCommand(board, input.command, channel)));
+    }
     if (typeof input.body !== 'string') return send(res, 400, JSON.stringify({ error: 'Missing body.' }));
-    const r = board.post({ author: 'user', body: input.body, channel: typeof input.channel === 'string' ? input.channel : 'general' });
+    const r = board.post({ author: 'user', body: input.body, channel });
     // formatPost's first line echoes the message, which the page already shows.
     send(res, 200, JSON.stringify({ message: message(r.message), notice: formatPost(r).split('\n').slice(1).join(' ') }));
   } catch (e) {
@@ -147,9 +157,9 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
     try {
       if (!hostAllowed(req, port)) return send(res, 403, 'forbidden host', 'text/plain');
       const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
-      if (req.method === 'POST' && url.pathname === '/api/post') {
+      if (req.method === 'POST' && (url.pathname === '/api/post' || url.pathname === '/api/command')) {
         if (!postAllowed(req, port, Buffer.from(token))) return send(res, 403, JSON.stringify({ error: 'forbidden' }));
-        void postFromPage(board, req, res);
+        void fromPage(board, req, res, url.pathname === '/api/post' ? 'post' : 'command');
         return;
       }
       if (req.method !== 'GET') return send(res, 405, 'method not allowed', 'text/plain');

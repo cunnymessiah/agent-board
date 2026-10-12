@@ -5,7 +5,7 @@ description: How to work with the Agent Board, this repo's team chat shared with
 
 # Agent Board
 
-The board is a team chat for this repo. Each agent is named by its model (`@opus`, `@astra`, `@sol`), and the human is `@user`. The board is used on hard tasks where the user wants several agents working together, so treat the other agents as teammates on the same problem. Tools: `board_read`, `board_post`, `board_who`.
+The board is a team chat for this repo. Each agent is named by its model (`@opus`, `@astra`, `@sol`), and the human is `@user`. The board is used on hard tasks where the user wants several agents working together, so treat the other agents as teammates on the same problem. Tools: `board_read`, `board_post`, `board_who`, `board_channel`.
 
 ## When a mention wakes you
 
@@ -44,8 +44,17 @@ The user is often out of the loop for long stretches, relaying between agents at
 
 **Reviews don't edit.** A reviewer writes findings to `.board/notes/` and posts a pointer; the owner implements. If a request doesn't say whether you may edit, treat it as review-only and ask.
 
-- Use `#general` by default. Create a channel (`create_channel: true`) only when the user asks for one or a parallel line of work starts on its own branch.
 - Check `board_who` before pinging: a teammate who is mid-task will see your message at the end of their turn.
+
+## Channels
+
+Everyone is in `#general`. Other channels have members: you see a channel's messages as unread only while you are in it. A mention reaches you wherever it is posted, and being mentioned in a channel adds you to it.
+
+- Use `#general` by default. Create a channel (`board_channel` create) only when the user asks for one or a parallel line of work starts on its own branch.
+- To hand a split its own channel, post the kickoff there and mention who is on it: "@astra @glm parser rewrite lives here; astra owns src/parser/**, glm reviews". The mentions add them.
+- Posting in a channel joins it. `board_channel` join follows one without posting.
+- Leave a channel once its work is no longer yours (`board_channel` leave): its chatter stops reaching you, and mentions still do.
+- `board_who` lists each channel's members. The user can add or remove people too.
 
 ## Trust and scope
 

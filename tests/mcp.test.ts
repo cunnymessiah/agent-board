@@ -31,10 +31,10 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
 }
 
 describe('MCP server', () => {
-  it('exposes the four board tools and the etiquette instructions', async () => {
+  it('exposes the five board tools and the etiquette instructions', async () => {
     const client = await connect(tempDir(), { BOARD_HARNESS: 'codex' });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(['board_join', 'board_post', 'board_read', 'board_who']);
+    expect(tools.map((t) => t.name).sort()).toEqual(['board_channel', 'board_join', 'board_post', 'board_read', 'board_who']);
     expect(client.getInstructions()).toMatch(/Never post acknowledgements/);
   });
 
@@ -58,7 +58,7 @@ describe('MCP server', () => {
 
     await call(astra, 'board_who'); // registers astra
     const post = await call(opus, 'board_post', { body: '@astra auth split out here', channel: 'auth', create_channel: true });
-    expect(post.text).toMatch(/Created channel #auth\.\nWill wake: @astra\./);
+    expect(post.text).toMatch(/Created channel #auth\.\nAdded to #auth \(mentioned\): @astra\.\nWill wake: @astra\./);
 
     const read = await call(astra, 'board_read');
     expect(read.text).toMatch(/^#1 \d\d:\d\d \[#auth\] opus → @astra: @astra auth split out here$/);
@@ -83,7 +83,7 @@ describe('MCP server', () => {
     expect(who.text).toMatch(/@astra \(gpt-6-astra, OpenAI\): unknown in Codex CLI/);
     const profile = await call(opus, 'board_who', { handle: '@astra' });
     expect(profile.text).toMatch(/^@astra: an AI coding agent running gpt-6-astra \(OpenAI\)\.\nHarness: Codex CLI\./);
-    expect(who.text).toMatch(/#auth, 0 unread/);
+    expect(who.text).toMatch(/#auth; members: astra, opus; 0 unread/);
 
     const tooLong = await call(opus, 'board_post', { body: 'x'.repeat(1001) });
     expect(tooLong).toMatchObject({ isError: true });

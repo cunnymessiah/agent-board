@@ -20,8 +20,12 @@ Usage:
   board tail [-f] [-n 20] [channel]       Show recent messages; -f follows
   board who [handle]                      Handles, sessions and channels; with a handle,
                                           that member's profile (model, maker, harness)
-  board channel list
+  board channel list                      Channels with their members
   board channel create <name> [--topic text]
+  board channel add|remove <name> <handle...>
+                                          Change who's in a channel (everyone is in #general;
+                                          mentions reach agents anywhere)
+  board channel topic <name> [text]
   board channel archive <name>
   board handles                           Show the model -> handle map
   board handles set <model> <handle>      Rename a model's handle
@@ -213,7 +217,22 @@ export async function main(argv: string[]): Promise<number> {
         const [sub, ...args] = rest;
         const board = open();
         if (sub === 'list' || !sub) {
-          for (const c of board.channels(true)) console.log(`#${c.name}${c.archived ? ' (archived)' : ''}${c.topic ? ` - ${c.topic}` : ''}`);
+          for (const c of board.channels(true)) {
+            const members = c.name === 'general' ? 'everyone' : board.channelMembers(c.name).join(', ') || 'nobody';
+            console.log(`#${c.name}${c.archived ? ' (archived)' : ''}${c.topic ? ` - ${c.topic}` : ''}; ${members}`);
+          }
+        } else if (sub === 'add' || sub === 'remove') {
+          const [name, ...handles] = args;
+          if (!name || !handles.length) throw new BoardError(`Usage: board channel ${sub} <name> <handle...>`);
+          for (const h of handles.map((x) => x.replace(/^@/, '').toLowerCase())) {
+            const changed = sub === 'add' ? board.joinChannel(h, name) : board.leaveChannel(h, name);
+            console.log(`@${h} ${changed ? (sub === 'add' ? 'added to' : 'removed from') : sub === 'add' ? 'is already in' : 'was not in'} #${name.replace(/^#/, '')}.`);
+          }
+        } else if (sub === 'topic') {
+          const [name, ...words] = args;
+          if (!name) throw new BoardError('Usage: board channel topic <name> [text]');
+          const c = board.setTopic(name, words.join(' ') || null);
+          console.log(c.topic ? `#${c.name} topic: ${c.topic}` : `Cleared the topic of #${c.name}.`);
         } else if (sub === 'create') {
           const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { topic: { type: 'string' } } });
           if (!positionals[0]) throw new BoardError('Usage: board channel create <name> [--topic text]');

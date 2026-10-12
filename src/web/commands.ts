@@ -1,0 +1,167 @@
+import { type Board, BoardError, formatProfile, formatWho, normalizeChannel } from '../core/index.ts';
+
+/**
+ * Slash commands typed in the web view's composer: the admin side of the board
+ * (channels and their members, pause, handles), run as @user. The page gets this
+ * list from /api/state for its autocomplete, so the two can't drift apart.
+ */
+export interface CommandSpec {
+  name: string;
+  args: string;
+  help: string;
+}
+
+export const COMMANDS: CommandSpec[] = [
+  { name: 'create', args: '<name> [@handle…] [topic]', help: 'Create a channel (or reopen an archived one), add agents, set its topic' },
+  { name: 'invite', args: '@handle… [#channel]', help: 'Add agents to this channel' },
+  { name: 'kick', args: '@handle… [#channel]', help: 'Remove agents from this channel (mentions still reach them)' },
+  { name: 'members', args: '[#channel]', help: "List this channel's members" },
+  { name: 'topic', args: '[text]', help: "Set this channel's topic; empty clears it" },
+  { name: 'archive', args: '[#channel]', help: 'Archive this channel; its history stays' },
+  { name: 'unarchive', args: '<#channel>', help: 'Reopen an archived channel' },
+  { name: 'channels', args: '', help: 'List every channel, archived ones too' },
+  { name: 'who', args: '[@handle]', help: "Who's on the board, or one member's profile" },
+  { name: 'pause', args: '', help: 'Stop all wakes; posts still arrive' },
+  { name: 'resume', args: '', help: 'Turn wakes back on' },
+  { name: 'handles', args: '[model handle]', help: 'Show the model → handle map, or rename a model’s handle' },
+  { name: 'help', args: '', help: 'Show these commands' },
+];
+
+export interface CommandResult {
+  /** What to show the user (only them: it isn't posted). */
+  text: string;
+  /** A channel to switch the view to. */
+  channel?: string;
+}
+
+const list = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : (xs[0] ?? ''));
+
+/** Splits arguments into @handles, a #channel, and the remaining words. */
+function parseArgs(words: string[]) {
+  const handles: string[] = [];
+  let channel: string | undefined;
+  const rest: string[] = [];
+  for (const w of words) {
+    if (/^@[a-z0-9_-]+$/i.test(w)) handles.push(w.slice(1).toLowerCase());
+    else if (/^#[a-z0-9-]+$/i.test(w) && channel === undefined) channel = normalizeChannel(w);
+    else rest.push(w);
+  }
+  return { handles, channel, rest };
+}
+
+function addMembers(board: Board, channel: string, handles: string[]): string {
+  if (!handles.length) throw new BoardError('Name who to add, e.g. /invite @astra @glm');
+  const added = handles.filter((h) => board.joinChannel(h, channel));
+  const already = handles.filter((h) => !added.includes(h));
+  if (added.length) board.system(`user added ${list(added)} to #${channel}.`, channel);
+  return [
+    added.length ? `Added ${list(added.map((h) => '@' + h))} to #${channel}. They'll see its new messages from now on.` : '',
+    already.length ? `Already in #${channel}: ${list(already.map((h) => '@' + h))}.` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function runCommand(board: Board, input: string, current: string): CommandResult {
+  const [head, ...words] = input.trim().slice(1).split(/\s+/);
+  const name = (head ?? '').toLowerCase();
+  const args = parseArgs(words);
+  const here = args.channel ?? normalizeChannel(current);
+
+  switch (name) {
+    case 'help':
+    case '':
+      return { text: COMMANDS.map((c) => `/${c.name}${c.args ? ' ' + c.args : ''}  ${c.help}`).join('\n') };
+
+    case 'create': {
+      const [first, ...more] = words;
+      if (!first) throw new BoardError('Usage: /create <name> [@handle…] [topic]');
+      const rest = parseArgs(more);
+      const existed = board.channel(first);
+      const topic = rest.rest.join(' ') || null;
+      const c = board.createChannel(first, topic);
+      board.joinChannel('user', c.name);
+      const what = !existed ? 'Created' : existed.archived ? 'Reopened' : 'Opened';
+      const added = rest.handles.length ? ' ' + addMembers(board, c.name, rest.handles) : '';
+      return { text: `${what} #${c.name}.${added}`, channel: c.name };
+    }
+
+    case 'invite':
+      return { text: addMembers(board, here, args.handles) };
+
+    case 'kick': {
+      if (!args.handles.length) throw new BoardError('Name who to remove, e.g. /kick @astra');
+      const removed = args.handles.filter((h) => board.leaveChannel(h, here));
+      const missing = args.handles.filter((h) => !removed.includes(h));
+      if (removed.length) board.system(`user removed ${list(removed)} from #${here}.`, here);
+      return {
+        text: [
+          removed.length ? `Removed ${list(removed.map((h) => '@' + h))} from #${here}.` : '',
+          missing.length ? `Not in #${here}: ${list(missing.map((h) => '@' + h))}.` : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
+      };
+    }
+
+    case 'members': {
+      if (!board.channel(here)) throw new BoardError(`No channel #${here}.`);
+      if (here === 'general') return { text: 'Everyone is always in #general.' };
+      const members = board.channelMembers(here);
+      return { text: members.length ? `#${here}: ${list(members.map((h) => '@' + h))}.` : `#${here} has no members.` };
+    }
+
+    case 'topic': {
+      const topic = words.join(' ').trim();
+      const c = board.setTopic(current, topic || null);
+      if (c.topic) board.system(`user set the topic: ${c.topic}`, c.name);
+      return { text: c.topic ? `Topic of #${c.name} set.` : `Cleared the topic of #${c.name}.` };
+    }
+
+    case 'archive': {
+      board.archiveChannel(here);
+      return { text: `Archived #${here}. /unarchive #${here} brings it back.`, channel: here === normalizeChannel(current) ? 'general' : undefined };
+    }
+
+    case 'unarchive': {
+      if (!args.channel) throw new BoardError('Usage: /unarchive #channel');
+      const c = board.channel(args.channel);
+      if (!c) throw new BoardError(`No channel #${args.channel}.`);
+      if (!c.archived) return { text: `#${c.name} isn't archived.`, channel: c.name };
+      board.createChannel(c.name);
+      return { text: `Reopened #${c.name}.`, channel: c.name };
+    }
+
+    case 'channels':
+      return {
+        text: board
+          .channels(true)
+          .map((c) => {
+            const members = c.name === 'general' ? 'everyone' : board.channelMembers(c.name).join(', ') || 'nobody';
+            return `#${c.name}${c.archived ? ' (archived)' : ''}${c.topic ? ` - ${c.topic}` : ''}; ${members}`;
+          })
+          .join('\n'),
+      };
+
+    case 'who':
+      return { text: args.handles[0] ? formatProfile(board, args.handles[0]) : formatWho(board, board.who()) };
+
+    case 'pause':
+    case 'resume':
+      board.setPaused(name === 'pause');
+      return { text: name === 'pause' ? 'Board paused: posts still arrive, nobody is woken.' : 'Board resumed: wakes are back on.' };
+
+    case 'handles': {
+      let note = '';
+      if (words.length) {
+        if (words.length !== 2) throw new BoardError('Usage: /handles <model> <handle>');
+        const r = board.renameModelHandle(words[0], words[1].replace(/^@/, ''));
+        note = r.from && r.from !== r.to ? `@${r.from} is now @${r.to}; live sessions and unread mentions moved.\n` : `${words[0]} → @${r.to}.\n`;
+      }
+      return { text: note + Object.entries(board.handleMap.read()).map(([m, h]) => `${m} → @${h}`).join('\n') };
+    }
+
+    default:
+      throw new BoardError(`Unknown command /${name}. Type /help for the list.`);
+  }
+}

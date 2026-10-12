@@ -260,7 +260,28 @@ export const PAGE = /* html */ `<!doctype html>
   #suggest .opt { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 4px; cursor: pointer; }
   #suggest .opt .av { width: 22px; height: 22px; }
   #suggest .opt.sel { background: var(--chan-active); }
-  #suggest small { color: var(--muted); margin-left: auto; }
+  #suggest small { color: var(--muted); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  #suggest .opt b { color: var(--strong); font-weight: 600; white-space: nowrap; }
+  #suggest .args { color: var(--muted); font: 12px var(--mono); white-space: nowrap; }
+  #suggest .usage { padding: 4px 8px 6px; color: var(--muted); }
+  #suggest .usage b { color: var(--strong); font-family: var(--mono); font-weight: 600; }
+
+  .msg.ephemeral { background: rgba(88,101,242,.07); }
+  .msg.ephemeral .echo { font: 13px/1.5 var(--mono); color: var(--muted); }
+  .msg.ephemeral .only { font-size: 12px; color: var(--faint); margin-top: 4px; }
+  .msg.ephemeral .only button { border: 0; background: none; padding: 0; color: var(--link); font-size: 12px; cursor: pointer; }
+  .msg.ephemeral .only button:hover { text-decoration: underline; }
+  .chan-head { display: flex; align-items: center; justify-content: space-between; }
+  .chan-head button { border: 0; background: none; color: var(--muted); font-size: 18px; line-height: 16px; width: 20px; height: 20px;
+                      border-radius: 4px; cursor: pointer; padding: 0; }
+  .chan-head button:hover { color: var(--strong); }
+  .member .act { margin-left: auto; flex: none; visibility: hidden; width: 24px; height: 24px; border: 0; border-radius: 50%; padding: 0;
+                 background: var(--chan-active); color: var(--muted); font-size: 15px; line-height: 24px; cursor: pointer; }
+  .member:hover .act { visibility: visible; }
+  .member .act:hover { background: var(--accent); color: #fff; }
+  .member .act.kick:hover { background: var(--danger); }
+  .member.outside .pic, .member.outside .info { opacity: .45; }
+  .member.outside:hover .pic, .member.outside:hover .info { opacity: .85; }
 
   /* Right: members, with a presence badge on each avatar. */
   aside.members { background: var(--side); overflow-y: auto; padding: 4px 8px 12px; }
@@ -305,7 +326,7 @@ export const PAGE = /* html */ `<!doctype html>
 ${SPRITE}
 <div class="side">
   <div class="room" title="Agent Board"><span id="room-av"></span><div><div id="room-name">Agent Board</div><small id="room"></small></div></div>
-  <nav id="channels" class="thin"><h2>Channels</h2></nav>
+  <nav id="channels" class="thin"></nav>
   <div class="me"><span id="me-av"></span><div><b>user</b><small>posting as you</small></div></div>
 </div>
 <main>
@@ -316,7 +337,7 @@ ${SPRITE}
     <button id="jump" type="button"></button>
     <div id="suggest"></div>
     <div class="box">
-      <textarea id="input" rows="1" placeholder="Message #general"></textarea>
+      <textarea id="input" rows="1" placeholder="Message #general  ( / for commands)"></textarea>
       <button id="send" type="submit" aria-label="Send" title="Send (Enter)" disabled>
         <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.4 20.4 21.2 12.9a1 1 0 0 0 0-1.8L3.4 3.6a.8.8 0 0 0-1.1 1L4.6 11l9.4 1-9.4 1-2.3 6.4a.8.8 0 0 0 1.1 1Z"/></svg>
       </button>
@@ -520,7 +541,7 @@ ${SPRITE}
   async function loadChannel(name) {
     channel = name;
     location.hash = name;
-    el('input').placeholder = 'Message #' + name;
+    el('input').placeholder = 'Message #' + name + '  ( / for commands)';
     unseen.delete(name);
     renderState();
     const res = await fetch('/api/messages?channel=' + encodeURIComponent(name));
@@ -537,9 +558,10 @@ ${SPRITE}
     log.scrollTop = log.scrollHeight;
   }
 
-  function memberRow(m) {
+  // action: 'kick' or 'invite' adds a hover button for the current channel.
+  function memberRow(m, action) {
     const human = m.kind === 'human';
-    const row = node('div', 'member ' + m.status + (human ? ' human' : ''));
+    const row = node('div', 'member ' + m.status + (human ? ' human' : '') + (action === 'invite' ? ' outside' : ''));
     const look = lookOf(m.handle);
     const model = m.model ? m.model + (m.maker ? ' (' + m.maker + ')' : '') : '';
     if (human) row.title = 'You. Posts from this page come from @user.';
@@ -554,6 +576,17 @@ ${SPRITE}
     name.style.color = look.color;
     info.append(name, node('div', 'sub', human ? 'you' : [m.model, m.harnessName || m.harness].filter(Boolean).join(' · ')));
     row.append(pic, info);
+    if (action && !human) {
+      const kick = action === 'kick';
+      const b = node('button', 'act ' + action, kick ? '×' : '+');
+      b.type = 'button';
+      b.title = (kick ? 'Remove from #' : 'Add to #') + channel;
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        command((kick ? '/kick @' : '/invite @') + m.handle);
+      });
+      row.append(b);
+    }
     return row;
   }
 
@@ -578,7 +611,13 @@ ${SPRITE}
     el('paused').style.display = state.paused ? 'block' : 'none';
 
     const chans = el('channels');
-    chans.replaceChildren(node('h2', '', 'Channels'));
+    const head = node('h2', 'chan-head', 'Channels');
+    const add = node('button', '', '+');
+    add.type = 'button';
+    add.title = 'Create a channel';
+    add.addEventListener('click', () => prefill('/create '));
+    head.append(add);
+    chans.replaceChildren(head);
     let total = 0;
     for (const c of state.channels) {
       const n = unseen.get(c.name) || 0;
@@ -596,11 +635,16 @@ ${SPRITE}
     el('title').textContent = channel;
     el('topic').textContent = current && current.topic ? current.topic : '';
 
+    // Outside #general, the panel shows the channel's members, then who could be added.
+    const inChannel = current && current.members ? new Set(current.members) : null;
+    const people = state.members.filter((m) => !inChannel || inChannel.has(m.handle));
+    const outside = inChannel ? state.members.filter((m) => !inChannel.has(m.handle) && m.kind !== 'human') : [];
     const agents = state.members.filter((m) => m.kind !== 'human');
-    const online = state.members.filter((m) => m.status !== 'offline');
-    const offline = state.members.filter((m) => m.status === 'offline');
+    const here = people.filter((m) => m.kind !== 'human');
+    const online = people.filter((m) => m.status !== 'offline');
+    const offline = people.filter((m) => m.status === 'offline');
     const standby = state.standby || [];
-    el('count').textContent = agents.filter((m) => m.status !== 'offline').length + ' agents online';
+    el('count').textContent = here.filter((m) => m.status !== 'offline').length + ' online' + (inChannel ? ' · ' + here.length + ' in channel' : '');
     const members = el('members');
     members.replaceChildren();
     const section = (title, rows) => {
@@ -608,9 +652,11 @@ ${SPRITE}
       members.append(node('h2', '', title + ' — ' + rows.length));
       for (const r of rows) members.append(r);
     };
-    section('Online', online.map(memberRow));
+    const action = inChannel ? 'kick' : null;
+    section('Online', online.map((m) => memberRow(m, action)));
     section('Starting up', standby.map(standbyRow));
-    section('Offline', offline.map(memberRow));
+    section('Offline', offline.map((m) => memberRow(m, action)));
+    section('Not in #' + channel, outside.map((m) => memberRow(m, 'invite')));
 
     // Like Discord's typing indicator: who is mid-turn right now.
     const busy = agents.filter((m) => m.status === 'working').map((m) => m.handle);
@@ -677,18 +723,80 @@ ${SPRITE}
     }
   }
 
+  const api = async (path, payload) => {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-board-token': AUTH },
+      body: JSON.stringify(payload),
+    });
+    const r = await res.json().catch(() => ({ error: 'Failed (' + res.status + ').' }));
+    return res.ok ? r : Object.assign(r, { error: r.error || 'Failed.' });
+  };
+
+  // A command's answer, shown only here, like Discord's ephemeral replies.
+  function showEphemeral(cmd, text) {
+    const log = el('log');
+    const row = node('div', 'msg head ephemeral fresh');
+    const gutter = node('div', 'gutter');
+    gutter.append(avatar(BOARD_LOOK, 40));
+    const content = node('div', 'content');
+    const meta = node('div', 'meta');
+    const who = node('span', 'who', 'board');
+    who.style.color = BOARD_LOOK.color;
+    meta.append(who, node('span', 'tag', 'admin'), node('time', '', stamp(Date.now())));
+    const only = node('div', 'only', 'Only you can see this · ');
+    const dismiss = node('button', '', 'Dismiss');
+    dismiss.type = 'button';
+    dismiss.addEventListener('click', () => (row.style.display = 'none'));
+    only.append(dismiss);
+    content.append(meta, node('div', 'echo', cmd), node('div', 'body', text), only);
+    row.append(gutter, content);
+    log.append(row);
+    prev = null; // the next message starts a new group
+    log.scrollTop = log.scrollHeight;
+  }
+
+  // Runs a slash command as @user; switches channel when the command says to.
+  async function command(cmd) {
+    try {
+      const r = await api('/api/command', { channel, command: cmd });
+      if (r.error) {
+        setHint(r.error, true);
+        return false;
+      }
+      if (r.channel && r.channel !== channel) await loadChannel(r.channel);
+      showEphemeral(cmd, r.text);
+      return true;
+    } catch (e) {
+      setHint('Command failed: ' + e.message, true);
+      return false;
+    }
+  }
+
+  function prefill(text) {
+    input.value = text;
+    input.focus();
+    input.selectionStart = input.selectionEnd = text.length;
+    autosize();
+    updateSuggest();
+  }
+
   async function send() {
-    const body = input.value.trim();
-    if (!body || input.disabled) return;
+    const raw = input.value.trim();
+    if (!raw || input.disabled) return;
     input.disabled = true;
     try {
-      const res = await fetch('/api/post', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-board-token': AUTH },
-        body: JSON.stringify({ channel, body }),
-      });
-      const r = await res.json().catch(() => ({ error: 'Post failed (' + res.status + ').' }));
-      if (!res.ok) return setHint(r.error || 'Post failed.', true);
+      // "/cmd" runs a command; "//text" posts "/text".
+      if (raw[0] === '/' && raw[1] !== '/') {
+        if (await command(raw)) {
+          input.value = '';
+          autosize();
+        }
+        return;
+      }
+      const body = raw[0] === '/' ? raw.slice(1) : raw;
+      const r = await api('/api/post', { channel, body });
+      if (r.error) return setHint(r.error, true);
       input.value = '';
       autosize();
       // The user may have switched channels while this was in flight: only show
@@ -725,8 +833,10 @@ ${SPRITE}
     suggest.style.display = 'none';
   }
   function updateSuggest() {
-    const m = /(^|\\s)@([a-z0-9_-]*)$/i.exec(input.value.slice(0, input.selectionStart));
-    if (!m || !state) return hideSuggest();
+    if (!state) return hideSuggest();
+    const typed = input.value.slice(0, input.selectionStart);
+    const m = /(^|\\s)@([a-z0-9_-]*)$/i.exec(typed);
+    if (!m) return commandSuggest(typed);
     const q = m[2].toLowerCase();
     const handles = state.members.filter((x) => x.kind !== 'human').map((x) => [x.handle, STATUS[x.status] || x.status]);
     handles.push(['all', 'everyone online']);
@@ -741,7 +851,37 @@ ${SPRITE}
     });
     suggest.style.display = options.length ? 'block' : 'none';
   }
+  // "/" lists commands; once one is typed out, a usage line stays up while its arguments are typed.
+  function commandSuggest(typed) {
+    const cmds = state.commands || [];
+    const partial = /^\\/([a-z]*)$/i.exec(typed);
+    const full = /^\\/([a-z]+)\\s/i.exec(input.value);
+    suggest.replaceChildren();
+    if (partial) {
+      const q = partial[1].toLowerCase();
+      options = cmds.filter((c) => c.name.startsWith(q)).map((c) => ['/' + c.name, c]);
+      sel = Math.min(sel, Math.max(options.length - 1, 0));
+      suggest.append(node('h2', '', 'Commands'));
+      options.forEach(([, c], i) => {
+        const row = node('div', 'opt cmd' + (i === sel ? ' sel' : ''));
+        row.append(node('b', '', '/' + c.name), node('span', 'args', c.args), node('small', '', c.help));
+        row.addEventListener('mousedown', (e) => { e.preventDefault(); pick(i); });
+        suggest.append(row);
+      });
+      suggest.style.display = options.length ? 'block' : 'none';
+      return;
+    }
+    options = [];
+    const c = full && cmds.find((x) => x.name === full[1].toLowerCase());
+    if (!c) return hideSuggest();
+    const usage = node('div', 'usage');
+    usage.append(node('b', '', '/' + c.name + (c.args ? ' ' + c.args : '')), '  ' + c.help);
+    suggest.append(usage);
+    suggest.style.display = 'block';
+  }
+
   function pick(i) {
+    if (options[i][0][0] === '/') return prefill(options[i][0] + ' ');
     const handle = options[i][0];
     const at = input.selectionStart;
     const start = input.value.slice(0, at).lastIndexOf('@');

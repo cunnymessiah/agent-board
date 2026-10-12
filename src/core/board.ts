@@ -92,6 +92,8 @@ export interface PostResult {
   targets: PostTarget[];
   paused: boolean;
   createdChannel: boolean;
+  /** Mentioned handles this post added to its channel. */
+  joined: string[];
 }
 
 export interface ReadResult {
@@ -517,7 +519,7 @@ export class Board {
   }
 
   /**
-   * Moves a handle's unread mentions and read positions to another handle. The
+   * Moves a handle's unread mentions, read positions and channels to another handle. The
    * destination keeps its own unread mentions: `read` returns every undelivered
    * mention even behind the cursor, so taking the newer cursor strands nothing.
    */
@@ -536,6 +538,9 @@ export class Board {
          SELECT ?, channel, last_read_id FROM cursors WHERE handle = ?
          ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`,
       )
+      .run(to, from);
+    this.db
+      .prepare('INSERT OR IGNORE INTO channel_members (channel, handle, joined) SELECT channel, ?, joined FROM channel_members WHERE handle = ?')
       .run(to, from);
   }
 
@@ -602,6 +607,7 @@ export class Board {
       if (!this.sessions().some((x) => x.handle === from)) {
         this.moveInbox(from, to);
         this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(from);
+        this.db.prepare('DELETE FROM channel_members WHERE handle = ?').run(from);
       }
       if (live.length) this.system(`${from} is now ${to} (renamed in handles.json).`);
       return { from, to };
@@ -639,6 +645,63 @@ export class Board {
     if (n === 'general') throw new BoardError('#general cannot be archived.');
     const r = this.db.prepare('UPDATE channels SET archived = 1 WHERE name = ?').run(n);
     if (r.changes === 0) throw new BoardError(`No channel #${n}.`);
+  }
+
+  setTopic(name: string, topic: string | null): ChannelRow {
+    const n = normalizeChannel(name);
+    const r = this.db.prepare('UPDATE channels SET topic = ? WHERE name = ?').run(topic?.trim() || null, n);
+    if (r.changes === 0) throw new BoardError(`No channel #${n}.`);
+    return this.channel(n)!;
+  }
+
+  /**
+   * Members of a channel, by handle. Everyone is always in #general; elsewhere
+   * a handle sees the channel's messages as unread only while it is a member.
+   * Mentions reach a handle wherever they are posted, member or not.
+   */
+  channelMembers(name: string): string[] {
+    const n = normalizeChannel(name);
+    if (n === 'general') return this.handles().map((h) => h.handle);
+    return (this.db.prepare('SELECT handle FROM channel_members WHERE channel = ? ORDER BY handle').all(n) as { handle: string }[]).map((r) => r.handle);
+  }
+
+  isMember(handle: string, channel: string): boolean {
+    const n = normalizeChannel(channel);
+    return n === 'general' || !!this.db.prepare('SELECT 1 FROM channel_members WHERE channel = ? AND handle = ?').get(n, handle);
+  }
+
+  /**
+   * Adds a handle to a channel. Its read position starts at the channel's latest
+   * message, as on joining a chat channel: the history is there to read, but it
+   * isn't dumped on the newcomer as unread. Returns false if it was a member already.
+   */
+  joinChannel(handle: string, channel: string): boolean {
+    const n = normalizeChannel(channel);
+    return this.tx(() => {
+      const ch = this.channel(n);
+      if (!ch) throw new BoardError(`No channel #${n}. Open channels: ${this.openChannelList()}.`);
+      if (ch.archived) throw new BoardError(`#${n} is archived.`);
+      const h = this.handle(handle);
+      if (!h || h.kind === 'system') throw new BoardError(`No member @${handle}.`);
+      if (this.isMember(handle, n)) return false;
+      this.db.prepare('INSERT INTO channel_members (channel, handle, joined) VALUES (?, ?, ?)').run(n, handle, this.now());
+      this.db
+        .prepare(
+          `INSERT INTO cursors (handle, channel, last_read_id)
+           VALUES (?, ?, (SELECT COALESCE(MAX(id), 0) FROM messages WHERE channel = ?))
+           ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`,
+        )
+        .run(handle, n, n);
+      return true;
+    });
+  }
+
+  /** Removes a handle from a channel. Returns false if it wasn't a member. */
+  leaveChannel(handle: string, channel: string): boolean {
+    const n = normalizeChannel(channel);
+    if (n === 'general') throw new BoardError('Everyone is always in #general.');
+    if (!this.channel(n)) throw new BoardError(`No channel #${n}.`);
+    return this.db.prepare('DELETE FROM channel_members WHERE channel = ? AND handle = ?').run(n, handle).changes > 0;
   }
 
   private openChannelList(): string {
@@ -775,7 +838,8 @@ export class Board {
       const unknown: string[] = [];
       for (const h of parseMentions(body)) {
         if (h === 'all') {
-          for (const lh of liveHandles) if (lh !== input.author && !targets.includes(lh)) targets.push(lh);
+          // Everyone online in this channel; in #general that is everyone online.
+          for (const lh of liveHandles) if (lh !== input.author && !targets.includes(lh) && this.isMember(lh, channelName)) targets.push(lh);
         } else if (!known.has(h)) {
           unknown.push(h);
         } else if (h !== input.author && !targets.includes(h)) {
@@ -786,6 +850,11 @@ export class Board {
         const list = [...known.keys()].map((h) => '@' + h).join(', ');
         throw new BoardError(`Unknown handle${unknown.length > 1 ? 's' : ''} ${unknown.map((h) => '@' + h).join(', ')}. Known: ${list}, @all.`);
       }
+
+      // Posting in a channel joins it, and a mention pulls its target in: they're
+      // part of that conversation now, so its follow-ups reach them too.
+      this.joinChannel(input.author, channelName);
+      const joined = targets.filter((h) => this.joinChannel(h, channelName));
 
       const msg = this.insertMessage(channelName, input.author, body, targets, 'chat', !!input.viaSubagent);
       const fromAgent = authorRow.kind === 'agent';
@@ -829,26 +898,28 @@ export class Board {
         this.setMeta('loop_notice_after', String(lastHuman));
       }
 
-      return { message: msg, targets: results, paused: this.paused, createdChannel };
+      return { message: msg, targets: results, paused: this.paused, createdChannel, joined };
     });
   }
 
   // --- reading ------------------------------------------------------------
 
   /**
-   * Unread for `$me`: messages after the read cursor in open channels (or in the
-   * channel asked for, even if archived), plus every mention of `$me` not yet
-   * delivered wherever it is, so no mention can become unreadable behind a cursor
-   * or in an archived channel (review #4, #6).
+   * Unread for `$me`: messages after the read cursor in the open channels `$me`
+   * is in (or in the channel asked for, even if archived or not joined), plus
+   * every mention of `$me` not yet delivered wherever it is, so no mention can
+   * become unreadable behind a cursor, in an archived channel (review #4, #6) or
+   * in a channel `$me` isn't in.
    */
   private unreadWhere(channel?: string): string {
     const undelivered = `EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.handle = $me
       AND d.status IN ('pending', 'sent', 'suppressed'))`;
     const afterCursor = 'm.id > COALESCE(k.last_read_id, 0)';
+    const member = `(m.channel = 'general' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel = m.channel AND cm.handle = $me))`;
     return `FROM messages m
       JOIN channels c ON c.name = m.channel
       LEFT JOIN cursors k ON k.handle = $me AND k.channel = m.channel
-      WHERE m.author != $me AND (${channel ? afterCursor : `(c.archived = 0 AND ${afterCursor})`} OR ${undelivered})
+      WHERE m.author != $me AND (${channel ? afterCursor : `(c.archived = 0 AND ${member} AND ${afterCursor})`} OR ${undelivered})
       ${channel ? 'AND m.channel = $channel' : ''}`;
   }
 

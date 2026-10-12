@@ -72,12 +72,18 @@ async function loadPage(history: unknown[] = []) {
     ],
     members: [],
     standby: [],
+    commands: [{ name: 'create', args: '<name>', help: 'Create a channel' }],
   };
   const posts: { body: any; release: (message: unknown) => void }[] = [];
+  const commands: any[] = [];
   const json = (body: unknown) => Promise.resolve({ ok: true, status: 200, json: async () => body });
   const fetch = (url: string, init?: { body?: string }) => {
     if (url === '/api/state') return json(state);
     if (url.startsWith('/api/messages')) return json(history);
+    if (url === '/api/command') {
+      commands.push(JSON.parse(init!.body!));
+      return json({ text: 'Created #parser.', channel: 'parser' });
+    }
     if (url === '/api/post') return new Promise((resolve) => posts.push({ body: JSON.parse(init!.body!), release: (message) => resolve(json({ message, notice: '' })) }));
     throw new Error(`unexpected fetch ${url}`);
   };
@@ -89,7 +95,7 @@ async function loadPage(history: unknown[] = []) {
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
   const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
-  return { byId, posts, shownIds, channelButton };
+  return { byId, posts, commands, shownIds, channelButton };
 }
 
 describe('web page messages', () => {
@@ -125,6 +131,23 @@ describe('web page messages', () => {
 });
 
 describe('web page composer', () => {
+  it('runs a slash command instead of posting it, and shows the answer only here', async () => {
+    const { byId, posts, commands } = await loadPage();
+    byId.get('input')!.value = '/create parser';
+    byId.get('input')!.fire('keydown', { key: 'Enter' });
+    for (let i = 0; i < 10; i++) await flush();
+    expect(posts).toEqual([]);
+    expect(commands).toEqual([{ channel: 'general', command: '/create parser' }]);
+    expect(byId.get('title')!.textContent).toBe('parser');
+    const reply = byId.get('log')!.elements().find((e) => e.className.includes('ephemeral'))!;
+    expect(reply.textContent).toContain('Created #parser.');
+    expect(byId.get('input')!.value).toBe('');
+    // "//" escapes the slash: it posts "/shrug".
+    byId.get('input')!.value = '//shrug';
+    byId.get('input')!.fire('keydown', { key: 'Enter' });
+    expect(posts[0].body).toEqual({ channel: 'parser', body: '/shrug' });
+  });
+
   it('shows a sent message in its own channel', async () => {
     const { byId, posts, shownIds } = await loadPage();
     byId.get('input')!.value = 'hello';

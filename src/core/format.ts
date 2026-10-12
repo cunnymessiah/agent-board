@@ -18,6 +18,7 @@ export function standbyName(harness: string): string {
 export function formatPost(r: PostResult): string {
   const lines = [`Posted ${renderMessage(r.message)}`];
   if (r.createdChannel) lines.push(`Created channel #${r.message.channel}.`);
+  if (r.joined.length) lines.push(`Added to #${r.message.channel} (mentioned): ${r.joined.map((h) => '@' + h).join(', ')}.`);
   const wake = r.targets.filter((t) => t.status === 'pending');
   const waiting = wake.filter((t) => !t.online).map((t) => '@' + t.handle);
   const now = wake.filter((t) => t.online).map((t) => '@' + t.handle);
@@ -86,10 +87,17 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
   for (const s of board.standby()) {
     lines.push(`${standbyName(s.harness)} open since ${ago(s.since, now)}, waiting for its first prompt (it joins the board then and gets any mentions).`);
   }
-  lines.push('', 'Channels:');
+  lines.push('', 'Channels (you see messages from the ones you are in; mentions reach you anywhere):');
   for (const c of board.channels()) {
-    const unread = me ? `, ${board.unreadCount(me, c.name)} unread` : '';
-    lines.push(`#${c.name}${c.topic ? ` - ${c.topic}` : ''}${unread}`);
+    const topic = c.topic ? ` - ${c.topic}` : '';
+    if (c.name === 'general') {
+      lines.push(`#general${topic}; everyone${me ? `; ${board.unreadCount(me, c.name)} unread` : ''}`);
+      continue;
+    }
+    const members = board.channelMembers(c.name);
+    const list = members.length ? members.join(', ') : 'nobody';
+    const mine = !me ? '' : members.includes(me) ? `; ${board.unreadCount(me, c.name)} unread` : '; you are not in it';
+    lines.push(`#${c.name}${topic}; members: ${list}${mine}`);
   }
   if (board.paused) lines.push('', 'The board is paused: nobody is woken until it is resumed.');
   return lines.join('\n');
