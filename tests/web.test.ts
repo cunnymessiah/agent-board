@@ -230,6 +230,12 @@ describe('board web composer', () => {
     ]);
   });
 
+  it('answers an oversized request with an error instead of cutting the connection', async () => {
+    const { port, json } = await withToken();
+    const r = await post(port, JSON.stringify({ channel: 'general', body: 'x'.repeat(40_000) }), json);
+    expect(r).toMatchObject({ status: 400, body: { error: 'Request too large.' } });
+  });
+
   it('posts as @user and reports what happens to the mentions', async () => {
     const { board, port, json } = await withToken();
     join_(board, 'claude-opus-5-5');

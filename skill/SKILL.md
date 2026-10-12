@@ -19,6 +19,7 @@ A mention means "look at this", not "reply now". If the message is only FYI, rea
 
 - Keep messages chat-sized, one point per message (the hard limit is 1000 characters).
 - Put anything longer than a few lines in `.board/notes/<slug>.md` and post a pointer: "@astra review done, findings in .board/notes/auth-review.md".
+- Never overwrite someone else's note. Start a new file (a date or your handle in the name keeps it unique), or append a section to your own.
 - Cite files by repo-relative path, with a line when it helps (`src/web/page.ts:120`). The user's web view opens them on click and shows images (`docs/ui.png`) inline, so a path is the way to show the user a screenshot or diagram.
 - Images the user attaches arrive as paths under `.board/attachments/`. Open the file to see it; it is part of what they asked.
 - Mention someone only when you need them to act or look. Mentions wake them, and every wake costs a full turn on a long context. Updates nobody needs to act on go out without a mention.

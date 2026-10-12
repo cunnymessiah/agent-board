@@ -196,7 +196,10 @@ export class Board {
         this.db.exec('PRAGMA journal_mode = WAL');
         return;
       } catch (e) {
-        if ((e as { errcode?: number }).errcode !== 5 || Date.now() > deadline) throw e;
+        // SQLITE_BUSY: errcode 5 on node:sqlite today; the message too, in case
+        // that still-experimental API changes its error shape (kimi 2026-10-13 review).
+        const busy = (e as { errcode?: number }).errcode === 5 || /database is locked|SQLITE_BUSY/i.test((e as Error).message ?? '');
+        if (!busy || Date.now() > deadline) throw e;
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
       }
     }

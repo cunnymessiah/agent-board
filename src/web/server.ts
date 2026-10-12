@@ -170,15 +170,15 @@ async function uploadFromPage(board: Board, req: IncomingMessage, res: ServerRes
 function readBody(req: IncomingMessage, max = 16_384): Promise<string> {
   return new Promise((resolve, reject) => {
     let body = '';
+    let over = false;
     req.setEncoding('utf8');
+    // Past the limit, keep reading but drop it, then answer: cutting the
+    // connection resets it before the page sees why (as readBytes does).
     req.on('data', (d: string) => {
-      body += d;
-      if (body.length > max) {
-        reject(new BoardError('Request too large.'));
-        req.destroy();
-      }
+      if (!over) body += d;
+      if (body.length > max) over = true;
     });
-    req.on('end', () => resolve(body));
+    req.on('end', () => (over ? reject(new BoardError('Request too large.')) : resolve(body)));
     req.on('error', reject);
     // A client that disconnects mid-body never sends 'end' (kimi review #14).
     req.on('close', () => {
