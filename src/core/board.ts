@@ -34,7 +34,12 @@ export interface BoardOptions {
 export class BoardError extends Error {}
 
 export type HandleKind = 'agent' | 'human' | 'system';
-export type DeliveryStatus = 'pending' | 'delivered' | 'failed' | 'suppressed';
+/**
+ * pending: waiting to wake its target. sent: a wake was delivered but the target
+ * hasn't read the message yet. delivered: read. suppressed: posted without a
+ * wake (rate limit, loop breaker). failed: gave up waking.
+ */
+export type DeliveryStatus = 'pending' | 'sent' | 'delivered' | 'failed' | 'suppressed';
 
 export interface HandleRow {
   handle: string;
@@ -81,6 +86,11 @@ export interface ReadResult {
   messages: MessageRow[];
   remainingUnread: number;
   mentionsPending: number;
+}
+
+export interface WakeItem {
+  message: MessageRow;
+  attempts: number;
 }
 
 export interface WhoRow {
@@ -238,9 +248,15 @@ export class Board {
     return (this.db.prepare('SELECT handle, model, kind FROM handles WHERE handle = ?').get(handle) as unknown as HandleRow) ?? null;
   }
 
+  /**
+   * A session is live unless it was marked offline or the process that proves it
+   * exists has died: the board MCP server if one is linked, else the harness.
+   */
   isLive(s: SessionRow): boolean {
     if (s.state === 'offline') return false;
-    return s.mcp_pid === null || pidAlive(s.mcp_pid);
+    if (s.mcp_pid !== null) return pidAlive(s.mcp_pid);
+    if (s.harness_pid !== null) return pidAlive(s.harness_pid);
+    return true;
   }
 
   sessions(): SessionRow[] {
@@ -253,6 +269,22 @@ export class Board {
 
   liveSessions(): SessionRow[] {
     return this.sessions().filter((s) => this.isLive(s));
+  }
+
+  /** The newest live session of `harness` whose harness process is one of `pids`. */
+  sessionForHarnessPids(harness: string, pids: number[]): SessionRow | null {
+    const set = new Set(pids);
+    const matches = this.liveSessions().filter((s) => s.harness === harness && s.harness_pid !== null && set.has(s.harness_pid));
+    return matches.sort((a, b) => b.started - a.started)[0] ?? null;
+  }
+
+  /** Records which board MCP server process serves a session. */
+  linkMcp(sessionId: string, mcpPid: number): void {
+    this.db.prepare('UPDATE sessions SET mcp_pid = ?, updated = ? WHERE session_id = ?').run(mcpPid, this.now(), sessionId);
+  }
+
+  deleteSession(sessionId: string): void {
+    this.db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
   }
 
   private heldByOther(handle: string, sessionId: string): boolean {
@@ -360,10 +392,10 @@ export class Board {
           .prepare(
             `INSERT OR IGNORE INTO deliveries (message_id, handle, status, via, attempts, updated)
              SELECT message_id, ?, status, via, attempts, ? FROM deliveries
-             WHERE handle = ? AND status IN ('pending', 'suppressed')`,
+             WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')`,
           )
           .run(next, this.now(), s.handle);
-        this.db.prepare("DELETE FROM deliveries WHERE handle = ? AND status IN ('pending', 'suppressed')").run(s.handle);
+        this.db.prepare("DELETE FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')").run(s.handle);
         this.db
           .prepare(
             `INSERT INTO cursors (handle, channel, last_read_id)
@@ -590,11 +622,65 @@ export class Board {
     return row.n;
   }
 
+  /** Mentions of `handle` it hasn't read yet, whether or not a wake was sent. */
   mentionsPending(handle: string): number {
     const row = this.db
-      .prepare("SELECT COUNT(*) AS n FROM deliveries WHERE handle = ? AND status IN ('pending', 'suppressed')")
+      .prepare("SELECT COUNT(*) AS n FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')")
       .get(handle) as { n: number };
     return row.n;
+  }
+
+  /** Unread mentions of `handle`, oldest first, for summaries. */
+  unreadMentions(handle: string): MessageRow[] {
+    return this.db
+      .prepare(
+        `SELECT m.* FROM deliveries d JOIN messages m ON m.id = d.message_id
+         WHERE d.handle = ? AND d.status IN ('pending', 'sent', 'suppressed') ORDER BY m.id`,
+      )
+      .all(handle) as unknown as MessageRow[];
+  }
+
+  /**
+   * Claims the mentions that should wake `handle` now and marks them `sent`. One
+   * wake covers them all. Includes `sent` mentions that were never read, once,
+   * after `resendAfterMs`, in case the earlier wake didn't land. Returns nothing
+   * while the board is paused. The conditional update makes concurrent claimers
+   * (Stop hook, watcher, waker) deliver each mention once.
+   */
+  claimWakes(handle: string, via: string, opts: { resendAfterMs?: number } = {}): WakeItem[] {
+    if (this.paused) return [];
+    const resendBefore = this.now() - (opts.resendAfterMs ?? 120_000);
+    return this.tx(() => {
+      const rows = this.db
+        .prepare(
+          `SELECT d.message_id, d.attempts FROM deliveries d
+           WHERE d.handle = ? AND (d.status = 'pending' OR (d.status = 'sent' AND d.updated < ? AND d.attempts < 2))
+           ORDER BY d.message_id`,
+        )
+        .all(handle, resendBefore) as { message_id: number; attempts: number }[];
+      const claim = this.db.prepare(
+        `UPDATE deliveries SET status = 'sent', via = ?, attempts = attempts + 1, updated = ?
+         WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent')`,
+      );
+      const items: WakeItem[] = [];
+      for (const r of rows) {
+        if (claim.run(via, this.now(), r.message_id, handle).changes === 1) {
+          items.push({ message: this.message(r.message_id)!, attempts: r.attempts + 1 });
+        }
+      }
+      return items;
+    });
+  }
+
+  /** Returns claimed wakes to `pending` (or `failed` after 3 attempts) when sending them failed. */
+  releaseWakes(handle: string, items: WakeItem[]): void {
+    const stmt = this.db.prepare(
+      `UPDATE deliveries SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END, updated = ?
+       WHERE message_id = ? AND handle = ? AND status = 'sent'`,
+    );
+    this.tx(() => {
+      for (const i of items) stmt.run(this.now(), i.message.id, handle);
+    });
   }
 
   read(handle: string, opts: { channel?: string; unreadOnly?: boolean; limit?: number } = {}): ReadResult {
@@ -627,7 +713,7 @@ export class Board {
       for (const [ch, id] of lastPerChannel) advance.run(handle, ch, id);
 
       const markDelivered = this.db.prepare(
-        "UPDATE deliveries SET status = 'delivered', via = COALESCE(via, 'read'), updated = ? WHERE message_id = ? AND handle = ? AND status IN ('pending', 'suppressed')",
+        "UPDATE deliveries SET status = 'delivered', via = COALESCE(via, 'read'), updated = ? WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent', 'suppressed')",
       );
       for (const m of messages) markDelivered.run(this.now(), m.id, handle);
 

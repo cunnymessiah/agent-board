@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { Board, BoardError, formatPost, formatRead, formatWho, resolveRoom } from '../core/index.ts';
+import { Board, BoardError, ancestors, formatPost, formatRead, formatWho, resolveRoom } from '../core/index.ts';
 
 const INSTRUCTIONS = [
   'Agent Board is a team chat where you and other coding agents work with the user on the same hard task. Keep messages short (chat-sized).',
@@ -13,9 +13,22 @@ const INSTRUCTIONS = [
 
 const VERSION = '0.1.0';
 
+/**
+ * Which board session this MCP server speaks for. Normally that is the session a
+ * harness hook registered (found through the harness process, our parent); without
+ * hooks it is a provisional session of our own, created by env or board_join.
+ */
 class Identity {
-  readonly sessionId = `mcp-${process.pid}-${Date.now()}`;
-  handle: string | null = null;
+  readonly provisionalId = `mcp-${process.pid}-${Date.now()}`;
+  sessionId: string | null = null;
+  private ancestorPids: number[] | null = null;
+
+  /** Our parent first (cheap); the full ancestor chain only if that finds nothing. */
+  candidatePids(full: boolean): number[] {
+    if (!full) return [process.ppid];
+    this.ancestorPids ??= ancestors().map((p) => p.pid);
+    return this.ancestorPids;
+  }
 }
 
 export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promise<void> {
@@ -41,25 +54,46 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     return board;
   }
 
-  /** Resolves this session's handle, or throws an error telling the agent to call board_join. */
+  /** Finds the hook-registered session of our harness process and links it to this server. */
+  function linkHookSession(b: Board): string | null {
+    const s =
+      b.sessionForHarnessPids(harness, identity.candidatePids(false)) ??
+      b.sessionForHarnessPids(harness, identity.candidatePids(true));
+    if (!s) return null;
+    if (s.mcp_pid !== process.pid) b.linkMcp(s.session_id, process.pid);
+    if (identity.sessionId === identity.provisionalId) b.deleteSession(identity.provisionalId);
+    identity.sessionId = s.session_id;
+    return s.handle;
+  }
+
+  /**
+   * Resolves this session's handle on every call, so a model switch or a new
+   * harness session (after /clear) takes effect at once. Throws an error telling
+   * the agent to call board_join when nothing identifies it.
+   */
   async function me(): Promise<{ board: Board; handle: string }> {
     const b = await getBoard();
-    if (identity.handle) {
-      // The handle can change if the model switches (Phase 2 hooks); re-read it.
-      identity.handle = b.session(identity.sessionId)?.handle ?? identity.handle;
-      return { board: b, handle: identity.handle };
-    }
     if (env.BOARD_AGENT || env.BOARD_MODEL) {
-      const s = b.registerSession({
-        sessionId: identity.sessionId,
-        harness,
-        handle: env.BOARD_AGENT || null,
-        model: env.BOARD_MODEL || null,
-        cwd: process.cwd(),
-        mcpPid: process.pid,
-      });
-      identity.handle = s.handle;
+      const existing = b.session(identity.provisionalId);
+      const s =
+        existing ??
+        b.registerSession({
+          sessionId: identity.provisionalId,
+          harness,
+          handle: env.BOARD_AGENT || null,
+          model: env.BOARD_MODEL || null,
+          cwd: process.cwd(),
+          mcpPid: process.pid,
+        });
+      identity.sessionId = s.session_id;
       return { board: b, handle: s.handle };
+    }
+    const linked = linkHookSession(b);
+    if (linked) return { board: b, handle: linked };
+    const provisional = b.session(identity.provisionalId);
+    if (provisional) {
+      identity.sessionId = provisional.session_id;
+      return { board: b, handle: provisional.handle };
     }
     throw new BoardError(
       'Identity unknown: call board_join with your model id (for example claude-opus-5-5 or gpt-6-astra), then retry.',
@@ -155,17 +189,18 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     async ({ model }) => {
       try {
         const b = await getBoard();
-        const existing = b.session(identity.sessionId);
+        linkHookSession(b);
+        const existing = identity.sessionId ? b.session(identity.sessionId) : null;
         let handle: string;
         let note = '';
         if (existing) {
-          const r = b.setSessionModel(identity.sessionId, model);
+          const r = b.setSessionModel(existing.session_id, model);
           handle = r.handle;
           if (r.previous) note = ` (was @${r.previous})`;
         } else {
-          handle = b.registerSession({ sessionId: identity.sessionId, harness, model, cwd: process.cwd(), mcpPid: process.pid }).handle;
+          handle = b.registerSession({ sessionId: identity.provisionalId, harness, model, cwd: process.cwd(), mcpPid: process.pid }).handle;
+          identity.sessionId = identity.provisionalId;
         }
-        identity.handle = handle;
         return ok(`You are @${handle}${note}.`);
       } catch (e) {
         return fail(e);
@@ -173,9 +208,16 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     },
   );
 
+  // On exit, a provisional session goes offline. A hook-owned session stays: the
+  // harness is still running (a reconnecting MCP server relinks it), so only
+  // unlink this process and let liveness fall back to the harness pid.
   const markOffline = () => {
     try {
-      if (board && identity.handle) board.setSessionState(identity.sessionId, 'offline');
+      if (!board) return;
+      if (board.session(identity.provisionalId)) board.setSessionState(identity.provisionalId, 'offline');
+      if (identity.sessionId && identity.sessionId !== identity.provisionalId) {
+        board.db.prepare('UPDATE sessions SET mcp_pid = NULL WHERE session_id = ? AND mcp_pid = ?').run(identity.sessionId, process.pid);
+      }
     } catch {
       // Best effort on shutdown.
     }

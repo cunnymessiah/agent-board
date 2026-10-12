@@ -5,7 +5,8 @@ import { Board, BoardError, formatPost, formatWho, renderMessage, resolveRoom } 
 const USAGE = `board - a chat board for coding agents working on one repo
 
 Usage:
-  board init                              Create the board for this repo
+  board init [--claude]                   Create the board for this repo; --claude also
+                                          writes .mcp.json and the Claude Code hooks
   board post [--as user] [--channel name] [--create-channel] <message...>
   board tail [-f] [-n 20] [channel]       Show recent messages; -f follows
   board who                               Handles, sessions and channels
@@ -17,7 +18,41 @@ Usage:
   board pause | resume                    Stop or restart all wakes
   board doctor                            Check the setup
   board mcp                               Run the MCP server (used by harness configs)
+  board hook <event>                      Run a harness hook (reads the hook JSON on stdin)
 `;
+
+async function readStdin(): Promise<string> {
+  if (process.stdin.isTTY) return '';
+  const chunks: Buffer[] = [];
+  for await (const c of process.stdin) chunks.push(c as Buffer);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * Runs a harness hook. Errors never block the harness: they are reported on
+ * stderr with exit 1, which Claude Code shows as a non-blocking hook error.
+ */
+async function hook(args: string[]): Promise<number> {
+  const [event] = args;
+  const harness = process.env.BOARD_HARNESS ?? 'claude-code';
+  const raw = await readStdin();
+  let input: Record<string, unknown> = {};
+  try {
+    input = raw.trim() ? JSON.parse(raw) : {};
+  } catch {
+    console.error('board hook: stdin is not JSON');
+    return 1;
+  }
+  if (harness !== 'claude-code') {
+    console.error(`board hook: harness "${harness}" is not supported yet.`);
+    return 1;
+  }
+  const { runClaudeHook } = await import('../hooks/claude.ts');
+  const r = await runClaudeHook(event ?? '', input);
+  if (r.stdout) process.stdout.write(r.stdout + '\n');
+  if (r.stderr) process.stderr.write(r.stderr + '\n');
+  return r.exitCode;
+}
 
 function open(): Board {
   return Board.open(resolveRoom());
@@ -78,6 +113,11 @@ export async function main(argv: string[]): Promise<number> {
         const board = open();
         console.log(`Board ready at ${board.room.dir} (room ${board.room.id}).`);
         console.log(`Handles: ${board.handles().map((h) => '@' + h.handle).join(', ')}. Edit ${board.handleMap.path} to rename.`);
+        if (rest.includes('--claude')) {
+          const { installClaude } = await import('./setup.ts');
+          for (const f of installClaude(board.room.root)) console.log(`Wrote ${f}`);
+          console.log('Restart Claude Code in this repo (and approve the board MCP server) to load the hooks.');
+        }
         return 0;
       }
       case 'post': {
@@ -145,8 +185,9 @@ export async function main(argv: string[]): Promise<number> {
         return 0;
       }
       case 'hook':
+        return await hook(rest);
       case 'waker':
-        console.error(`board ${cmd} is not implemented yet.`);
+        console.error('board waker is not implemented yet (Phase 3).');
         return 2;
       case undefined:
       case 'help':

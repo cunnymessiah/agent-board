@@ -3,3 +3,4 @@ dist/
 .board/
 *.log
 spikes/schema/
+.claude/settings.local.json

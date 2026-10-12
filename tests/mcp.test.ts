@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, describe, expect, it } from 'vitest';
+import { Board, resolveRoom } from '../src/core/index.ts';
 import { tempDir } from './helpers.ts';
 
 const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
@@ -71,6 +72,26 @@ describe('MCP server', () => {
     const tooLong = await call(opus, 'board_post', { body: 'x'.repeat(501) });
     expect(tooLong).toMatchObject({ isError: true });
     expect(tooLong.text).toMatch(/501 chars; the limit is 500/);
+  });
+
+  it('links to the session its harness registered through hooks', async () => {
+    const dir = tempDir();
+    // The test process plays the harness: the MCP server is its child.
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    b.registerSession({ sessionId: 'claude-sess', harness: 'claude-code', model: 'claude-opus-5-5', harnessPid: process.pid, state: 'idle' });
+    b.close();
+
+    const c = await connect(dir, { BOARD_HARNESS: 'claude-code' });
+    expect((await call(c, 'board_who')).text).toMatch(/^You are @opus\./);
+    expect((await call(c, 'board_post', { body: 'linked' })).text).toMatch(/opus: linked/);
+
+    const after = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    try {
+      expect(after.sessions()).toHaveLength(1);
+      expect(after.session('claude-sess')!.mcp_pid).not.toBeNull();
+    } finally {
+      after.close();
+    }
   });
 
   it('switches handle with board_join when the model changes', async () => {

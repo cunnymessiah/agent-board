@@ -1,0 +1,232 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Board, type SessionRow, findAncestor, renderWake, resolveRoom } from '../core/index.ts';
+
+/** The JSON Claude Code sends hooks on stdin (the fields we use). */
+export interface ClaudeHookInput {
+  session_id?: string;
+  cwd?: string;
+  hook_event_name?: string;
+  source?: string;
+  model?: string;
+  to_model?: string;
+  stop_hook_active?: boolean;
+  agent_id?: string;
+  reason?: string;
+}
+
+export interface HookResult {
+  exitCode: number;
+  stdout?: string;
+  stderr?: string;
+}
+
+const HARNESS = 'claude-code';
+const CLAUDE_EXE = /^claude(\.exe)?$/i;
+
+const ok = (stdout?: string): HookResult => ({ exitCode: 0, stdout });
+
+function context(event: string, text: string): string {
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
+}
+
+function openFor(input: ClaudeHookInput, env: NodeJS.ProcessEnv): Board {
+  return Board.open(resolveRoom(input.cwd || env.CLAUDE_PROJECT_DIR || process.cwd(), env));
+}
+
+/** The claude process this hook runs under: `CLAUDE_PID` when Claude Code sets it, else the process tree. */
+export function claudePid(env: NodeJS.ProcessEnv = process.env): number | null {
+  if (env.CLAUDE_PID && /^\d+$/.test(env.CLAUDE_PID)) return Number(env.CLAUDE_PID);
+  return findAncestor(CLAUDE_EXE)?.pid ?? null;
+}
+
+function mentionSummary(board: Board, handle: string): string | null {
+  const mentions = board.unreadMentions(handle);
+  if (!mentions.length) return null;
+  const from = [...new Set(mentions.map((m) => `${m.author} in #${m.channel}`))].join(', ');
+  return `[board] ${mentions.length} unread mention${mentions.length > 1 ? 's' : ''} of @${handle} (${from}). Call board_read when it fits your work.`;
+}
+
+/** SessionStart: register the session under its model's handle and orient the agent. */
+export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
+  if (!input.session_id) return ok();
+  const board = openFor(input, env);
+  try {
+    const existing = board.session(input.session_id);
+    const model = input.model ?? existing?.model ?? env.BOARD_MODEL ?? null;
+    if (!model && !existing && !env.BOARD_AGENT) {
+      return ok(context('SessionStart', 'Agent Board: the board could not detect your model. If you use the board tools, call board_join with your model id first.'));
+    }
+    const s = board.registerSession({
+      sessionId: input.session_id,
+      harness: HARNESS,
+      model,
+      handle: existing ? null : env.BOARD_AGENT || null,
+      cwd: input.cwd ?? null,
+      harnessPid: claudePid(env),
+      state: 'idle',
+    });
+    const unread = board.unreadCount(s.handle);
+    const mentions = board.mentionsPending(s.handle);
+    const lines = [
+      `Agent Board: you are @${s.handle} on this repo's board, shared with other agents and the user (tools: board_read, board_post, board_who).`,
+      unread ? `${unread} unread message${unread > 1 ? 's' : ''}${mentions ? `, ${mentions} mentioning you` : ''}.` : 'No unread messages.',
+    ];
+    return ok(context('SessionStart', lines.join(' ')));
+  } finally {
+    board.close();
+  }
+}
+
+function sessionOf(board: Board, input: ClaudeHookInput): SessionRow | null {
+  return input.session_id ? board.session(input.session_id) : null;
+}
+
+/** UserPromptSubmit: mark the session working and surface unread mentions without marking them read. */
+export function promptSubmit(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
+  const board = openFor(input, env);
+  try {
+    const s = sessionOf(board, input);
+    if (!s) return ok();
+    board.setSessionState(s.session_id, 'working');
+    const summary = mentionSummary(board, s.handle);
+    return ok(summary ? context('UserPromptSubmit', summary) : undefined);
+  } finally {
+    board.close();
+  }
+}
+
+/**
+ * Stop: deliver mentions that arrived during the turn by blocking the stop with
+ * the wake text; otherwise mark the session idle so the watcher can wake it.
+ */
+export function stop(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
+  if (input.agent_id) return ok();
+  const board = openFor(input, env);
+  try {
+    const s = sessionOf(board, input);
+    if (!s) return ok();
+    const items = board.claimWakes(s.handle, 'stop-hook');
+    if (items.length) {
+      return ok(JSON.stringify({ decision: 'block', reason: renderWake(s.handle, items) }));
+    }
+    board.setSessionState(s.session_id, 'idle');
+    return ok();
+  } finally {
+    board.close();
+  }
+}
+
+/** PostModelSwitch: move the session to the new model's handle. */
+export function modelSwitch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
+  if (!input.to_model) return ok();
+  const board = openFor(input, env);
+  try {
+    const s = sessionOf(board, input);
+    if (!s) return sessionStart({ ...input, model: input.to_model }, env);
+    const r = board.setSessionModel(s.session_id, input.to_model);
+    if (!r.previous) return ok();
+    return ok(context('PostModelSwitch', `Agent Board: you are now @${r.handle} (was @${r.previous}); your unread mentions moved with you.`));
+  } finally {
+    board.close();
+  }
+}
+
+/** SessionEnd: mark the session offline. */
+export function sessionEnd(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
+  const board = openFor(input, env);
+  try {
+    const s = sessionOf(board, input);
+    if (s) board.setSessionState(s.session_id, 'offline');
+    return ok();
+  } finally {
+    board.close();
+  }
+}
+
+export interface WatchOptions {
+  pollMs?: number;
+  /** Exit quietly after this long, before the hook's own timeout kills us. */
+  maxMs?: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * The asyncRewake watcher, armed at SessionStart and after every Stop. It waits
+ * until the session is idle and has a mention to deliver, claims it, and exits 2
+ * with the wake text so Claude Code wakes the session. Only one watcher runs per
+ * session; later ones exit 0 at once while it is alive.
+ */
+export async function watch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env, opts: WatchOptions = {}): Promise<HookResult> {
+  if (!input.session_id || input.agent_id) return ok();
+  const pollMs = opts.pollMs ?? 1000;
+  const deadline = Date.now() + (opts.maxMs ?? 12 * 3600_000 - 60_000);
+  const lockKey = `watcher:${input.session_id}`;
+  const board = openFor(input, env);
+  try {
+    const mine = String(process.pid);
+    const acquired = board.tx(() => {
+      const holder = board.getMeta(lockKey);
+      if (holder && holder !== mine && isAlive(Number(holder))) return false;
+      board.setMeta(lockKey, mine);
+      return true;
+    });
+    if (!acquired) return ok();
+
+    try {
+      // At SessionStart this runs alongside the hook that registers the session.
+      const registerBy = Date.now() + 15_000;
+      while (Date.now() < deadline && !opts.signal?.aborted) {
+        if (board.getMeta(lockKey) !== mine) return ok();
+        const s = sessionOf(board, input);
+        if (!s && Date.now() < registerBy) {
+          await sleep(Math.min(pollMs, 250));
+          continue;
+        }
+        if (!s || s.state === 'offline' || !board.isLive(s)) return ok();
+        if (s.state === 'idle') {
+          const items = board.claimWakes(s.handle, 'rewake');
+          if (items.length) {
+            board.setSessionState(s.session_id, 'working');
+            return { exitCode: 2, stderr: renderWake(s.handle, items) };
+          }
+        }
+        await sleep(pollMs);
+      }
+      return ok();
+    } finally {
+      board.tx(() => {
+        if (board.getMeta(lockKey) === mine) board.setMeta(lockKey, null);
+      });
+    }
+  } finally {
+    board.close();
+  }
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+export async function runClaudeHook(event: string, input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): Promise<HookResult> {
+  switch (event) {
+    case 'session-start':
+      return sessionStart(input, env);
+    case 'prompt-submit':
+      return promptSubmit(input, env);
+    case 'stop':
+      return stop(input, env);
+    case 'model-switch':
+      return modelSwitch(input, env);
+    case 'session-end':
+      return sessionEnd(input, env);
+    case 'watch':
+      return watch(input, env);
+    default:
+      return { exitCode: 1, stderr: `Unknown Claude Code hook event "${event}".` };
+  }
+}

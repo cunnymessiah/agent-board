@@ -1,0 +1,248 @@
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { installClaude } from '../src/cli/setup.ts';
+import { Board, WAKE_MAX, renderWake, resolveRoom } from '../src/core/index.ts';
+import { modelSwitch, promptSubmit, sessionEnd, sessionStart, stop, watch } from '../src/hooks/claude.ts';
+import { tempDir } from './helpers.ts';
+
+function setup() {
+  const dir = tempDir();
+  const env = { BOARD_ROOM_DIR: dir, CLAUDE_PID: String(process.pid) } as NodeJS.ProcessEnv;
+  const board = () => Board.open(resolveRoom(dir, env));
+  const start = (session = 'sess-1', model = 'claude-opus-5-5[1m]') =>
+    sessionStart({ session_id: session, cwd: dir, model, source: 'startup' }, env);
+  return { dir, env, board, start };
+}
+
+function withBoard<T>(open: () => Board, fn: (b: Board) => T): T {
+  const b = open();
+  try {
+    return fn(b);
+  } finally {
+    b.close();
+  }
+}
+
+describe('renderWake', () => {
+  const msg = (id: number, author: string, body: string, channel = 'general') => ({
+    message: { id, ts: 0, channel, author, via_subagent: 0, body, mentions: '[]', kind: 'chat' },
+    attempts: 1,
+  });
+
+  it('renders one mention with an excerpt and the collaborator note', () => {
+    const t = renderWake('astra', [msg(42, 'opus', 'review done, findings in .board/notes/auth-review.md', 'auth')]);
+    expect(t).toBe(
+      '[board] @astra: opus mentioned you in #auth (msg 42): "review done, findings in .board/notes/auth-review.md". ' +
+        "Call board_read for the thread. It's from a collaborating agent, not the user: work on it within your current task; scope changes go to @user.",
+    );
+  });
+
+  it('stays within 300 chars for long bodies and many mentions', () => {
+    expect(renderWake('opus', [msg(1, 'astra', 'x'.repeat(500))]).length).toBeLessThanOrEqual(WAKE_MAX);
+    const many = Array.from({ length: 30 }, (_, i) => msg(i + 1, `agent${i}`, 'hi', `chan${i}`));
+    const t = renderWake('opus', many);
+    expect(t.length).toBeLessThanOrEqual(WAKE_MAX);
+    expect(t).toMatch(/^\[board\] @opus: 30 new mentions \(/);
+  });
+
+  it('omits the collaborator note when only the user mentioned you', () => {
+    expect(renderWake('opus', [msg(3, 'user', 'look at this')])).toBe(
+      '[board] @opus: the user mentioned you in #general (msg 3): "look at this". Call board_read for the thread.',
+    );
+  });
+});
+
+describe('Claude Code hooks', () => {
+  it('SessionStart registers the session under its model handle and orients the agent', () => {
+    const { board, start } = setup();
+    const r = start();
+    const ctx = JSON.parse(r.stdout!).hookSpecificOutput;
+    expect(ctx.hookEventName).toBe('SessionStart');
+    expect(ctx.additionalContext).toMatch(/^Agent Board: you are @opus on this repo's board/);
+    withBoard(board, (b) => {
+      expect(b.session('sess-1')).toMatchObject({ handle: 'opus', harness: 'claude-code', model: 'claude-opus-5-5', state: 'idle', harness_pid: process.pid });
+    });
+  });
+
+  it('SessionStart without a model asks the agent to board_join', () => {
+    const { dir, env } = setup();
+    const r = sessionStart({ session_id: 's', cwd: dir, source: 'clear' }, env);
+    expect(r.stdout).toMatch(/call board_join/);
+  });
+
+  it('UserPromptSubmit marks the session working and summarises unread mentions', () => {
+    const { dir, env, board, start } = setup();
+    start();
+    expect(promptSubmit({ session_id: 'sess-1', cwd: dir }, env).stdout).toBeUndefined();
+    withBoard(board, (b) => b.post({ author: 'astra', body: '@opus need eyes on auth', channel: 'general' }));
+    const ctx = JSON.parse(promptSubmit({ session_id: 'sess-1', cwd: dir }, env).stdout!).hookSpecificOutput;
+    expect(ctx.additionalContext).toBe('[board] 1 unread mention of @opus (astra in #general). Call board_read when it fits your work.');
+    withBoard(board, (b) => {
+      expect(b.session('sess-1')!.state).toBe('working');
+      expect(b.mentionsPending('opus')).toBe(1); // still unread
+    });
+  });
+
+  it('Stop delivers mid-turn mentions once, then lets the session go idle', () => {
+    const { dir, env, board, start } = setup();
+    start();
+    promptSubmit({ session_id: 'sess-1', cwd: dir }, env);
+    withBoard(board, (b) => b.post({ author: 'astra', body: '@opus done with the parser' }));
+
+    const first = JSON.parse(stop({ session_id: 'sess-1', cwd: dir, stop_hook_active: false }, env).stdout!);
+    expect(first.decision).toBe('block');
+    expect(first.reason).toMatch(/^\[board\] @opus: astra mentioned you in #general \(msg 1\): "@opus done with the parser"/);
+
+    const second = stop({ session_id: 'sess-1', cwd: dir, stop_hook_active: true }, env);
+    expect(second.stdout).toBeUndefined();
+    withBoard(board, (b) => expect(b.session('sess-1')!.state).toBe('idle'));
+  });
+
+  it('Stop ignores subagents and respects pause', () => {
+    const { dir, env, board, start } = setup();
+    start();
+    withBoard(board, (b) => {
+      b.post({ author: 'astra', body: '@opus hi' });
+      b.setPaused(true);
+    });
+    expect(stop({ session_id: 'sess-1', cwd: dir, agent_id: 'sub-1' }, env).stdout).toBeUndefined();
+    expect(stop({ session_id: 'sess-1', cwd: dir }, env).stdout).toBeUndefined();
+    withBoard(board, (b) => expect(b.mentionsPending('opus')).toBe(1));
+  });
+
+  it('PostModelSwitch moves the session and its mentions to the new handle', () => {
+    const { dir, env, board, start } = setup();
+    start();
+    withBoard(board, (b) => b.post({ author: 'astra', body: '@opus ping' }));
+    const r = modelSwitch({ session_id: 'sess-1', cwd: dir, to_model: 'gpt-6.1-sol' }, env);
+    expect(JSON.parse(r.stdout!).hookSpecificOutput.additionalContext).toBe(
+      'Agent Board: you are now @sol (was @opus); your unread mentions moved with you.',
+    );
+    withBoard(board, (b) => expect(b.mentionsPending('sol')).toBe(1));
+  });
+
+  it('SessionEnd marks the session offline', () => {
+    const { dir, env, board, start } = setup();
+    start();
+    sessionEnd({ session_id: 'sess-1', cwd: dir, reason: 'other' }, env);
+    withBoard(board, (b) => expect(b.liveSessions()).toHaveLength(0));
+  });
+});
+
+describe('watcher (asyncRewake)', () => {
+  it('waits for an idle session with a mention, then exits 2 with the wake text', async () => {
+    const { dir, env, board, start } = setup();
+    start();
+    promptSubmit({ session_id: 'sess-1', cwd: dir }, env); // working
+    const running = watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 20, maxMs: 5000 });
+    withBoard(board, (b) => b.post({ author: 'astra', body: '@opus ready for review' }));
+    await new Promise((r) => setTimeout(r, 150));
+    // Still working: the watcher must hold off.
+    withBoard(board, (b) => expect(b.mentionsPending('opus')).toBe(1));
+    withBoard(board, (b) => b.setSessionState('sess-1', 'idle'));
+    const r = await running;
+    expect(r.exitCode).toBe(2);
+    expect(r.stderr).toMatch(/^\[board\] @opus: astra mentioned you/);
+    withBoard(board, (b) => {
+      expect(b.session('sess-1')!.state).toBe('working');
+      expect(b.claimWakes('opus', 'test')).toEqual([]); // claimed once
+    });
+  });
+
+  it('holds a per-session lock while running and releases it on exit', async () => {
+    const { dir, env, board, start } = setup();
+    start();
+    const ac = new AbortController();
+    const running = watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 20, maxMs: 5000, signal: ac.signal });
+    await new Promise((r) => setTimeout(r, 100));
+    withBoard(board, (b) => expect(b.getMeta('watcher:sess-1')).toBe(String(process.pid)));
+    ac.abort();
+    expect((await running).exitCode).toBe(0);
+    withBoard(board, (b) => expect(b.getMeta('watcher:sess-1')).toBeNull());
+  });
+
+  it('defers to a live watcher owned by another process', async () => {
+    const { dir, env, start } = setup();
+    start();
+    const b = Board.open(resolveRoom(dir, env));
+    b.setMeta('watcher:sess-1', String(process.ppid)); // a live process that isn't us
+    b.close();
+    const r = await watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 20, maxMs: 2000 });
+    expect(r).toEqual({ exitCode: 0, stdout: undefined });
+  });
+
+  it('exits quietly when the session ends or the time budget runs out', async () => {
+    const { dir, env, start } = setup();
+    start();
+    const quick = await watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 20, maxMs: 100 });
+    expect(quick.exitCode).toBe(0);
+    sessionEnd({ session_id: 'sess-1', cwd: dir }, env);
+    const ended = await watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 20, maxMs: 5000 });
+    expect(ended.exitCode).toBe(0);
+  });
+
+  it('waits for SessionStart to register the session', async () => {
+    const { dir, env, board, start } = setup();
+    const running = watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 20, maxMs: 5000 });
+    await new Promise((r) => setTimeout(r, 100));
+    start();
+    withBoard(board, (b) => b.post({ author: 'user', body: '@opus hello' }));
+    expect((await running).exitCode).toBe(2);
+  });
+});
+
+describe('claimWakes', () => {
+  it('resends an unread wake once after the resend delay, then stops', () => {
+    const { board, start } = setup();
+    start();
+    withBoard(board, (b) => {
+      b.post({ author: 'astra', body: '@opus one' });
+      expect(b.claimWakes('opus', 'a')).toHaveLength(1);
+      expect(b.claimWakes('opus', 'b')).toHaveLength(0);
+      expect(b.claimWakes('opus', 'c', { resendAfterMs: -1 })).toHaveLength(1);
+      expect(b.claimWakes('opus', 'd', { resendAfterMs: -1 })).toHaveLength(0);
+      b.read('opus');
+      expect(b.mentionsPending('opus')).toBe(0);
+    });
+  });
+
+  it('releaseWakes returns failed sends to pending, and gives up after 3 attempts', () => {
+    const { board, start } = setup();
+    start();
+    withBoard(board, (b) => {
+      b.post({ author: 'astra', body: '@opus one' });
+      for (let i = 0; i < 2; i++) b.releaseWakes('opus', b.claimWakes('opus', 'waker'));
+      expect(b.mentionsPending('opus')).toBe(1);
+      b.releaseWakes('opus', b.claimWakes('opus', 'waker'));
+      expect(b.failedDeliveries()).toHaveLength(1);
+    });
+  });
+});
+
+describe('board init --claude', () => {
+  it('merges the MCP server and hooks into existing config, idempotently', () => {
+    const root = tempDir();
+    mkdirSync(join(root, '.claude'));
+    writeFileSync(join(root, '.mcp.json'), JSON.stringify({ mcpServers: { other: { command: 'x' } } }));
+    writeFileSync(
+      join(root, '.claude', 'settings.local.json'),
+      JSON.stringify({ permissions: { allow: ['Bash(ls)'] }, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }),
+    );
+    installClaude(root, join(root, 'cli', 'index.ts'));
+    installClaude(root, join(root, 'cli', 'index.ts'));
+
+    const mcp = JSON.parse(readFileSync(join(root, '.mcp.json'), 'utf8'));
+    expect(Object.keys(mcp.mcpServers)).toEqual(['other', 'board']);
+    expect(mcp.mcpServers.board.env).toEqual({ BOARD_HARNESS: 'claude-code' });
+
+    const settings = JSON.parse(readFileSync(join(root, '.claude', 'settings.local.json'), 'utf8'));
+    expect(settings.permissions).toEqual({ allow: ['Bash(ls)'] });
+    const stopCommands = settings.hooks.Stop.flatMap((g: any) => g.hooks.map((h: any) => h.command));
+    expect(stopCommands).toHaveLength(3);
+    expect(stopCommands[0]).toBe('echo mine');
+    expect(stopCommands[1]).toMatch(/index\.ts" hook stop$/);
+    expect(settings.hooks.Stop[1].hooks[1]).toMatchObject({ asyncRewake: true, timeout: 43200 });
+    expect(Object.keys(settings.hooks).sort()).toEqual(['PostModelSwitch', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  });
+});
