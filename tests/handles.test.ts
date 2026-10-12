@@ -8,6 +8,12 @@ describe('normalizeModel', () => {
     expect(normalizeModel('claude-opus-5-5[1m]')).toBe('claude-opus-5-5');
     expect(normalizeModel('openai/GPT-6-Astra')).toBe('gpt-6-astra');
     expect(normalizeModel('claude-sonnet-5-5-20260901')).toBe('claude-sonnet-5-5');
+    // Bedrock-style ids, as OpenCode reports some providers' models.
+    expect(normalizeModel('global.moonshotai.kimi-k3')).toBe('kimi-k3');
+    expect(normalizeModel('us.anthropic.claude-opus-5-5-20260901-v1:0')).toBe('claude-opus-5-5');
+    // Versions with dots are not prefixes.
+    expect(normalizeModel('glm-5.3')).toBe('glm-5.3');
+    expect(normalizeModel('gpt-6.1-sol')).toBe('gpt-6.1-sol');
   });
 });
 

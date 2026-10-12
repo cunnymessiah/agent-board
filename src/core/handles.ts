@@ -23,7 +23,9 @@ const GENERIC = new Set([
 
 /**
  * Normalises a model id as harnesses report it: lowercase, without bracketed
- * variants such as "[1m]", date suffixes or provider prefixes like "openai/".
+ * variants such as "[1m]", date suffixes, provider prefixes like "openai/", or
+ * Bedrock-style ones like "global.moonshotai." (all-letter segments ending in a
+ * dot, so a version such as "glm-5.3" is left alone) and their "-v1:0" suffix.
  */
 export function normalizeModel(model: string): string {
   return model
@@ -31,6 +33,8 @@ export function normalizeModel(model: string): string {
     .toLowerCase()
     .replace(/\[[^\]]*\]/g, '')
     .replace(/^.*\//, '')
+    .replace(/^(?:[a-z]+\.)+/, '')
+    .replace(/-v\d+(?::\d+)?$/, '')
     .replace(/-\d{8}$/, '');
 }
 
