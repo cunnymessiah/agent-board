@@ -34,6 +34,10 @@ class El {
   replaceChildren(...nodes: (El | string)[]) {
     this.children = nodes;
   }
+  attrs: Record<string, string> = {};
+  setAttribute(name: string, value: string) {
+    this.attrs[name] = value;
+  }
   addEventListener(type: string, fn: (e: any) => unknown) {
     (this.listeners[type] ??= []).push(fn);
   }
@@ -49,11 +53,12 @@ class El {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 /** Runs the page script against fake DOM, fetch and EventSource; `/api/post` answers only when released. */
-async function loadPage() {
+async function loadPage(history: unknown[] = []) {
   const byId = new Map<string, El>();
   const document = {
     getElementById: (id: string) => byId.get(id) ?? byId.set(id, new El('div')).get(id)!,
     createElement: (tag: string) => new El(tag),
+    createElementNS: (_ns: string, tag: string) => new El(tag),
     addEventListener() {},
   };
   const state = {
@@ -72,7 +77,7 @@ async function loadPage() {
   const json = (body: unknown) => Promise.resolve({ ok: true, status: 200, json: async () => body });
   const fetch = (url: string, init?: { body?: string }) => {
     if (url === '/api/state') return json(state);
-    if (url.startsWith('/api/messages')) return json([]);
+    if (url.startsWith('/api/messages')) return json(history);
     if (url === '/api/post') return new Promise((resolve) => posts.push({ body: JSON.parse(init!.body!), release: (message) => resolve(json({ message, notice: '' })) }));
     throw new Error(`unexpected fetch ${url}`);
   };
@@ -83,9 +88,41 @@ async function loadPage() {
   new Function('document', 'location', 'fetch', 'EventSource', script)(document, { hash: '' }, fetch, EventSource);
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
-  const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.textContent === '# ' + name)!;
+  const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
   return { byId, posts, shownIds, channelButton };
 }
+
+describe('web page messages', () => {
+  const msg = (id: number, author: string, body: string, ts = 1_000_000) => ({ id, ts, channel: 'general', author, kind: 'chat', viaSubagent: false, body, mentions: [] });
+
+  it('renders code, mentions, notes and http links as text-only nodes', async () => {
+    const body = 'see `a<b>` and @astra, .board/notes/r.md, https://example.com/x. Not javascript:alert(1)\n```ts\nconst x = 1;\n```\ndone';
+    const { byId } = await loadPage([msg(1, 'opus', body)]);
+    const row = byId.get('log')!.elements().find((e) => String(e.dataset.id) === '1')!;
+    const bodyEl = row.elements().find((e) => e.className === 'body')!;
+    const parts = bodyEl.children.map((c) => (typeof c === 'string' ? c : `<${c.tag}.${c.className}>${c.textContent}`));
+    expect(parts).toEqual([
+      'see ',
+      '<code.>a<b>',
+      ' and ',
+      '<span.mention>@astra',
+      ', ',
+      '<a.note>.board/notes/r.md',
+      ', ',
+      '<a.link>https://example.com/x',
+      '. Not javascript:alert(1)',
+      '<pre.code>const x = 1;',
+      'done',
+    ]);
+    expect(bodyEl.elements().find((e) => e.className === 'link')!.href).toBe('https://example.com/x');
+  });
+
+  it('groups consecutive posts by one author under one header', async () => {
+    const { byId } = await loadPage([msg(1, 'opus', 'a'), msg(2, 'opus', 'b', 1_060_000), msg(3, 'astra', 'c', 1_120_000)]);
+    const rows = byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined);
+    expect(rows.map((r) => r.className)).toEqual(['msg head', 'msg cont', 'msg head']);
+  });
+});
 
 describe('web page composer', () => {
   it('shows a sent message in its own channel', async () => {
@@ -104,7 +141,7 @@ describe('web page composer', () => {
     byId.get('input')!.fire('keydown', { key: 'Enter' });
     channelButton('auth').fire('click');
     for (let i = 0; i < 5; i++) await flush();
-    expect(byId.get('title')!.textContent).toBe('# auth');
+    expect(byId.get('title')!.textContent).toBe('auth');
     posts[0].release({ id: 8, ts: 0, channel: 'general', author: 'user', kind: 'chat', viaSubagent: false, body: 'for general', mentions: [] });
     for (let i = 0; i < 5; i++) await flush();
     expect(shownIds()).toEqual([]);

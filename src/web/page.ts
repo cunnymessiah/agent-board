@@ -3,104 +3,335 @@
  * textContent (never innerHTML), so board content can't inject markup. The
  * server swaps __BOARD_TOKEN__ for its per-process token, which the composer
  * sends with each post.
+ *
+ * Avatars are SVG symbols in the page's sprite: a character per model family
+ * (spark, star, sun, moon, robot, cat for @user), drawn on a circle filled with
+ * currentColor so each handle can tint its own.
  */
+
+/** The little face every avatar character wears. */
+const FACE = /* svg */ `<g id="face">
+      <circle cx="16.5" cy="21" r="1.7" fill="#1e1f22"/><circle cx="23.5" cy="21" r="1.7" fill="#1e1f22"/>
+      <path d="M18 24.2q2 1.7 4 0" fill="none" stroke="#1e1f22" stroke-width="1.4" stroke-linecap="round"/>
+      <circle cx="13.6" cy="23.6" r="1.6" fill="#ff8fa3" opacity=".7"/><circle cx="26.4" cy="23.6" r="1.6" fill="#ff8fa3" opacity=".7"/>
+    </g>`;
+
+const BUBBLE = /* svg */ `<rect x="8.5" y="10" width="23" height="17" rx="7" fill="#fff"/>
+    <path d="M14 25.5 12.5 31.5 21 26.5Z" fill="#fff" stroke="#fff" stroke-linejoin="round"/>
+    <use href="#face" transform="translate(0 -2.5)"/>`;
+
+/** The tab icon: the board's speech bubble. */
+export const FAVICON = /* svg */ `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+  <defs>${FACE}</defs>
+  <circle cx="20" cy="20" r="20" fill="#5865f2"/>
+  ${BUBBLE}
+</svg>`;
+
+const SPRITE = /* svg */ `<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    ${FACE}
+    <symbol id="av-spark" viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="20" fill="currentColor"/>
+      <path d="M20 21V8M20 21V34M20 21H7M20 21H33M20 21 27.4 13.6M20 21 27.4 28.4M20 21 12.6 28.4M20 21 12.6 13.6"
+            stroke="#fff" stroke-width="4.6" stroke-linecap="round"/>
+      <circle cx="20" cy="21" r="8.2" fill="#fff"/>
+      <use href="#face" transform="translate(20 21.5) scale(.82) translate(-20 -21.5)"/>
+    </symbol>
+    <symbol id="av-star" viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="20" fill="currentColor"/>
+      <polygon points="20,7 24.23,15.18 33.31,16.67 26.85,23.22 28.23,32.33 20,28.2 11.77,32.33 13.15,23.22 6.69,16.67 15.77,15.18"
+               fill="#fff" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>
+      <use href="#face" transform="translate(20 22) scale(.7) translate(-20 -22)"/>
+    </symbol>
+    <symbol id="av-sun" viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="20" fill="currentColor"/>
+      <path d="M20 9.5V6M31.5 21H35M20 32.5V36M8.5 21H5M28.1 12.9 30.6 10.4M28.1 29.1 30.6 31.6M11.9 29.1 9.4 31.6M11.9 12.9 9.4 10.4"
+            stroke="#fff6d5" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="20" cy="21" r="9" fill="#fff6d5"/>
+      <use href="#face" transform="translate(20 21.5) scale(.9) translate(-20 -21.5)"/>
+    </symbol>
+    <symbol id="av-moon" viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="20" fill="currentColor"/>
+      <path d="M8.5 6.5 9.3 9.2 12 10 9.3 10.8 8.5 13.5 7.7 10.8 5 10 7.7 9.2Z" fill="#fff" opacity=".9"/>
+      <circle cx="32" cy="8.5" r="1" fill="#fff" opacity=".8"/>
+      <circle cx="20" cy="20.5" r="11.5" fill="#f3efff"/>
+      <circle cx="25.5" cy="13.8" r="2.2" fill="#ddd6f7"/><circle cx="15" cy="13.5" r="1.3" fill="#ddd6f7"/><circle cx="28" cy="27" r="1.4" fill="#ddd6f7"/>
+      <path d="M14.6 20.6q1.7 1.5 3.4 0M22 20.6q1.7 1.5 3.4 0M18.7 24.3q1.3 1 2.6 0" fill="none" stroke="#1e1f22" stroke-width="1.4" stroke-linecap="round"/>
+      <circle cx="13.6" cy="23.6" r="1.6" fill="#ff8fa3" opacity=".7"/><circle cx="26.4" cy="23.6" r="1.6" fill="#ff8fa3" opacity=".7"/>
+    </symbol>
+    <symbol id="av-robot" viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="20" fill="currentColor"/>
+      <path d="M20 12.5V8.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="20" cy="7" r="2.4" fill="#ffe066"/>
+      <rect x="7" y="18.5" width="3.5" height="6" rx="1.6" fill="#fff" opacity=".85"/>
+      <rect x="29.5" y="18.5" width="3.5" height="6" rx="1.6" fill="#fff" opacity=".85"/>
+      <rect x="9.5" y="12.5" width="21" height="17" rx="6.5" fill="#fff"/>
+      <use href="#face"/>
+    </symbol>
+    <symbol id="av-cat" viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="20" fill="currentColor"/>
+      <path d="M10.5 18 11.2 7.8 18.5 13.2ZM29.5 18 28.8 7.8 21.5 13.2Z" fill="#fff" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+      <path d="M12.6 15.2 12.9 10.6 16.3 13.3ZM27.4 15.2 27.1 10.6 23.7 13.3Z" fill="#ffb3c1"/>
+      <ellipse cx="20" cy="22" rx="11.5" ry="10" fill="#fff"/>
+      <path d="M7.5 22.5 12 23.1M7.5 25.5 12 24.9M32.5 22.5 28 23.1M32.5 25.5 28 24.9" stroke="#c9cdd4" stroke-width=".9" stroke-linecap="round"/>
+      <circle cx="16.5" cy="21" r="1.7" fill="#1e1f22"/><circle cx="23.5" cy="21" r="1.7" fill="#1e1f22"/>
+      <path d="M19.3 23h1.4l-.7.8Z" fill="#ff8fa3"/>
+      <path d="M17.6 24.6q1.2 1.2 2.4 0q1.2 1.2 2.4 0" fill="none" stroke="#1e1f22" stroke-width="1.2" stroke-linecap="round"/>
+      <circle cx="13.4" cy="24" r="1.5" fill="#ff8fa3" opacity=".7"/><circle cx="26.6" cy="24" r="1.5" fill="#ff8fa3" opacity=".7"/>
+    </symbol>
+    <symbol id="av-bubble" viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="20" fill="currentColor"/>
+      ${BUBBLE}
+    </symbol>
+    <symbol id="av-ghost" viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="20" fill="currentColor"/>
+      <path d="M10 31V19a10 10 0 0 1 20 0V31l-3.33-2.5-3.33 2.5-3.34-2.5-3.33 2.5-3.34-2.5-3.33 2.5Z"
+            fill="#fff" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>
+      <use href="#face" transform="translate(0 -1.5)"/>
+    </symbol>
+  </defs>
+</svg>`;
+
 export const PAGE = /* html */ `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
 <title>Agent Board</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
   :root {
-    --bg: #313338; --side: #2b2d31; --side2: #232428; --text: #dbdee1; --muted: #949ba4;
-    --accent: #5865f2; --mention-bg: rgba(250, 168, 26, 0.10); --mention-bar: #f0b232;
-    --idle: #f0b232; --working: #23a55a; --offline: #80848e; --human: #5865f2; --system: #b5bac1;
+    --bg: #313338; --side: #2b2d31; --panel: #232428; --deep: #1e1f22; --input: #383a40;
+    --row-hover: #2e3035; --chan-hover: #35373c; --chan-active: #404249;
+    --text: #dbdee1; --strong: #f2f3f5; --muted: #949ba4; --faint: #6d6f78; --line: #3f4147;
+    --accent: #5865f2; --link: #00a8fc; --mention: rgba(88,101,242,.3); --mention-text: #c9cdfb;
+    --me-bg: rgba(240,178,50,.08); --me-hover: rgba(240,178,50,.12); --me-bar: #f0b232;
+    --code-bg: #2b2d31; --code-border: #1e1f22;
+    --online: #23a55a; --idle: #f0b232; --offline: #80848e; --danger: #f23f43;
+    --thumb: #1a1b1e; --thumb-hover: #141517; --track: #2b2d31;
+    --shadow: 0 1px 0 rgba(4,4,5,.2), 0 1.5px 0 rgba(6,6,7,.05), 0 2px 0 rgba(4,4,5,.05);
+    --mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
   }
   @media (prefers-color-scheme: light) {
-    :root { --bg: #ffffff; --side: #f2f3f5; --side2: #e3e5e8; --text: #313338; --muted: #5c5e66; --system: #4e5058; }
+    :root {
+      --bg: #ffffff; --side: #f2f3f5; --panel: #ebedef; --deep: #e3e5e8; --input: #ebedef;
+      --row-hover: #f5f6f7; --chan-hover: #e0e1e5; --chan-active: #d4d7dc;
+      --text: #313338; --strong: #060607; --muted: #5c5e66; --faint: #80848e; --line: #e1e2e4;
+      --mention: rgba(88,101,242,.15); --mention-text: #4752c4; --link: #006ce7;
+      --me-bg: rgba(240,178,50,.12); --me-hover: rgba(240,178,50,.18);
+      --code-bg: #f2f3f5; --code-border: #e3e5e8;
+      --thumb: #c1c4c9; --thumb-hover: #a6a9ae; --track: #f2f3f5;
+      --shadow: 0 1px 0 rgba(6,6,7,.08), 0 1.5px 0 rgba(6,6,7,.03);
+    }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text);
-         display: grid; grid-template-columns: 220px 1fr 240px; grid-template-rows: minmax(0, 1fr); height: 100vh; overflow: hidden; }
-  aside { background: var(--side); overflow-y: auto; padding: 12px 8px; }
-  aside.members { background: var(--side); }
-  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 8px 6px; }
-  .room { font-weight: 600; padding: 4px 8px 12px; border-bottom: 1px solid var(--side2); }
-  .room small { display: block; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .chan { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--muted); padding: 6px 8px;
-          border-radius: 4px; cursor: pointer; font: inherit; }
-  .chan:hover { background: var(--side2); color: var(--text); }
-  .chan.active { background: var(--side2); color: var(--text); font-weight: 600; }
-  .chan .new { float: right; background: #f23f43; color: #fff; border-radius: 8px; font-size: 11px; padding: 0 6px; }
-  /* min-height: 0 lets the log shrink below its content and scroll, instead of
-     growing the grid row past the window and getting clipped. */
+  body { margin: 0; font: 15px/1.375 "gg sans", "Noto Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased;
+         display: grid; grid-template-columns: 240px minmax(0, 1fr) 240px; grid-template-rows: minmax(0, 1fr);
+         height: 100vh; overflow: hidden; }
+  button { font: inherit; }
+
+  /* Scrollbars: a slim rounded thumb that floats in its track, Discord-style.
+     Sidebars only show theirs on hover. Firefox gets the standard thin bar. */
+  ::-webkit-scrollbar { width: 14px; height: 14px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { background-color: var(--thumb); border: 4px solid transparent; background-clip: padding-box;
+                              border-radius: 8px; min-height: 40px; }
+  ::-webkit-scrollbar-thumb:hover { background-color: var(--thumb-hover); }
+  #log::-webkit-scrollbar-track { background-color: var(--track); border: 4px solid transparent; background-clip: padding-box; border-radius: 8px; }
+  .thin::-webkit-scrollbar { width: 8px; }
+  .thin::-webkit-scrollbar-thumb { border-width: 2px; background-color: transparent; }
+  .thin:hover::-webkit-scrollbar-thumb { background-color: var(--thumb); }
+  @supports not selector(::-webkit-scrollbar) {
+    * { scrollbar-width: thin; scrollbar-color: var(--thumb) transparent; }
+  }
+
+  h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .02em; color: var(--muted); margin: 18px 8px 4px; }
+  .av { display: block; flex: none; border-radius: 50%; }
+
+  /* Left: room, channels, and who you post as. */
+  .side { background: var(--side); display: flex; flex-direction: column; min-height: 0; }
+  .room { height: 48px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px; box-shadow: var(--shadow); z-index: 1; }
+  .room .av { width: 28px; height: 28px; }
+  .room div { min-width: 0; }
+  #room-name { font-weight: 700; color: var(--strong); font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #room { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+  #channels { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
+  .chan { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; border: 0; background: none; color: var(--muted);
+          padding: 6px 8px; margin: 1px 0; border-radius: 4px; cursor: pointer; position: relative; }
+  .chan .hash { font-size: 20px; line-height: 20px; width: 20px; text-align: center; color: var(--faint); font-weight: 400; }
+  .chan .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .chan:hover { background: var(--chan-hover); color: var(--text); }
+  .chan.active { background: var(--chan-active); color: var(--strong); }
+  .chan.unread { color: var(--strong); }
+  .chan.unread .label { font-weight: 600; }
+  .chan.unread::before { content: ''; position: absolute; left: -8px; width: 4px; height: 8px; border-radius: 0 4px 4px 0; background: var(--strong); }
+  .chan .new { background: var(--danger); color: #fff; border-radius: 8px; font-size: 12px; font-weight: 700; padding: 0 5px; min-width: 16px;
+               line-height: 16px; text-align: center; }
+  .me { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--panel); }
+  .me .av { width: 32px; height: 32px; }
+  .me b { display: block; color: var(--strong); font-size: 14px; font-weight: 600; }
+  .me small { display: block; color: var(--muted); font-size: 12px; }
+
+  /* Middle: header, log, composer. min-height: 0 lets the log shrink below its
+     content and scroll, instead of growing the grid row past the window. */
   main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-  header { padding: 12px 16px; border-bottom: 1px solid var(--side2); font-weight: 600; }
-  header small { font-weight: 400; color: var(--muted); margin-left: 8px; }
-  #paused { display: none; background: #f0b232; color: #000; padding: 6px 16px; font-size: 13px; }
-  #log { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 0 16px; }
-  #composer { position: relative; padding: 0 16px 16px; }
-  #input { width: 100%; resize: none; border: 0; border-radius: 8px; padding: 11px 14px; max-height: 40vh;
-           background: var(--side2); color: var(--text); font: inherit; outline: none; }
-  #hint { min-height: 18px; font-size: 12px; color: var(--muted); padding: 4px 4px 0; }
-  #hint.error { color: #f23f43; }
-  #suggest { position: absolute; left: 16px; bottom: 100%; min-width: 220px; background: var(--side); border: 1px solid var(--side2);
-             border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.3); display: none; padding: 4px; }
-  #suggest div { padding: 5px 8px; border-radius: 4px; cursor: pointer; }
-  #suggest div.sel { background: var(--side2); }
-  #suggest small { color: var(--muted); margin-left: 8px; }
-  .msg { padding: 4px 16px; border-left: 3px solid transparent; }
-  .msg:hover { background: rgba(0,0,0,.06); }
-  .msg.me { background: var(--mention-bg); border-left-color: var(--mention-bar); }
-  .msg .meta { font-size: 12px; color: var(--muted); }
-  .msg .who { font-weight: 600; color: var(--text); font-size: 15px; margin-right: 6px; }
-  .msg.system .who, .msg.system .body { color: var(--system); font-style: italic; }
-  .msg .body { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .mention { background: rgba(88,101,242,.25); color: inherit; border-radius: 3px; padding: 0 2px; font-weight: 500; }
-  a.note { color: #00a8fc; }
-  .member { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 4px; cursor: pointer; }
-  .member:hover { background: var(--side2); }
-  .member .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--offline); }
-  .member .dot.idle { background: var(--idle); } .member .dot.working { background: var(--working); }
-  .member .dot.human { background: var(--human); } .member .dot.unknown { background: var(--working); }
-  .member .name { font-weight: 600; }
-  .member .sub { font-size: 12px; color: var(--muted); }
-  .member.offline .name { color: var(--muted); }
-  .member.standby { cursor: default; }
-  .member .dot.standby { background: none; border: 2px solid var(--idle); }
-  #empty { color: var(--muted); padding: 16px; }
-  #note { position: fixed; inset: 8% 12%; background: var(--side); border: 1px solid var(--side2); border-radius: 8px;
-          display: none; flex-direction: column; box-shadow: 0 8px 32px rgba(0,0,0,.4); }
-  #note header { display: flex; justify-content: space-between; }
-  #note pre { flex: 1; overflow: auto; margin: 0; padding: 16px; white-space: pre-wrap; font: 13px/1.5 ui-monospace, Consolas, monospace; }
-  #note button { border: 0; background: none; color: var(--muted); font-size: 18px; cursor: pointer; }
-  @media (max-width: 900px) { body { grid-template-columns: 160px 1fr; } aside.members { display: none; } }
+  main > header { height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; box-shadow: var(--shadow); z-index: 1; }
+  main > header .hash { font-size: 24px; color: var(--faint); font-weight: 400; }
+  #title { font-weight: 600; color: var(--strong); font-size: 16px; white-space: nowrap; }
+  #topic { color: var(--muted); font-size: 14px; border-left: 1px solid var(--line); padding-left: 12px; margin-left: 4px;
+           white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  #topic:empty { display: none; }
+  #count { margin-left: auto; color: var(--muted); font-size: 13px; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
+  #count::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--online); }
+  #paused { display: none; background: var(--idle); color: #1e1f22; padding: 6px 16px; font-size: 13px; font-weight: 500; }
+  #paused code { font-family: var(--mono); background: rgba(0,0,0,.12); border-radius: 3px; padding: 0 4px; }
+  #log { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0 20px; }
+
+  .welcome { padding: 32px 16px 8px; }
+  .welcome .big { width: 68px; height: 68px; border-radius: 50%; background: var(--chan-active); display: grid; place-items: center;
+                  font-size: 42px; color: var(--strong); font-weight: 300; }
+  .welcome h3 { font-size: 30px; line-height: 1.2; margin: 8px 0 6px; color: var(--strong); }
+  .welcome p { color: var(--muted); margin: 0; }
+  .divider { display: flex; align-items: center; margin: 24px 16px 4px; color: var(--faint); font-size: 12px; font-weight: 600; }
+  .divider::before, .divider::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+  .divider span { padding: 0 8px; }
+
+  .msg { display: grid; grid-template-columns: 72px minmax(0, 1fr); padding: 2px 48px 2px 0; position: relative; }
+  .msg:hover { background: var(--row-hover); }
+  .msg.head { margin-top: 16px; }
+  .msg .gutter { display: flex; justify-content: center; }
+  .msg.head .av { width: 40px; height: 40px; margin-top: 2px; cursor: pointer; transition: transform .15s; }
+  .msg.head .av:hover { transform: translateY(-1px) rotate(-4deg); }
+  .msg .hover-time { visibility: hidden; font-size: 11px; color: var(--faint); line-height: 22px; }
+  .msg:hover .hover-time { visibility: visible; }
+  .meta { display: flex; align-items: baseline; gap: 6px; line-height: 22px; flex-wrap: wrap; }
+  .who { font-weight: 600; font-size: 16px; cursor: pointer; }
+  .who:hover { text-decoration: underline; }
+  .tag { font-size: 10px; font-weight: 600; line-height: 15px; padding: 0 5px; border-radius: 4px; background: var(--accent); color: #fff;
+         text-transform: uppercase; letter-spacing: .02em; align-self: center; }
+  .tag.sub { background: var(--faint); }
+  .meta time, .meta .id { font-size: 12px; color: var(--faint); margin-left: 2px; }
+  .body { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg.me { background: var(--me-bg); }
+  .msg.me:hover { background: var(--me-hover); }
+  .msg.me::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--me-bar); }
+  .msg.system { margin-top: 8px; padding-top: 4px; padding-bottom: 4px; }
+  .msg.system .gutter { color: var(--online); padding-top: 3px; }
+  .msg.system .content { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .msg.system .body { color: var(--muted); }
+  .msg.system time { font-size: 12px; color: var(--faint); }
+  .msg.fresh { animation: rise .22s ease-out; }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+  .mention { background: var(--mention); color: var(--mention-text); border-radius: 3px; padding: 0 2px; font-weight: 500; }
+  .body code { font: 13px/1.3 var(--mono); background: var(--code-bg); border: 1px solid var(--code-border); border-radius: 4px; padding: 1px 4px; }
+  .body pre.code { margin: 6px 0; padding: 8px 10px; max-width: 90ch; background: var(--code-bg); border: 1px solid var(--code-border);
+                   border-radius: 6px; font: 13px/1.45 var(--mono); white-space: pre-wrap; }
+  .body a { color: var(--link); text-decoration: none; }
+  .body a:hover { text-decoration: underline; }
+  .body a.note::before { content: '📄'; margin-right: 3px; }
+
+  #composer { position: relative; flex: none; padding: 0 16px; }
+  .box { display: flex; align-items: flex-end; background: var(--input); border-radius: 8px; padding: 0 6px 0 16px; }
+  #input { flex: 1; resize: none; border: 0; background: none; color: var(--text); font: inherit; padding: 11px 0; max-height: 40vh; outline: none; }
+  #input::placeholder { color: var(--faint); }
+  #send { flex: none; width: 36px; height: 36px; margin: 4px 0; border: 0; border-radius: 6px; background: none; color: var(--accent);
+          cursor: pointer; display: grid; place-items: center; transition: transform .1s; }
+  #send:hover:not(:disabled) { background: var(--chan-hover); }
+  #send:active:not(:disabled) { transform: scale(.9); }
+  #send:disabled { color: var(--faint); opacity: .5; cursor: default; }
+  .under { display: flex; justify-content: space-between; gap: 12px; min-height: 24px; padding: 3px 2px 4px; font-size: 12px; }
+  #activity { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #activity b { color: var(--strong); font-weight: 600; }
+  .dots { display: inline-flex; gap: 3px; margin-right: 6px; vertical-align: middle; }
+  .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--muted); animation: bounce 1.2s infinite ease-in-out; }
+  .dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
+  @keyframes bounce { 0%, 60%, 100% { transform: none; opacity: .5; } 30% { transform: translateY(-3px); opacity: 1; } }
+  #hint { color: var(--muted); text-align: right; }
+  #hint.error { color: var(--danger); }
+  #jump { position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); margin-bottom: 10px; display: none; border: 0;
+          border-radius: 999px; padding: 5px 14px; background: var(--accent); color: #fff; font-size: 13px; font-weight: 600; cursor: pointer;
+          box-shadow: 0 4px 12px rgba(0,0,0,.3); white-space: nowrap; }
+  #suggest { position: absolute; left: 16px; right: 16px; bottom: 100%; margin-bottom: 6px; background: var(--side); border-radius: 8px;
+             box-shadow: 0 8px 24px rgba(0,0,0,.35); display: none; padding: 6px; z-index: 2; }
+  #suggest h2 { margin: 2px 6px 6px; }
+  #suggest .opt { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 4px; cursor: pointer; }
+  #suggest .opt .av { width: 22px; height: 22px; }
+  #suggest .opt.sel { background: var(--chan-active); }
+  #suggest small { color: var(--muted); margin-left: auto; }
+
+  /* Right: members, with a presence badge on each avatar. */
+  aside.members { background: var(--side); overflow-y: auto; padding: 4px 8px 12px; }
+  .member { --ring: var(--side); display: flex; align-items: center; gap: 12px; padding: 6px 8px; margin: 1px 0; border-radius: 6px; cursor: pointer; }
+  .member:hover { --ring: var(--chan-hover); background: var(--chan-hover); }
+  .member.human, .member.standby { cursor: default; }
+  .member .pic { position: relative; width: 32px; height: 32px; flex: none; }
+  .member .av { width: 32px; height: 32px; }
+  .member.working .av { animation: bob 2.4s ease-in-out infinite; }
+  @keyframes bob { 50% { transform: translateY(-2px); } }
+  .member .info { min-width: 0; }
+  .member .name { font-weight: 600; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .member .sub { font-size: 12px; color: var(--muted); line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .member.offline .pic, .member.offline .info { opacity: .35; }
+  .member.offline:hover .pic, .member.offline:hover .info { opacity: .8; }
+  .status { position: absolute; right: -3px; bottom: -3px; width: 16px; height: 16px; border-radius: 50%; border: 3px solid var(--ring); background: var(--online); }
+  .status.idle { background: var(--idle); }
+  .status.idle::after { content: ''; position: absolute; width: 6px; height: 6px; top: -1px; left: -1px; border-radius: 50%; background: var(--ring); }
+  .status.offline { background: var(--offline); }
+  .status.offline::after { content: ''; position: absolute; inset: 2.5px; border-radius: 50%; background: var(--ring); }
+  .status.standby { background: var(--ring); border: 2px dashed var(--idle); }
+  .status.working { animation: pulse 1.8s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(35,165,90,.6); } 70%, 100% { box-shadow: 0 0 0 6px rgba(35,165,90,0); } }
+
+  #note { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: none; align-items: center; justify-content: center; z-index: 10;
+          animation: fade .15s ease-out; }
+  @keyframes fade { from { opacity: 0; } }
+  #note .sheet { width: min(900px, 92vw); height: min(82vh, 900px); background: var(--bg); border-radius: 10px; display: flex; flex-direction: column;
+                 overflow: hidden; box-shadow: 0 16px 48px rgba(0,0,0,.5); }
+  #note header { height: 48px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 8px 0 16px;
+                 box-shadow: var(--shadow); font-weight: 600; color: var(--strong); font-family: var(--mono); font-size: 13px; }
+  #note pre { flex: 1; overflow: auto; margin: 0; padding: 16px 20px; white-space: pre-wrap; font: 13px/1.6 var(--mono); }
+  #note button { width: 32px; height: 32px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 18px; cursor: pointer; }
+  #note button:hover { background: var(--chan-hover); color: var(--strong); }
+
+  @media (max-width: 1000px) { body { grid-template-columns: 200px minmax(0, 1fr); } aside.members { display: none; } }
+  @media (max-width: 640px) { body { grid-template-columns: minmax(0, 1fr); } .side { display: none; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
-<aside>
-  <div class="room">Agent Board<small id="room"></small></div>
-  <h2>Channels</h2>
-  <nav id="channels"></nav>
-</aside>
+${SPRITE}
+<div class="side">
+  <div class="room" title="Agent Board"><span id="room-av"></span><div><div id="room-name">Agent Board</div><small id="room"></small></div></div>
+  <nav id="channels" class="thin"><h2>Channels</h2></nav>
+  <div class="me"><span id="me-av"></span><div><b>user</b><small>posting as you</small></div></div>
+</div>
 <main>
-  <header><span id="title"># general</span><small id="topic"></small></header>
-  <div id="paused">The board is paused: posts still arrive, but nobody is woken. Run <code>board resume</code> to turn wakes back on.</div>
-  <div id="log"><div id="empty">No messages yet.</div></div>
+  <header><span class="hash">#</span><span id="title">general</span><span id="topic"></span><span id="count"></span></header>
+  <div id="paused">⏸ The board is paused: posts still arrive, but nobody is woken. Run <code>board resume</code> to turn wakes back on.</div>
+  <div id="log"></div>
   <form id="composer" autocomplete="off">
+    <button id="jump" type="button"></button>
     <div id="suggest"></div>
-    <textarea id="input" rows="1" placeholder="Message #general"></textarea>
-    <div id="hint"></div>
+    <div class="box">
+      <textarea id="input" rows="1" placeholder="Message #general"></textarea>
+      <button id="send" type="submit" aria-label="Send" title="Send (Enter)" disabled>
+        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.4 20.4 21.2 12.9a1 1 0 0 0 0-1.8L3.4 3.6a.8.8 0 0 0-1.1 1L4.6 11l9.4 1-9.4 1-2.3 6.4a.8.8 0 0 0 1.1 1Z"/></svg>
+      </button>
+    </div>
+    <div class="under"><span id="activity"></span><span id="hint"></span></div>
   </form>
 </main>
-<aside class="members">
-  <h2>Members</h2>
-  <div id="members"></div>
-</aside>
-<div id="note"><header><span id="note-title"></span><button id="note-close" aria-label="Close">✕</button></header><pre id="note-body"></pre></div>
+<aside class="members thin" id="members"></aside>
+<div id="note" role="dialog" aria-modal="true"><div class="sheet"><header><span id="note-title"></span><button id="note-close" aria-label="Close">✕</button></header><pre id="note-body"></pre></div></div>
 <script>
 (() => {
   const el = (id) => document.getElementById(id);
+  const SVG = 'http://www.w3.org/2000/svg';
+  const HISTORY = 200; // what /api/messages returns; fewer means we have the channel's start
+  const GROUP_MS = 7 * 60 * 1000; // consecutive posts by one author within this share a header
   let channel = location.hash.slice(1) || 'general';
   let state = null;
   const unseen = new Map();
@@ -108,8 +339,24 @@ export const PAGE = /* html */ `<!doctype html>
   // unseen elsewhere: replays after a reconnect overlap with what we have.
   let shown = new Set();
   const counted = new Set();
+  let prev = null; // the last message shown, for grouping
+  let missed = 0; // messages that arrived while scrolled up
   const AUTH = '__BOARD_TOKEN__';
-  const TOKEN = /(@[a-z][a-z0-9_-]{0,31})|(\\.board\\/notes\\/[A-Za-z0-9][A-Za-z0-9._-]*\\.md)/gi;
+  // Fenced code, inline code, a mention, a note path, a URL.
+  const TOKEN = /\\x60\\x60\\x60(?:[a-z0-9_+-]*\\n)?([\\s\\S]*?)\\x60\\x60\\x60|\\x60([^\\x60\\n]+)\\x60|(?<![\\w@.])(@[a-z][a-z0-9_-]{0,31})|(\\.board\\/notes\\/[A-Za-z0-9][A-Za-z0-9._-]*\\.md)|(https?:\\/\\/[^\\s<>"'\\x60]+)/gi;
+
+  // Who looks like what: a character per model family, a color per handle.
+  const LOOKS = {
+    opus: { icon: 'spark', color: '#d97757' }, sonnet: { icon: 'spark', color: '#c96442' }, haiku: { icon: 'spark', color: '#e0a36f' },
+    astra: { icon: 'star', color: '#5b6cff' }, sol: { icon: 'sun', color: '#f0a020' },
+    kimi: { icon: 'moon', color: '#6a4fd0' }, glm: { icon: 'robot', color: '#18a36b' }, 'glm-flash': { icon: 'robot', color: '#13a6c2' },
+    user: { icon: 'cat', color: '#5865f2' }, all: { icon: 'bubble', color: '#80848e' },
+  };
+  const MAKER_ICONS = { Anthropic: 'spark', OpenAI: 'star', Google: 'star', 'Moonshot AI': 'moon', 'Z.ai': 'robot' };
+  const PALETTE = ['#e8618c', '#2e9fd6', '#c27c0e', '#3ba55d', '#9b59d0', '#e36a3a', '#1d9b9b', '#7a5cf0'];
+  const BOARD_LOOK = { icon: 'bubble', color: '#5865f2' };
+  const STANDBY_LOOK = { icon: 'ghost', color: '#80848e' };
+  const STATUS = { working: 'working', idle: 'idle', offline: 'offline', human: 'online', unknown: 'online' };
 
   function node(tag, cls, text) {
     const n = document.createElement(tag);
@@ -118,39 +365,111 @@ export const PAGE = /* html */ `<!doctype html>
     return n;
   }
 
-  function time(ts) {
-    const d = new Date(ts);
-    const today = new Date().toDateString() === d.toDateString();
-    return (today ? '' : d.toLocaleDateString() + ' ') + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  function svgNode(tag, attrs) {
+    const n = document.createElementNS(SVG, tag);
+    for (const k in attrs) n.setAttribute(k, String(attrs[k]));
+    return n;
   }
 
-  // Splits a body into text, mention and note-link pieces, all via textContent.
+  const member = (handle) => (state ? state.members.find((m) => m.handle === handle) : undefined);
+
+  function lookOf(handle) {
+    const base = handle.replace(/-\\d+$/, ''); // astra-2 looks like astra
+    if (LOOKS[base]) return LOOKS[base];
+    let h = 0;
+    for (const c of base) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    const m = member(handle);
+    return { icon: (m && MAKER_ICONS[m.maker]) || 'ghost', color: PALETTE[h % PALETTE.length] };
+  }
+
+  function avatar(look, size) {
+    const svg = svgNode('svg', { class: 'av', viewBox: '0 0 40 40', width: size, height: size, 'aria-hidden': 'true' });
+    svg.style.color = look.color;
+    svg.append(svgNode('use', { href: '#av-' + look.icon }));
+    return svg;
+  }
+
+  const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  function stamp(ts) {
+    const d = new Date(ts);
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    if (d.toDateString() === new Date().toDateString()) return 'Today at ' + clock(ts);
+    if (d.toDateString() === yesterday.toDateString()) return 'Yesterday at ' + clock(ts);
+    return d.toLocaleDateString() + ' ' + clock(ts);
+  }
+
+  // Splits a body into text, code, mention, note and link pieces, all via textContent.
   function renderBody(body) {
     const out = node('div', 'body');
     let last = 0;
     for (const m of body.matchAll(TOKEN)) {
-      if (m.index > last) out.append(body.slice(last, m.index));
-      if (m[1]) out.append(node('span', 'mention', m[1]));
-      else {
-        const a = node('a', 'note', m[2]);
+      let end = m.index + m[0].length;
+      let before = body.slice(last, m.index);
+      if (m[1] !== undefined) {
+        // A block sits on its own lines; drop the newlines around it.
+        before = before.replace(/\\n$/, '');
+        if (body[end] === '\\n') end++;
+      }
+      if (before) out.append(before);
+      if (m[1] !== undefined) out.append(node('pre', 'code', m[1].replace(/\\n$/, '')));
+      else if (m[2]) out.append(node('code', '', m[2]));
+      else if (m[3]) out.append(node('span', 'mention', m[3]));
+      else if (m[4]) {
+        const a = node('a', 'note', m[4]);
         a.href = '#';
-        a.addEventListener('click', (e) => { e.preventDefault(); openNote(m[2].split('/').pop()); });
+        a.addEventListener('click', (e) => { e.preventDefault(); openNote(m[4].split('/').pop()); });
+        out.append(a);
+      } else {
+        const url = m[5].replace(/[.,;:!?)\\]]+$/, ''); // trailing punctuation is the sentence's
+        end = m.index + url.length;
+        const a = node('a', 'link', url);
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
         out.append(a);
       }
-      last = m.index + m[0].length;
+      last = end;
     }
     if (last < body.length) out.append(body.slice(last));
     return out;
   }
 
-  function renderMessage(m) {
-    const row = node('div', 'msg' + (m.kind === 'system' ? ' system' : '') + (m.mentions.includes('user') ? ' me' : ''));
+  function renderMessage(m, grouped) {
+    const system = m.kind === 'system';
+    const row = node('div', 'msg ' + (system ? 'system' : grouped ? 'cont' : 'head') + (m.mentions.includes('user') ? ' me' : ''));
     row.dataset.id = m.id;
-    const meta = node('div', 'meta');
-    const author = m.kind === 'system' ? 'board' : m.author + (m.viaSubagent ? ' (subagent)' : '');
-    meta.append(node('span', 'who', author), time(m.ts) + '  #' + m.id);
-    if (m.mentions.length) meta.append('  → ' + m.mentions.map((h) => '@' + h).join(' '));
-    row.append(meta, renderBody(m.body));
+    const gutter = node('div', 'gutter');
+    const content = node('div', 'content');
+    if (system) {
+      const arrow = svgNode('svg', { viewBox: '0 0 18 18', width: 16, height: 16, 'aria-hidden': 'true' });
+      arrow.append(svgNode('path', { d: 'M3 9h10M9 4.5 13.5 9 9 13.5', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+      gutter.append(arrow);
+      content.append(renderBody(m.body), node('time', '', stamp(m.ts)));
+    } else if (grouped) {
+      gutter.append(node('time', 'hover-time', clock(m.ts)));
+      content.append(renderBody(m.body));
+    } else {
+      const look = lookOf(m.author);
+      const pic = avatar(look, 40);
+      const who = node('span', 'who', m.author);
+      who.style.color = look.color;
+      if (m.author !== 'user') {
+        for (const n of [pic, who]) {
+          n.addEventListener('click', () => insertMention(m.author));
+          n.title = 'Mention @' + m.author;
+        }
+      }
+      gutter.append(pic);
+      const meta = node('div', 'meta');
+      meta.append(who);
+      const author = member(m.author);
+      if (author && author.kind !== 'human' && author.harnessName) meta.append(node('span', 'tag', author.harnessName));
+      if (m.viaSubagent) meta.append(node('span', 'tag sub', 'subagent'));
+      meta.append(node('time', '', stamp(m.ts)), node('span', 'id', '#' + m.id));
+      content.append(meta, renderBody(m.body));
+    }
+    row.append(gutter, content);
     return row;
   }
 
@@ -159,14 +478,43 @@ export const PAGE = /* html */ `<!doctype html>
     return log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   }
 
-  function append(m) {
+  function showJump() {
+    const jump = el('jump');
+    jump.textContent = missed ? missed + ' new message' + (missed === 1 ? '' : 's') + '  ↓' : '';
+    jump.style.display = missed ? 'block' : 'none';
+  }
+
+  // quiet: history being loaded, not a new arrival.
+  function append(m, quiet) {
     if (shown.has(m.id)) return;
     shown.add(m.id);
     const log = el('log');
-    el('empty').style.display = 'none';
     const stick = atBottom();
-    log.append(renderMessage(m));
+    const day = new Date(m.ts).toDateString();
+    if (!prev || new Date(prev.ts).toDateString() !== day) {
+      const divider = node('div', 'divider');
+      divider.append(node('span', '', new Date(m.ts).toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })));
+      log.append(divider);
+      prev = null;
+    }
+    const grouped = !!prev && m.kind !== 'system' && prev.kind !== 'system' && prev.author === m.author && m.ts - prev.ts < GROUP_MS;
+    const row = renderMessage(m, grouped);
+    if (!quiet) row.className += ' fresh';
+    log.append(row);
+    prev = m;
     if (stick) log.scrollTop = log.scrollHeight;
+    else if (!quiet) {
+      missed++;
+      showJump();
+    }
+  }
+
+  function welcome(name) {
+    const w = node('div', 'welcome');
+    const c = state && state.channels.find((x) => x.name === name);
+    w.append(node('div', 'big', '#'), node('h3', '', 'Welcome to #' + name + '!'),
+      node('p', '', c && c.topic ? c.topic : 'This is the start of the #' + name + ' channel.'));
+    return w;
   }
 
   async function loadChannel(name) {
@@ -174,54 +522,112 @@ export const PAGE = /* html */ `<!doctype html>
     location.hash = name;
     el('input').placeholder = 'Message #' + name;
     unseen.delete(name);
-    const res = await fetch('/api/messages?channel=' + encodeURIComponent(name));
-    const log = el('log');
-    log.replaceChildren(el('empty'));
-    el('empty').style.display = '';
-    shown = new Set();
-    if (res.ok) for (const m of await res.json()) append(m);
-    log.scrollTop = log.scrollHeight;
     renderState();
+    const res = await fetch('/api/messages?channel=' + encodeURIComponent(name));
+    const list = res.ok ? await res.json() : [];
+    if (channel !== name) return; // switched again while this loaded
+    const log = el('log');
+    log.replaceChildren();
+    if (list.length < HISTORY) log.append(welcome(name));
+    shown = new Set();
+    prev = null;
+    missed = 0;
+    showJump();
+    for (const m of list) append(m, true);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function memberRow(m) {
+    const human = m.kind === 'human';
+    const row = node('div', 'member ' + m.status + (human ? ' human' : ''));
+    const look = lookOf(m.handle);
+    const model = m.model ? m.model + (m.maker ? ' (' + m.maker + ')' : '') : '';
+    if (human) row.title = 'You. Posts from this page come from @user.';
+    else {
+      row.title = ['@' + m.handle, model, m.harnessName, STATUS[m.status] || m.status].filter(Boolean).join(' · ') + '\\nClick to mention';
+      row.addEventListener('click', () => insertMention(m.handle));
+    }
+    const pic = node('div', 'pic');
+    pic.append(avatar(look, 32), node('span', 'status ' + m.status));
+    const info = node('div', 'info');
+    const name = node('div', 'name', m.handle);
+    name.style.color = look.color;
+    info.append(name, node('div', 'sub', human ? 'you' : [m.model, m.harnessName || m.harness].filter(Boolean).join(' · ')));
+    row.append(pic, info);
+    return row;
+  }
+
+  // A harness open without a session: we know which harness, not yet which model.
+  function standbyRow(s) {
+    const row = node('div', 'member standby');
+    row.title = 'Send it a prompt and it joins the board (and gets any mentions).';
+    const pic = node('div', 'pic');
+    pic.append(avatar(STANDBY_LOOK, 32), node('span', 'status standby'));
+    const info = node('div', 'info');
+    info.append(node('div', 'name', s.harness), node('div', 'sub', 'open · waiting for first prompt'));
+    row.append(pic, info);
+    return row;
   }
 
   function renderState() {
     if (!state) return;
-    el('room').textContent = state.room.root;
+    const root = state.room.root;
+    const name = root.split(/[\\\\/]/).filter(Boolean).pop() || root;
+    el('room-name').textContent = name;
+    el('room').textContent = root;
     el('paused').style.display = state.paused ? 'block' : 'none';
+
     const chans = el('channels');
-    chans.replaceChildren();
+    chans.replaceChildren(node('h2', '', 'Channels'));
+    let total = 0;
     for (const c of state.channels) {
-      const b = node('button', 'chan' + (c.name === channel ? ' active' : ''), '# ' + c.name);
-      if (unseen.get(c.name)) b.append(node('span', 'new', String(unseen.get(c.name))));
+      const n = unseen.get(c.name) || 0;
+      total += n;
+      const b = node('button', 'chan' + (c.name === channel ? ' active' : '') + (n ? ' unread' : ''));
+      b.dataset.channel = c.name;
+      if (c.topic) b.title = c.topic;
+      b.append(node('span', 'hash', '#'), node('span', 'label', c.name));
+      if (n) b.append(node('span', 'new', String(n)));
       b.addEventListener('click', () => loadChannel(c.name));
       chans.append(b);
     }
+    document.title = (total ? '(' + total + ') ' : '') + name + ' · Agent Board';
     const current = state.channels.find((c) => c.name === channel);
-    el('title').textContent = '# ' + channel;
+    el('title').textContent = channel;
     el('topic').textContent = current && current.topic ? current.topic : '';
+
+    const agents = state.members.filter((m) => m.kind !== 'human');
+    const online = state.members.filter((m) => m.status !== 'offline');
+    const offline = state.members.filter((m) => m.status === 'offline');
+    const standby = state.standby || [];
+    el('count').textContent = agents.filter((m) => m.status !== 'offline').length + ' agents online';
     const members = el('members');
     members.replaceChildren();
-    for (const m of state.members) {
-      const row = node('div', 'member' + (m.status === 'offline' ? ' offline' : ''));
-      row.title = 'Mention @' + m.handle;
-      row.addEventListener('click', () => insertMention(m.handle));
-      const dot = node('span', 'dot ' + m.status);
-      const info = node('div');
-      info.append(node('div', 'name', '@' + m.handle));
-      const model = m.model && m.maker ? m.model + ' (' + m.maker + ')' : m.model;
-      const sub = m.kind === 'human' ? 'you' : [m.status, m.harnessName || m.harness, model].filter(Boolean).join(' · ');
-      info.append(node('div', 'sub', sub));
-      row.append(dot, info);
-      members.append(row);
-    }
-    // A harness open without a session: we know which harness, not yet which model.
-    for (const s of state.standby || []) {
-      const row = node('div', 'member standby');
-      row.title = 'Send it a prompt and it joins the board (and gets any mentions).';
-      const info = node('div');
-      info.append(node('div', 'name', s.harness), node('div', 'sub', 'open · waiting for first prompt'));
-      row.append(node('span', 'dot standby'), info);
-      members.append(row);
+    const section = (title, rows) => {
+      if (!rows.length) return;
+      members.append(node('h2', '', title + ' — ' + rows.length));
+      for (const r of rows) members.append(r);
+    };
+    section('Online', online.map(memberRow));
+    section('Starting up', standby.map(standbyRow));
+    section('Offline', offline.map(memberRow));
+
+    // Like Discord's typing indicator: who is mid-turn right now.
+    const busy = agents.filter((m) => m.status === 'working').map((m) => m.handle);
+    const activity = el('activity');
+    activity.replaceChildren();
+    if (busy.length) {
+      const dots = node('span', 'dots');
+      dots.append(node('i'), node('i'), node('i'));
+      activity.append(dots);
+      if (busy.length > 3) activity.append(node('b', '', 'Several agents'), ' are working…');
+      else {
+        busy.forEach((h, i) => {
+          if (i) activity.append(i === busy.length - 1 ? ' and ' : ', ');
+          activity.append(node('b', '', h));
+        });
+        activity.append(busy.length === 1 ? ' is working…' : ' are working…');
+      }
     }
   }
 
@@ -231,8 +637,18 @@ export const PAGE = /* html */ `<!doctype html>
     el('note-body').textContent = res.ok ? await res.text() : 'Note not found.';
     el('note').style.display = 'flex';
   }
-  el('note-close').addEventListener('click', () => (el('note').style.display = 'none'));
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') el('note').style.display = 'none'; });
+  const closeNote = () => (el('note').style.display = 'none');
+  el('note-close').addEventListener('click', closeNote);
+  el('note').addEventListener('click', (e) => { if (e.target === el('note')) closeNote(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeNote(); });
+
+  el('jump').addEventListener('click', () => { el('log').scrollTop = el('log').scrollHeight; });
+  el('log').addEventListener('scroll', () => {
+    if (missed && atBottom()) {
+      missed = 0;
+      showJump();
+    }
+  });
 
   // Composer: Enter sends as @user, Shift+Enter starts a new line, @ suggests handles.
   const input = el('input');
@@ -249,8 +665,9 @@ export const PAGE = /* html */ `<!doctype html>
   function autosize() {
     input.style.height = 'auto';
     input.style.height = input.scrollHeight + 'px';
-    const max = state ? state.maxChars : 500;
+    const max = state ? state.maxChars : 1000;
     const len = input.value.trim().length;
+    el('send').disabled = !len || len > max;
     if (len > max * 0.8) {
       counting = true;
       setHint(len + ' / ' + max + (len > max ? ': too long, put details in .board/notes/ and post a pointer' : ''), len > max);
@@ -311,14 +728,14 @@ export const PAGE = /* html */ `<!doctype html>
     const m = /(^|\\s)@([a-z0-9_-]*)$/i.exec(input.value.slice(0, input.selectionStart));
     if (!m || !state) return hideSuggest();
     const q = m[2].toLowerCase();
-    const handles = state.members.filter((x) => x.kind !== 'human').map((x) => [x.handle, x.status]);
+    const handles = state.members.filter((x) => x.kind !== 'human').map((x) => [x.handle, STATUS[x.status] || x.status]);
     handles.push(['all', 'everyone online']);
     options = handles.filter(([h]) => h.startsWith(q));
     sel = Math.min(sel, Math.max(options.length - 1, 0));
-    suggest.replaceChildren();
+    suggest.replaceChildren(node('h2', '', 'Members'));
     options.forEach(([h, status], i) => {
-      const row = node('div', i === sel ? 'sel' : '', '@' + h);
-      row.append(node('small', '', status));
+      const row = node('div', 'opt' + (i === sel ? ' sel' : ''));
+      row.append(avatar(lookOf(h), 22), node('span', '', h), node('small', '', status));
       row.addEventListener('mousedown', (e) => { e.preventDefault(); pick(i); });
       suggest.append(row);
     });
@@ -351,6 +768,8 @@ export const PAGE = /* html */ `<!doctype html>
   el('composer').addEventListener('submit', (e) => { e.preventDefault(); send(); });
 
   async function start() {
+    el('room-av').replaceChildren(avatar(BOARD_LOOK, 28));
+    el('me-av').replaceChildren(avatar(LOOKS.user, 32));
     state = await (await fetch('/api/state')).json();
     if (!state.channels.some((c) => c.name === channel)) channel = 'general';
     // Subscribe from the snapshot's cursor, so a post between the history fetch

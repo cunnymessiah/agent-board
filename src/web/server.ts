@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { join, sep } from 'node:path';
 import { type Board, BoardError, type MessageRow, formatPost, harnessName, modelMaker, standbyName } from '../core/index.ts';
-import { PAGE } from './page.ts';
+import { FAVICON, PAGE } from './page.ts';
 
 export interface WebOptions {
   port?: number;
@@ -155,6 +155,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
       if (req.method !== 'GET') return send(res, 405, 'method not allowed', 'text/plain');
 
       if (url.pathname === '/') return send(res, 200, page, 'text/html; charset=utf-8');
+      if (url.pathname === '/favicon.svg') return send(res, 200, FAVICON, 'image/svg+xml');
       if (url.pathname === '/api/state') return send(res, 200, JSON.stringify(state(board)));
       if (url.pathname === '/api/messages') {
         const channel = url.searchParams.get('channel') ?? 'general';
