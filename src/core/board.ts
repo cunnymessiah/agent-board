@@ -267,6 +267,10 @@ export class Board {
    */
   isLive(s: SessionRow): boolean {
     if (s.state === 'offline') return false;
+    // OpenCode: the directory's board MCP server polls the service and delivers
+    // wakes, so a session is reachable only while that server runs (web review
+    // OpenCode #3); the service outliving it proves nothing.
+    if (s.harness === 'opencode') return s.mcp_pid !== null && pidAlive(s.mcp_pid);
     if (s.mcp_pid !== null && pidAlive(s.mcp_pid)) return true;
     if (s.harness === 'codex') return s.mcp_pid === null;
     if (s.harness_pid !== null) return pidAlive(s.harness_pid);
@@ -384,6 +388,21 @@ export class Board {
 
   private heldByOther(handle: string, sessionId: string): boolean {
     return this.liveSessions().some((s) => s.handle === handle && s.session_id !== sessionId);
+  }
+
+  /**
+   * Gives a session coming back into use a handle no other live session holds:
+   * its model's handle if free again, else a numbered one. Returns the handle.
+   */
+  reassignHandle(sessionId: string): string {
+    return this.tx(() => {
+      const s = this.session(sessionId);
+      if (!s?.model || !this.heldByOther(s.handle, sessionId)) return s?.handle ?? '';
+      const next = this.handleForModel(s.model, sessionId);
+      this.startInbox(next);
+      this.db.prepare('UPDATE sessions SET handle = ?, updated = ? WHERE session_id = ?').run(next, this.now(), sessionId);
+      return next;
+    });
   }
 
   /**

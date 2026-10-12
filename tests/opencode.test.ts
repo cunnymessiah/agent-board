@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { type Server, createServer } from 'node:http';
 import { join } from 'node:path';
@@ -79,19 +80,31 @@ describe('OpenCode identity', () => {
     oc.session('ses_main', 'glm-5.3');
     oc.session('ses_child', 'glm-5.3-flash', { parentID: 'ses_main' });
     expect(await identifyCall(board, oc, 'ses_main')).toEqual({ handle: 'glm', viaSubagent: false });
-    expect(board.session('ses_main')).toMatchObject({ harness: 'opencode', model: 'glm-5.3', harness_pid: process.pid, state: 'working', mcp_pid: null });
+    expect(board.session('ses_main')).toMatchObject({ harness: 'opencode', model: 'glm-5.3', harness_pid: process.pid, state: 'working', mcp_pid: process.pid });
     expect(await identifyCall(board, oc, 'ses_child')).toEqual({ handle: 'glm', viaSubagent: true });
     expect(board.session('ses_child')).toBeNull();
     expect(await identifyCall(board, oc, 'ses_missing')).toBeNull();
   });
 
-  it('is live while the OpenCode service runs', async () => {
+  it('is live while the board MCP server delivering to it runs, and rejoins a new one (web review OpenCode #3 repro)', async () => {
     const { board, oc } = setup();
     oc.session('ses_1', 'glm-5.3');
-    await identifyCall(board, oc, 'ses_1');
-    expect(board.liveSessions().map((s) => s.handle)).toEqual(['glm']);
-    board.db.prepare('UPDATE sessions SET harness_pid = ?').run(dead);
+    const server = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)']);
+    try {
+      await identifyCall(board, oc, 'ses_1', server.pid!);
+      expect(board.liveSessions().map((s) => s.handle)).toEqual(['glm']);
+    } finally {
+      server.kill();
+      await new Promise((r) => server.once('exit', r));
+    }
+    // The service still runs, but nothing delivers wakes any more.
     expect(board.liveSessions()).toEqual([]);
+    expect(board.post({ author: 'user', body: '@glm still there?' }).targets).toMatchObject([{ handle: 'glm', online: false }]);
+    // The next board MCP server for the directory picks it up on its first poll.
+    const sync = new OpencodeSync(board, oc, DIR, oc.t, { mcpPid: process.pid });
+    await sync.tick();
+    expect(board.session('ses_1')).toMatchObject({ handle: 'glm', mcp_pid: process.pid });
+    expect(oc.prompts.map((p) => p.id)).toEqual(['ses_1']);
   });
 });
 
@@ -185,6 +198,66 @@ describe('OpenCode sync', () => {
     await sync.tick();
     expect(board.session('ses_a')!.state).toBe('idle');
     expect(board.session('ses_b')!.state).toBe('offline');
+  });
+
+  it('an old view is not new activity, however many polls see it (web review OpenCode #1 repro)', async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_old', 'glm-5.3', { updated: 100 });
+    oc.sessions.get('ses_old')!.time.viewed = 200; // both before the server started
+    board.post({ author: 'user', body: '@glm waiting' });
+    for (let i = 0; i < 3; i++) await sync.tick();
+    expect(board.session('ses_old')).toBeNull();
+    expect(oc.prompts).toEqual([]);
+    // Opening it now is new activity: it joins and gets the waiting mention.
+    oc.sessions.get('ses_old')!.time.viewed = ++oc.t;
+    await sync.tick();
+    expect(board.session('ses_old')!.handle).toBe('glm');
+    expect(oc.prompts.map((p) => p.id)).toEqual(['ses_old']);
+  });
+
+  it('a replaced session with an old view stays replaced', async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_a', 'glm-5.3');
+    oc.use('ses_a', 'hi');
+    oc.sessions.get('ses_a')!.time.viewed = oc.t + 2; // as OpenCode reports: viewed just after updated
+    await sync.tick();
+    oc.session('ses_b', 'glm-5.3');
+    oc.t += 5;
+    oc.use('ses_b', 'hi');
+    for (let i = 0; i < 3; i++) await sync.tick();
+    expect(board.session('ses_a')!.state).toBe('offline');
+    expect(board.liveSessions().map((s) => s.session_id)).toEqual(['ses_b']);
+  });
+
+  it('two running sessions of one model get separate handles and inboxes (web review OpenCode #2 repro)', async () => {
+    const { board, oc, sync } = setup();
+    oc.session('live-a', 'glm-5.3');
+    oc.session('live-b', 'glm-5.3');
+    oc.use('live-a', 'task a');
+    oc.use('live-b', 'task b');
+    oc.running.add('live-a').add('live-b');
+    for (let i = 0; i < 3; i++) await sync.tick();
+    expect(board.liveSessions().map((s) => [s.session_id, s.handle, s.state])).toEqual([
+      ['live-a', 'glm', 'working'],
+      ['live-b', 'glm-2', 'working'],
+    ]);
+    board.post({ author: 'user', body: '@glm and @glm-2: one each' });
+    await sync.tick();
+    expect(oc.prompts.map((p) => [p.id, p.delivery]).sort()).toEqual([
+      ['live-a', 'steer'],
+      ['live-b', 'steer'],
+    ]);
+  });
+
+  it('the most recently used session takes the handle, whatever the API order (web review OpenCode #2 repro)', async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_new', 'glm-5.3'); // listed first, like OpenCode's newest-first order
+    oc.session('ses_older', 'glm-5.3');
+    oc.use('ses_older', 'earlier');
+    oc.use('ses_new', 'later');
+    await sync.tick();
+    expect(board.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['ses_new', 'glm']]);
+    expect(board.session('ses_older')!.state).toBe('offline');
   });
 
   it('marks a deleted session offline', async () => {

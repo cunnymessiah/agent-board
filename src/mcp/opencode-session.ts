@@ -31,41 +31,85 @@ async function rootOf(api: OpencodeApi, s: OpencodeSession): Promise<OpencodeSes
   return cur;
 }
 
+export interface RegisterOptions {
+  servicePid: number;
+  /** The board MCP server serving (and delivering to) the session: it is live while this runs. */
+  mcpPid: number;
+  state: 'working' | 'idle';
+  /**
+   * Same-model sessions that must not be replaced: running ones, or ones used
+   * more recently than this one. A protected peer keeps its handle and this
+   * session gets a numbered one (glm-2), so two live conversations never share
+   * an inbox (web review OpenCode #2).
+   */
+  keep: (peerId: string) => boolean;
+}
+
+/** Takes a handle's place: older, inactive same-model sessions in the directory go offline. */
+function retirePeers(board: Board, sessionId: string, handle: string, cwd: string | null, keep: (peerId: string) => boolean): void {
+  for (const r of board.liveSessions()) {
+    if (r.session_id === sessionId || r.harness !== HARNESS || r.handle !== handle) continue;
+    if (!r.cwd || !cwd || !samePath(r.cwd, cwd) || keep(r.session_id)) continue;
+    board.setSessionState(r.session_id, 'offline');
+  }
+}
+
 /**
  * Registers or refreshes a top-level OpenCode session as a live board session.
  * Its handle follows the model the session last ran with (OpenCode's model
- * picker takes effect at the next prompt). It is live while the OpenCode
- * service runs; a new session of the same model in the same directory replaces it.
+ * picker takes effect at the next prompt). When it joins or comes back into
+ * use it replaces older, inactive sessions of its model in the directory.
  */
-export function registerOpencodeSession(board: Board, s: OpencodeSession, servicePid: number, state: 'working' | 'idle'): SessionRow | null {
+export function registerOpencodeSession(board: Board, s: OpencodeSession, o: RegisterOptions): SessionRow | null {
   if (!s.model) return null;
   const model = s.model.id;
-  const existing = board.session(s.id);
-  if (existing) {
-    const { handle } = board.setSessionModel(s.id, model);
-    if (existing.state === 'offline' || existing.harness_pid !== servicePid) {
-      // Back in use (the user switched back to it): it replaces whichever session holds its handle now.
-      board.supersede(s.id, HARNESS, handle, existing.cwd);
-      board.restartSession(s.id, servicePid);
-    }
-    if (existing.state !== state) board.setSessionState(s.id, state);
-    if (existing.provider !== s.model.providerID) board.setSessionProvider(s.id, s.model.providerID);
-    return board.session(s.id);
-  }
-  const cwd = s.location?.directory ?? null;
+  const provider = s.model.providerID;
   return board.tx(() => {
-    board.supersede(s.id, HARNESS, board.handleMap.handleFor(model), cwd);
-    return board.registerSession({ sessionId: s.id, harness: HARNESS, model, cwd, harnessPid: servicePid, state, provider: s.model!.providerID });
+    const existing = board.session(s.id);
+    if (existing) {
+      const { handle } = board.setSessionModel(s.id, model);
+      if (!board.isLive(existing) || existing.harness_pid !== o.servicePid) {
+        // Joining again (used after being replaced, or under a new board connection).
+        retirePeers(board, s.id, handle, existing.cwd, o.keep);
+        board.restartSession(s.id, o.servicePid);
+        if (existing.state === 'offline') board.setSessionState(s.id, o.state);
+        board.linkMcp(s.id, o.mcpPid);
+        board.reassignHandle(s.id);
+      } else if (existing.mcp_pid !== o.mcpPid) {
+        board.linkMcp(s.id, o.mcpPid);
+      }
+      if (board.session(s.id)!.state !== o.state) board.setSessionState(s.id, o.state);
+      if (existing.provider !== provider) board.setSessionProvider(s.id, provider);
+      return board.session(s.id);
+    }
+    const cwd = s.location?.directory ?? null;
+    retirePeers(board, s.id, board.handleMap.handleFor(model), cwd, o.keep);
+    return board.registerSession({ sessionId: s.id, harness: HARNESS, model, cwd, harnessPid: o.servicePid, mcpPid: o.mcpPid, state: o.state, provider });
   });
 }
 
-/** The board identity behind a tool call's session: its top-level session's handle. */
-export async function identifyCall(board: Board, api: OpencodeApi, sessionId: string): Promise<{ handle: string; viaSubagent: boolean } | null> {
+/**
+ * The board identity behind a tool call's session: its top-level session's
+ * handle. The caller is mid-turn, so it is the most recently active; only a
+ * peer that is running too keeps its handle.
+ */
+export async function identifyCall(
+  board: Board,
+  api: OpencodeApi,
+  sessionId: string,
+  mcpPid: number = process.pid,
+): Promise<{ handle: string; viaSubagent: boolean } | null> {
   const s = await api.getSession(sessionId);
   if (!s) return null;
   const root = await rootOf(api, s);
-  const row = registerOpencodeSession(board, root, api.pid, 'working');
+  const running = await api.activeSessions();
+  const row = registerOpencodeSession(board, root, { servicePid: api.pid, mcpPid, state: 'working', keep: (id) => running.has(id) });
   return row ? { handle: row.handle, viaSubagent: root.id !== s.id } : null;
+}
+
+/** When a session was last prompted or opened. */
+function activity(s: OpencodeSession): number {
+  return Math.max(s.time.updated, s.time.viewed ?? 0);
 }
 
 export interface SyncOptions {
@@ -88,34 +132,51 @@ export class OpencodeSync {
   private readonly directory: string;
   private readonly startedAt: number;
   private readonly log: (line: string) => void;
-  /** Each session's `time.updated` as of our last look. */
-  private readonly seen = new Map<string, number>();
+  private readonly mcpPid: number;
+  /**
+   * Per session, the newest `time.updated` and `time.viewed` seen so far, never
+   * earlier than our start. Kept apart and monotonic: comparing a view with an
+   * update made an unchanged old session look newly used (web review OpenCode #1).
+   */
+  private readonly seen = new Map<string, { updated: number; viewed: number }>();
 
-  constructor(board: Board, api: OpencodeApi, directory: string, startedAt: number, opts: SyncOptions = {}) {
+  constructor(board: Board, api: OpencodeApi, directory: string, startedAt: number, opts: SyncOptions & { mcpPid?: number } = {}) {
     this.board = board;
     this.api = api;
     this.directory = directory;
     this.startedAt = startedAt;
     this.log = opts.log ?? (() => {});
+    this.mcpPid = opts.mcpPid ?? process.pid;
   }
 
   async tick(): Promise<void> {
     const [all, active] = await Promise.all([this.api.listSessions(), this.api.activeSessions()]);
     const here = all.filter((s) => !s.parentID && s.location && samePath(s.location.directory, this.directory));
-    for (const s of here) await this.follow(s, active.has(s.id));
-    this.markGone(new Set(here.map((s) => s.id)));
+    // Oldest activity first, so the most recently used session takes a contested
+    // handle whatever order the API lists them in.
+    here.sort((a, b) => activity(a) - activity(b));
+    const byId = new Map(here.map((s) => [s.id, s]));
+    for (const s of here) await this.follow(s, active, byId);
+    this.markGone(new Set(byId.keys()));
     await this.deliver(active);
   }
 
-  private async follow(s: OpencodeSession, running: boolean): Promise<void> {
+  private async follow(s: OpencodeSession, active: Set<string>, byId: Map<string, OpencodeSession>): Promise<void> {
     const known = this.board.session(s.id);
-    const before = this.seen.get(s.id) ?? this.startedAt;
-    this.seen.set(s.id, s.time.updated);
-    const used = running || s.time.updated > before || (s.time.viewed ?? 0) > before;
-    // Unknown sessions join once used; a replaced or ended one rejoins only when used again.
-    if ((!known || known.state === 'offline') && !used) return;
-    const row = registerOpencodeSession(this.board, s, this.api.pid, running ? 'working' : 'idle');
-    if (row && s.time.updated > before) await this.noteHumanPrompts(s.id, before);
+    const before = this.seen.get(s.id) ?? { updated: this.startedAt, viewed: this.startedAt };
+    const viewed = s.time.viewed ?? 0;
+    this.seen.set(s.id, { updated: Math.max(before.updated, s.time.updated), viewed: Math.max(before.viewed, viewed) });
+    const running = active.has(s.id);
+    const used = running || s.time.updated > before.updated || viewed > before.viewed;
+    // Unknown sessions join once used; a replaced or ended one rejoins only when
+    // used again. One that lost its board connection rejoins this one at once.
+    if (!used && (!known || known.state === 'offline')) return;
+    const keep = (peerId: string) => {
+      const peer = byId.get(peerId);
+      return active.has(peerId) || (!!peer && activity(peer) > activity(s));
+    };
+    const row = registerOpencodeSession(this.board, s, { servicePid: this.api.pid, mcpPid: this.mcpPid, state: running ? 'working' : 'idle', keep });
+    if (row && s.time.updated > before.updated) await this.noteHumanPrompts(s.id, before.updated);
   }
 
   /** A prompt the user typed in OpenCode (not a board wake) counts as the user taking part. */
