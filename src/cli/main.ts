@@ -180,23 +180,9 @@ export async function main(argv: string[]): Promise<number> {
         const board = open();
         console.log(`Board ready at ${board.room.dir} (room ${board.room.id}).`);
         console.log(`Handles: ${board.handles().map((h) => '@' + h.handle).join(', ')}. Edit ${board.handleMap.path} to rename.`);
-        if (rest.includes('--claude')) {
-          const { installClaude } = await import('./setup.ts');
-          for (const f of installClaude(board.room.root, undefined, board.room.gitCommonDir)) console.log(`Wrote ${f}`);
-          console.log('Restart Claude Code in this repo (and approve the board MCP server) to load the hooks.');
-        }
-        if (rest.includes('--codex')) {
-          const { installCodex } = await import('./setup.ts');
-          const r = installCodex(board.room.root);
-          for (const f of r.files) console.log(`Wrote ${f}`);
-          console.log(`Codex MCP server: if it isn't configured yet, run:${String.fromCharCode(10)}  ${r.mcpCommand}`);
-          console.log('Then restart Codex in this repo and trust the board hooks once with /hooks.');
-        }
-        if (rest.includes('--opencode')) {
-          const { installOpencode } = await import('./setup.ts');
-          for (const f of installOpencode(board.room.root, undefined, board.room.gitCommonDir)) console.log(`Wrote ${f}`);
-          console.log('OpenCode picks up the board MCP server from opencode.json; a session joins the board at its first prompt.');
-        }
+        const { HARNESSES, initHarnesses } = await import('./setup.ts');
+        const which = HARNESSES.filter((h) => rest.includes(`--${h}`));
+        for (const line of initHarnesses(board.room, which)) console.log(line);
         return 0;
       }
       case 'post': {

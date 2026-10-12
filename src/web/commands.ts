@@ -1,3 +1,4 @@
+import { HARNESSES, type HarnessName, initHarnesses } from '../cli/setup.ts';
 import { type Board, BoardError, formatProfile, formatWho, normalizeChannel } from '../core/index.ts';
 
 /**
@@ -24,6 +25,7 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'pause', args: '', help: 'Stop all wakes; posts still arrive' },
   { name: 'resume', args: '', help: 'Turn wakes back on' },
   { name: 'handles', args: '[model handle]', help: 'Show the model → handle map, or rename a model’s handle' },
+  { name: 'init', args: 'claude|codex|opencode…', help: 'Set up harnesses in this repo (hooks, MCP config, skill), as board init does' },
   { name: 'help', args: '', help: 'Show these commands' },
 ];
 
@@ -182,6 +184,18 @@ function run(board: Board, input: string, current: string): CommandResult {
         note = r.from && r.from !== r.to ? `@${r.from} is now @${r.to}; live sessions and unread mentions moved.\n` : `${words[0]} → @${r.to}.\n`;
       }
       return { text: note + Object.entries(board.handleMap.read()).map(([m, h]) => `${m} → @${h}`).join('\n') };
+    }
+
+    case 'init': {
+      const which = words.map((w) => w.toLowerCase().replace(/^--/, ''));
+      const unknown = which.filter((w) => !(HARNESSES as readonly string[]).includes(w));
+      if (!which.length || unknown.length) {
+        throw new BoardError(`${unknown.length ? `Unknown harness ${unknown.join(', ')}. ` : ''}Usage: /init ${HARNESSES.join(' ')} (any of them).`);
+      }
+      // Paths relative to the repo read better here than the CLI's absolute ones.
+      const root = board.room.root.replace(/\\/g, '/') + '/';
+      const lines = initHarnesses(board.room, which as HarnessName[]).map((l) => l.replace(/\\/g, '/').replace(root, ''));
+      return { text: lines.join('\n') };
     }
 
     default:

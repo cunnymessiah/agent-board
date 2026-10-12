@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { CLI_ENTRY } from '../src/cli/setup.ts';
 import { COMMANDS, runCommand } from '../src/web/commands.ts';
 import { tempBoard } from './helpers.ts';
 
@@ -44,6 +47,21 @@ describe('web slash commands', () => {
     expect(runCommand(board, '/channels', 'general').text).toMatch(/#parser \(archived\) - Lexer first; user/);
     expect(runCommand(board, '/unarchive #parser', 'general')).toMatchObject({ channel: 'parser' });
     expect(board.channel('parser')!.archived).toBe(0);
+  });
+
+  it('/init sets up the named harnesses in the repo, as board init does', () => {
+    const { board } = tempBoard();
+    const root = board.room.root;
+    const text = runCommand(board, '/init codex --opencode', 'general').text;
+    expect(text).toMatch(/^Wrote \.codex\/hooks\.json$/m);
+    expect(text).toMatch(/^Wrote opencode\.json$/m);
+    expect(text).toMatch(/Codex: restart it in this repo and trust the board hooks once with \/hooks\./);
+    expect(text).not.toContain(root.replace(/\\/g, '/')); // repo paths shown relative
+    const hooks = readFileSync(join(root, '.codex', 'hooks.json'), 'utf8');
+    expect(hooks.replace(/\\\\/g, '/')).toContain(CLI_ENTRY.replace(/\\/g, '/')); // launches this checkout's CLI
+    expect(existsSync(join(root, '.mcp.json'))).toBe(false); // Claude wasn't asked for
+    expect(() => runCommand(board, '/init', 'general')).toThrow(/Usage: \/init claude codex opencode/);
+    expect(() => runCommand(board, '/init vscode', 'general')).toThrow(/Unknown harness vscode/);
   });
 
   it('pauses, resumes, renames handles, and lists every command in /help', () => {

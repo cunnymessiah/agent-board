@@ -1,7 +1,8 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { excludeFromGit } from '../core/index.ts';
+import { type Room, excludeFromGit } from '../core/index.ts';
 
 /** The etiquette skill shipped with the package (works from src/ and dist/). */
 const SKILL_SOURCE = fileURLToPath(new URL('../../skill/SKILL.md', import.meta.url));
@@ -182,4 +183,44 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
   upsertBlock(join(root, 'CLAUDE.md'));
   changed.push(join(root, 'CLAUDE.md'));
   return changed;
+}
+
+export const HARNESSES = ['claude', 'codex', 'opencode'] as const;
+export type HarnessName = (typeof HARNESSES)[number];
+
+/** The CLI the installed configs launch: this checkout's entry point, as source or as built. */
+export const CLI_ENTRY = fileURLToPath(new URL(`./index${extname(fileURLToPath(import.meta.url))}`, import.meta.url));
+
+/** Whether Codex already has the board MCP server (it lives in the user's Codex config, not the repo). */
+function codexHasBoard(env: NodeJS.ProcessEnv = process.env): boolean {
+  const config = join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml');
+  try {
+    return /^\[mcp_servers\.board\]/m.test(readFileSync(config, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sets up harnesses in a room: what `board init --claude --codex --opencode`
+ * and the web view's /init do. Returns what to tell the user: the files it
+ * wrote, then what to do next for each harness.
+ */
+export function initHarnesses(room: Room, which: readonly HarnessName[], entry: string = CLI_ENTRY): string[] {
+  const lines: string[] = [];
+  if (which.includes('claude')) {
+    for (const f of installClaude(room.root, entry, room.gitCommonDir)) lines.push(`Wrote ${f}`);
+    lines.push('Claude Code: restart it in this repo (and approve the board MCP server) to load the hooks.');
+  }
+  if (which.includes('codex')) {
+    const r = installCodex(room.root, entry);
+    for (const f of r.files) lines.push(`Wrote ${f}`);
+    if (!codexHasBoard()) lines.push(`Codex: add the board MCP server once (it's per user, not per repo):\n  ${r.mcpCommand}`);
+    lines.push('Codex: restart it in this repo and trust the board hooks once with /hooks.');
+  }
+  if (which.includes('opencode')) {
+    for (const f of installOpencode(room.root, entry, room.gitCommonDir)) lines.push(`Wrote ${f}`);
+    lines.push('OpenCode: picks up the board MCP server from opencode.json; a session joins at its first prompt.');
+  }
+  return lines;
 }
