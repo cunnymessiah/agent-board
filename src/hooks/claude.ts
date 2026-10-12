@@ -1,4 +1,5 @@
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Board, type SessionRow, findAncestor, renderWake, resolveRoom } from '../core/index.ts';
 
@@ -87,9 +88,41 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
   });
 }
 
-/** A prompt the user typed, as opposed to a board wake delivered as a prompt (Codex does that). */
+/**
+ * Prompts the harness sends on its own, not typed by the user: board wakes sent
+ * as prompts (Codex, OpenCode), and Claude Code's system notifications. A board
+ * rewake reaches Claude Code as such a notification turn, which also fires
+ * UserPromptSubmit (seen in a request dump), so without this every peer wake
+ * reset the loop breaker.
+ */
+const NOT_TYPED = /^\s*(\[board\]|<system-reminder>|\[SYSTEM NOTIFICATION)/;
+
+/** A prompt the user typed, as opposed to a board wake or harness notification delivered as a prompt. */
 export function isHumanPrompt(prompt: string | undefined): boolean {
-  return typeof prompt === 'string' && !prompt.trimStart().startsWith('[board]');
+  return typeof prompt === 'string' && prompt.trim() !== '' && !NOT_TYPED.test(prompt);
+}
+
+/**
+ * While developing, `.board/debug` makes hooks log their input shape. Prompt
+ * text is never logged, only how a prompt starts when it isn't the user's.
+ */
+function debugHook(board: Board, event: string, input: ClaudeHookInput, extra: Record<string, unknown> = {}): void {
+  if (!existsSync(join(board.room.dir, 'debug'))) return;
+  const { session_id, hook_event_name, prompt } = input;
+  const line = {
+    at: new Date().toISOString(),
+    hook: `claude:${event}`,
+    session_id,
+    hook_event_name,
+    keys: Object.keys(input),
+    promptStart: typeof prompt === 'string' && !isHumanPrompt(prompt) ? prompt.trimStart().slice(0, 60) : undefined,
+    ...extra,
+  };
+  try {
+    appendFileSync(join(board.room.dir, 'debug.log'), JSON.stringify(line) + '\n');
+  } catch {
+    // Debug logging is best effort.
+  }
 }
 
 function mentionSummary(board: Board, handle: string): string | null {
@@ -139,11 +172,15 @@ function sessionOf(board: Board, input: ClaudeHookInput): SessionRow | null {
 export function promptSubmit(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
   const board = openFor(input, env);
   try {
-    if (isHumanPrompt(input.prompt)) board.noteHumanPrompt();
+    const human = isHumanPrompt(input.prompt);
+    debugHook(board, 'prompt-submit', input, { human });
+    if (human) board.noteHumanPrompt();
     const s = ensureSession(board, input, env, 'working');
     if (!s) return ok();
     board.setSessionState(s.session_id, 'working');
-    const summary = mentionSummary(board, s.handle);
+    // A wake turn already carries the mentions; repeating them adds noise.
+    const wake = typeof input.prompt === 'string' && !human;
+    const summary = wake ? null : mentionSummary(board, s.handle);
     return ok(summary ? context('UserPromptSubmit', summary) : undefined);
   } finally {
     board.close();

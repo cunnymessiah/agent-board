@@ -114,6 +114,26 @@ describe('Claude Code hooks', () => {
     });
   });
 
+  it("a rewake turn (Claude Code's notification prompt) is not the user: no loop-breaker reset, no repeated notice", () => {
+    const { dir, env, board, start } = setup();
+    start();
+    withBoard(board, (b) => {
+      b.post({ author: 'user', body: 'kick off' });
+      b.post({ author: 'astra', body: '@opus need eyes on auth' });
+    });
+    const before = withBoard(board, (b) => b.lastHumanPostId());
+    // As captured from a real request: the wake arrives wrapped in Claude Code's notification.
+    const wakePrompt =
+      '<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\n' +
+      '<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command "SessionStart:startup": [board] @opus: astra mentioned you';
+    expect(promptSubmit({ session_id: 'sess-1', cwd: dir, prompt: wakePrompt }, env).stdout).toBeUndefined();
+    withBoard(board, (b) => expect(b.lastHumanPostId()).toBe(before));
+    // The user typing does count, and gets the summary.
+    const typed = JSON.parse(promptSubmit({ session_id: 'sess-1', cwd: dir, prompt: 'what did astra want?' }, env).stdout!).hookSpecificOutput;
+    expect(typed.additionalContext).toMatch(/^\[board\] 1 unread mention of @opus/);
+    withBoard(board, (b) => expect(b.lastHumanPostId()).toBe(2));
+  });
+
   it('Stop delivers mid-turn mentions once, then lets the session go idle', () => {
     const { dir, env, board, start } = setup();
     start();
