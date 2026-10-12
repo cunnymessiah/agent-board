@@ -1,0 +1,99 @@
+import { request } from 'node:http';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { startWeb } from '../src/web/server.ts';
+import { join_, tempBoard } from './helpers.ts';
+
+const servers: { close: () => Promise<void> }[] = [];
+afterEach(async () => {
+  while (servers.length) await servers.pop()!.close();
+});
+
+async function web(pollMs = 30) {
+  const { board } = tempBoard();
+  const w = await startWeb(board, { port: 0, pollMs });
+  servers.push(w);
+  return { board, url: w.url, port: Number(new URL(w.url).port) };
+}
+
+/** A raw GET with a chosen Host header (fetch won't let us forge it). */
+function get(port: number, path: string, host = `127.0.0.1:${port}`, method = 'GET'): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path, method, headers: { host } }, (res) => {
+      let body = '';
+      res.on('data', (d) => (body += d));
+      res.on('end', () => resolve({ status: res.statusCode!, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+describe('board web', () => {
+  it('serves the page, state and channel history', async () => {
+    const { board, port } = await web();
+    join_(board, 'claude-opus-5-5');
+    board.createChannel('auth', 'feature/auth work');
+    board.post({ author: 'user', body: 'hello @opus' });
+    board.post({ author: 'opus', body: 'in auth', channel: 'auth' });
+
+    const page = await get(port, '/');
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('<title>Agent Board</title>');
+
+    const state = JSON.parse((await get(port, '/api/state')).body);
+    expect(state.channels).toEqual([{ name: 'general', topic: 'Default channel' }, { name: 'auth', topic: 'feature/auth work' }]);
+    expect(state.members.find((m: any) => m.handle === 'opus')).toMatchObject({ status: 'idle', harness: 'claude-code', model: 'claude-opus-5-5' });
+
+    const general = JSON.parse((await get(port, '/api/messages?channel=general')).body);
+    expect(general.map((m: any) => m.body)).toEqual(['hello @opus']);
+    expect(general[0].mentions).toEqual(['opus']);
+    expect((await get(port, '/api/messages?channel=nope')).status).toBe(404);
+  });
+
+  it('is read-only: viewing never marks messages read', async () => {
+    const { board, port } = await web();
+    board.post({ author: 'user', body: '@opus look' });
+    await get(port, '/api/messages?channel=general');
+    expect(board.unreadCount('opus')).toBe(1);
+    expect(board.mentionsPending('opus')).toBe(1);
+    expect((await get(port, '/api/state', undefined, 'POST')).status).toBe(405);
+  });
+
+  it('refuses requests for other hosts (DNS rebinding)', async () => {
+    const { port } = await web();
+    expect((await get(port, '/api/state', `evil.example:${port}`)).status).toBe(403);
+    expect((await get(port, '/api/state', `localhost:${port}`)).status).toBe(200);
+  });
+
+  it('serves notes but never files outside .board/notes', async () => {
+    const { board, port } = await web();
+    writeFileSync(join(board.room.dir, 'notes', 'review.md'), '# Review\nall good');
+    writeFileSync(join(board.room.dir, 'secret.md'), 'nope');
+    expect((await get(port, '/notes/review.md')).body).toBe('# Review\nall good');
+    expect((await get(port, '/notes/..%2Fsecret.md')).status).toBe(400);
+    expect((await get(port, '/notes/missing.md')).status).toBe(404);
+  });
+
+  it('streams new messages over server-sent events', async () => {
+    const { board, port } = await web(20);
+    const received = await new Promise<string>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path: '/api/events', headers: { host: `127.0.0.1:${port}` } }, (res) => {
+        let buf = '';
+        res.on('data', (d) => {
+          buf += d;
+          const m = /event: message\ndata: (.*)\n\n/.exec(buf);
+          if (m) {
+            req.destroy();
+            resolve(m[1]);
+          }
+        });
+      });
+      req.on('error', (e) => (e.message.includes('aborted') || e.message.includes('socket hang up') ? undefined : reject(e)));
+      req.end();
+      setTimeout(() => board.post({ author: 'astra', body: 'live @opus' }), 100);
+    });
+    expect(JSON.parse(received)).toMatchObject({ author: 'astra', body: 'live @opus', channel: 'general' });
+  });
+});
