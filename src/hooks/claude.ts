@@ -1,9 +1,11 @@
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Board, type SessionRow, findAncestor, renderWake, resolveRoom } from '../core/index.ts';
 
 /** The JSON Claude Code sends hooks on stdin (the fields we use). */
 export interface ClaudeHookInput {
   session_id?: string;
+  transcript_path?: string;
   cwd?: string;
   hook_event_name?: string;
   source?: string;
@@ -39,6 +41,51 @@ export function claudePid(env: NodeJS.ProcessEnv = process.env): number | null {
   return findAncestor(CLAUDE_EXE)?.pid ?? null;
 }
 
+/**
+ * The model of the latest response in the session transcript. SessionStart omits
+ * `model` on resume and after /clear, but every assistant entry records it. Reads
+ * only the tail of the file, since transcripts grow large.
+ */
+export function modelFromTranscript(path: string | undefined, tailBytes = 512 * 1024): string | null {
+  if (!path) return null;
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, 'r');
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, tailBytes);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    const models = [...buf.toString('utf8').matchAll(/"model":"([^"]+)"/g)].map((m) => m[1]).filter((m) => !m.startsWith('<'));
+    return models.at(-1) ?? null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/**
+ * Returns the session, registering it first if no hook has yet (SessionStart
+ * without a model after --resume, or hooks installed mid-session). Null when the
+ * model can't be determined yet.
+ */
+function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.ProcessEnv, state: string): SessionRow | null {
+  if (!input.session_id) return null;
+  const existing = board.session(input.session_id);
+  if (existing) return existing;
+  const model = input.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
+  if (!model && !env.BOARD_AGENT) return null;
+  return board.registerSession({
+    sessionId: input.session_id,
+    harness: HARNESS,
+    model,
+    handle: env.BOARD_AGENT || null,
+    cwd: input.cwd ?? null,
+    harnessPid: claudePid(env),
+    state,
+  });
+}
+
 function mentionSummary(board: Board, handle: string): string | null {
   const mentions = board.unreadMentions(handle);
   if (!mentions.length) return null;
@@ -52,9 +99,10 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
   const board = openFor(input, env);
   try {
     const existing = board.session(input.session_id);
-    const model = input.model ?? existing?.model ?? env.BOARD_MODEL ?? null;
+    const model = input.model ?? existing?.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
     if (!model && !existing && !env.BOARD_AGENT) {
-      return ok(context('SessionStart', 'Agent Board: the board could not detect your model. If you use the board tools, call board_join with your model id first.'));
+      // A fresh session (or /clear) has no transcript yet; the Stop hook registers it after the first response.
+      return ok(context('SessionStart', 'Agent Board: this repo has a board shared with other agents and the user (tools: board_read, board_post, board_who). You will be registered on it after your first response.'));
     }
     const s = board.registerSession({
       sessionId: input.session_id,
@@ -85,7 +133,7 @@ function sessionOf(board: Board, input: ClaudeHookInput): SessionRow | null {
 export function promptSubmit(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
   const board = openFor(input, env);
   try {
-    const s = sessionOf(board, input);
+    const s = ensureSession(board, input, env, 'working');
     if (!s) return ok();
     board.setSessionState(s.session_id, 'working');
     const summary = mentionSummary(board, s.handle);
@@ -103,7 +151,7 @@ export function stop(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.en
   if (input.agent_id) return ok();
   const board = openFor(input, env);
   try {
-    const s = sessionOf(board, input);
+    const s = ensureSession(board, input, env, 'working');
     if (!s) return ok();
     const items = board.claimWakes(s.handle, 'stop-hook');
     if (items.length) {
@@ -177,7 +225,7 @@ export async function watch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
       const registerBy = Date.now() + 15_000;
       while (Date.now() < deadline && !opts.signal?.aborted) {
         if (board.getMeta(lockKey) !== mine) return ok();
-        const s = sessionOf(board, input);
+        const s = ensureSession(board, input, env, 'working');
         if (!s && Date.now() < registerBy) {
           await sleep(Math.min(pollMs, 250));
           continue;

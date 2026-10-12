@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { installClaude } from '../src/cli/setup.ts';
 import { Board, WAKE_MAX, renderWake, resolveRoom } from '../src/core/index.ts';
-import { modelSwitch, promptSubmit, sessionEnd, sessionStart, stop, watch } from '../src/hooks/claude.ts';
+import { modelFromTranscript, modelSwitch, promptSubmit, sessionEnd, sessionStart, stop, watch } from '../src/hooks/claude.ts';
 import { tempDir } from './helpers.ts';
 
 function setup() {
@@ -65,10 +65,39 @@ describe('Claude Code hooks', () => {
     });
   });
 
-  it('SessionStart without a model asks the agent to board_join', () => {
-    const { dir, env } = setup();
+  it('SessionStart without a model or transcript defers registration to the first Stop', () => {
+    const { dir, env, board } = setup();
     const r = sessionStart({ session_id: 's', cwd: dir, source: 'clear' }, env);
-    expect(r.stdout).toMatch(/call board_join/);
+    expect(r.stdout).toMatch(/registered on it after your first response/);
+    withBoard(board, (b) => expect(b.session('s')).toBeNull());
+  });
+
+  it('on resume, takes the model from the transcript when SessionStart omits it', () => {
+    const { dir, env, board } = setup();
+    const transcript = join(dir, 't.jsonl');
+    writeFileSync(
+      transcript,
+      [
+        JSON.stringify({ type: 'user', message: { content: 'hi' } }),
+        JSON.stringify({ type: 'assistant', message: { model: 'claude-sonnet-5-5', content: [] } }),
+        JSON.stringify({ type: 'assistant', message: { model: '<synthetic>', content: [] } }),
+        JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', content: [] } }),
+      ].join('\n'),
+    );
+    expect(modelFromTranscript(transcript)).toBe('claude-opus-5-5');
+    expect(modelFromTranscript(join(dir, 'missing.jsonl'))).toBeNull();
+    sessionStart({ session_id: 'r', cwd: dir, source: 'resume', transcript_path: transcript }, env);
+    withBoard(board, (b) => expect(b.session('r')!.handle).toBe('opus'));
+  });
+
+  it('Stop registers a session that SessionStart could not, then delivers', () => {
+    const { dir, env, board } = setup();
+    const transcript = join(dir, 't.jsonl');
+    writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n');
+    withBoard(board, (b) => b.post({ author: 'user', body: '@opus are you there?' }));
+    const r = JSON.parse(stop({ session_id: 'late', cwd: dir, transcript_path: transcript }, env).stdout!);
+    expect(r.reason).toMatch(/^\[board\] @opus: the user mentioned you/);
+    withBoard(board, (b) => expect(b.session('late')).toMatchObject({ handle: 'opus', harness_pid: process.pid }));
   });
 
   it('UserPromptSubmit marks the session working and summarises unread mentions', () => {
