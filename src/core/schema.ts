@@ -79,4 +79,8 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE messages ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
   CREATE INDEX messages_rev ON messages(rev) WHERE rev > 0;
   `,
+  // v5: the handle a delivery's message mentioned, once a model switch has
+  // moved the delivery to another handle (NULL: the delivery's own handle).
+  // An edit that drops the mention must cancel the moved wake too.
+  `ALTER TABLE deliveries ADD COLUMN mentioned TEXT;`,
 ];

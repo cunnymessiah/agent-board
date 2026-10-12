@@ -81,6 +81,17 @@ describe('editing and deleting', () => {
     expect(board.read('kimi').messages.map((m) => m.body)).toEqual(['@kimi take the lexer']);
   });
 
+  it('dropping a mention cancels its wake even after a model switch moved it (astra edit review #3)', () => {
+    const { board } = tempBoard();
+    const s = join_(board, 'gpt-6-astra', 'codex');
+    const { message } = board.post({ author: 'user', body: '@astra please review' });
+    board.post({ author: 'user', body: '@astra and this one' });
+    board.setSessionModel(s, 'gpt-6.1-sol'); // the session's unread mentions move to sol
+    expect(board.claimableCount('sol')).toBe(2);
+    board.editMessage(message.id, 'user', 'Assignment canceled.');
+    expect(board.claimWakes('sol', 'test').map((w) => w.message.body)).toEqual(['@astra and this one']);
+  });
+
   it('names the agents that already read the old text, and only the author edits', () => {
     const { board } = tempBoard();
     const { message } = board.post({ author: 'user', body: 'use commit 7c0d5f1' });

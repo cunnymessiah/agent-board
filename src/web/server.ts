@@ -28,6 +28,8 @@ function state(board: Board) {
     // The page subscribes to events from here, so nothing posted between its
     // history fetch and its subscription is lost (review #7).
     lastMessageId: board.recent(1)[0]?.id ?? 0,
+    // Likewise for edits and deletes: the page subscribes with this and is sent every change after it.
+    lastRev: board.lastRev(),
     paused: board.paused,
     maxChars: board.limits.maxChars,
     channels: board.channels().map((c) => ({ name: c.name, topic: c.topic, members: c.name === 'general' ? null : board.channelMembers(c.name) })),
@@ -64,7 +66,13 @@ function message(m: MessageRow) {
     mentions: JSON.parse(m.mentions) as string[],
     edited: m.edited ?? null,
     deleted: !!m.deleted,
+    // Which change this version is: a page keeps the highest it has seen per message.
+    rev: m.rev ?? 0,
   };
+}
+
+function changeEvent(m: MessageRow): string {
+  return `event: change\ndata: ${JSON.stringify(message(m))}\n\n`;
 }
 
 /** A message as an SSE event; its id lets a reconnecting browser resume after it. */
@@ -222,6 +230,11 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
             cursor = page.at(-1)!.id;
           }
         }
+        // Then every edit and delete after the page's snapshot, which would otherwise
+        // be lost between its history fetch and this subscription (astra's edit review #2).
+        // Each is the message as it is now, so replaying one twice is harmless.
+        const rev = Number(url.searchParams.get('rev') ?? NaN);
+        if (Number.isFinite(rev)) for (const m of board.changedSince(rev)) res.write(changeEvent(m));
         res.write(`event: state\ndata: ${JSON.stringify(state(board))}\n\n`);
         clients.add(res);
         req.on('close', () => clients.delete(res));
@@ -244,7 +257,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
       // Edits and deletes of messages already sent: the page updates them in place.
       for (const m of board.changedSince(lastRev)) {
         lastRev = m.rev ?? lastRev;
-        const data = `event: change\ndata: ${JSON.stringify(message(m))}\n\n`;
+        const data = changeEvent(m);
         for (const c of clients) c.write(data);
       }
       const s = JSON.stringify(state(board));

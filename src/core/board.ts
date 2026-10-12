@@ -531,8 +531,8 @@ export class Board {
   private moveInbox(from: string, to: string): void {
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO deliveries (message_id, handle, status, via, attempts, updated)
-         SELECT message_id, ?, status, via, attempts, ? FROM deliveries
+        `INSERT OR IGNORE INTO deliveries (message_id, handle, status, via, attempts, updated, mentioned)
+         SELECT message_id, ?, status, via, attempts, ?, COALESCE(mentioned, handle) FROM deliveries
          WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')`,
       )
       .run(to, this.now(), from);
@@ -966,12 +966,18 @@ export class Board {
         )
         .all(m.author, m.channel, id, id) as { handle: string }[];
 
-      const cancel = this.db.prepare("DELETE FROM deliveries WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent', 'suppressed')");
-      for (const h of before.filter((x) => !targets.includes(x))) cancel.run(id, h);
+      // Cancel unread wakes for mentions the edit drops, by the handle the message
+      // mentioned: a model switch may have moved the wake to another handle
+      // (astra's edit review #3).
+      const unread = this.db
+        .prepare("SELECT handle, COALESCE(mentioned, handle) AS mentioned FROM deliveries WHERE message_id = ? AND status IN ('pending', 'sent', 'suppressed')")
+        .all(id) as { handle: string; mentioned: string }[];
+      const cancel = this.db.prepare('DELETE FROM deliveries WHERE message_id = ? AND handle = ?');
+      for (const d of unread) if (!targets.includes(d.mentioned)) cancel.run(id, d.handle);
       const joined = added.filter((h) => this.joinChannel(h, m.channel));
       const wake = this.db.prepare(
         `INSERT INTO deliveries (message_id, handle, status, updated) VALUES (?, ?, 'pending', ?)
-         ON CONFLICT(message_id, handle) DO UPDATE SET status = 'pending', attempts = 0, updated = excluded.updated`,
+         ON CONFLICT(message_id, handle) DO UPDATE SET status = 'pending', attempts = 0, updated = excluded.updated, mentioned = NULL`,
       );
       for (const h of added) wake.run(id, h, this.now());
       this.db

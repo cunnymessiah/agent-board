@@ -182,6 +182,35 @@ describe('board web composer', () => {
     expect(history.map((m: any) => m.id)).toEqual([mine.id]);
   });
 
+  it('replays edits and deletes made between the page snapshot and its subscription (astra edit review #2)', async () => {
+    const { board, port } = await web(20);
+    const a = board.post({ author: 'user', body: 'v1' }).message;
+    const b = board.post({ author: 'user', body: 'gone soon' }).message;
+    const snapshot = JSON.parse((await get(port, '/api/state')).body);
+    board.editMessage(a.id, 'user', 'v2');
+    board.deleteMessage(b.id);
+    await new Promise((r) => setTimeout(r, 100)); // the server's poll moves past both changes
+    const changes = await new Promise<any[]>((resolve, reject) => {
+      const path = `/api/events?after=${snapshot.lastMessageId}&rev=${snapshot.lastRev}`;
+      const req = request({ host: '127.0.0.1', port, path, headers: { host: `127.0.0.1:${port}` } }, (res) => {
+        let buf = '';
+        res.on('data', (d) => {
+          buf += d;
+          if (buf.includes('event: state')) {
+            req.destroy();
+            resolve([...buf.matchAll(/event: change\ndata: (.*)\n\n/g)].map((m) => JSON.parse(m[1])));
+          }
+        });
+      });
+      req.on('error', (e) => (e.message.includes('aborted') || e.message.includes('socket hang up') ? undefined : reject(e)));
+      req.end();
+    });
+    expect(changes).toMatchObject([
+      { id: a.id, body: 'v2' },
+      { id: b.id, deleted: true },
+    ]);
+  });
+
   it('posts as @user and reports what happens to the mentions', async () => {
     const { board, port, json } = await withToken();
     join_(board, 'claude-opus-5-5');

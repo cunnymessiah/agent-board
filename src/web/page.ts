@@ -561,15 +561,24 @@ ${SPRITE}
     return bar;
   }
 
-  function startEdit(m, row) {
+  // Open edits by message id, with their unsaved text: a redraw (any change in
+  // the channel) reopens them as they were (astra's edit review #1).
+  const drafts = new Map();
+
+  function startEdit(m, row, draft) {
     const body = row.querySelector('.body');
     if (!body || row.className.includes(' editing')) return;
     row.className += ' editing';
     body.style.display = 'none';
     const box = node('div', 'edit-box');
     const ta = node('textarea');
-    ta.value = m.body;
+    ta.value = draft === undefined ? m.body : draft;
+    drafts.set(m.id, ta.value);
     ta.rows = 1;
+    const close = () => {
+      drafts.delete(m.id);
+      rerender();
+    };
     const grow = () => {
       ta.style.height = 'auto';
       ta.style.height = ta.scrollHeight + 'px';
@@ -578,18 +587,22 @@ ${SPRITE}
     row.querySelector('.content').append(box);
     const save = async () => {
       const text = ta.value.trim();
-      if (text === m.body) return rerender();
+      if (text === m.body) return close();
       if (!text) return setHint('An edit can’t be empty: delete the message instead.', true);
       const r = await api('/api/edit', { id: m.id, body: text });
       if (r.error) return setHint(r.error, true);
+      drafts.delete(m.id);
       applyChange(r.message);
       setHint(r.notice || '');
     };
-    ta.addEventListener('input', grow);
+    ta.addEventListener('input', () => {
+      drafts.set(m.id, ta.value);
+      grow();
+    });
     ta.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        rerender();
+        close();
       } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         save();
@@ -600,13 +613,36 @@ ${SPRITE}
     ta.selectionStart = ta.selectionEnd = ta.value.length;
   }
 
+  // The newest version seen of each changed message, by id. Changes can arrive
+  // twice (the HTTP answer and the stream; a replay on subscribing) or before the
+  // history that holds the message, so only a higher rev counts (astra's edit review #2).
+  const latest = new Map();
+  const newer = (m, than) => !!m && (m.rev || 0) > ((than && than.rev) || 0);
+
+  function noteChange(m) {
+    if (newer(m, latest.get(m.id))) latest.set(m.id, m);
+  }
+
+  // A history snapshot, brought up to date with any change seen after it was taken.
+  const current = (list) => list.map((m) => (newer(latest.get(m.id), m) ? latest.get(m.id) : m)).filter((m) => !m.deleted);
+
   // An edit or delete (from here or another tab) redraws the channel, keeping the scroll position.
   function applyChange(m) {
+    noteChange(m);
     const i = msgs.findIndex((x) => x.id === m.id);
-    if (i < 0) return;
+    if (i < 0 || !newer(m, msgs[i])) return;
     if (m.deleted) msgs.splice(i, 1);
     else msgs[i] = m;
     rerender();
+  }
+
+  function restoreDrafts() {
+    for (const [id, text] of drafts) {
+      const m = msgs.find((x) => x.id === id);
+      const row = m && el('log').querySelector('[data-id="' + id + '"]');
+      if (row) startEdit(m, row, text);
+      else drafts.delete(id);
+    }
   }
 
   function rerender() {
@@ -620,6 +656,7 @@ ${SPRITE}
     shown = new Set();
     prev = null;
     for (const m of list) append(m, true);
+    restoreDrafts();
     log.scrollTop = stick ? log.scrollHeight : top;
   }
 
@@ -726,7 +763,8 @@ ${SPRITE}
     prev = null;
     missed = 0;
     showJump();
-    for (const m of list) append(m, true);
+    for (const m of current(list)) append(m, true);
+    restoreDrafts();
     log.scrollTop = log.scrollHeight;
   }
 
@@ -1106,9 +1144,11 @@ ${SPRITE}
     if (!state.channels.some((c) => c.name === channel)) channel = 'general';
     // Subscribe from the snapshot's cursor, so a post between the history fetch
     // and the subscription is replayed; reconnects resume via Last-Event-ID.
+    // Likewise its change number, so edits and deletes in between are replayed too.
     const after = state.lastMessageId;
+    const rev = state.lastRev || 0;
     await loadChannel(channel);
-    const events = new EventSource('/api/events?after=' + after);
+    const events = new EventSource('/api/events?after=' + after + '&rev=' + rev);
     events.addEventListener('message', (e) => {
       const m = JSON.parse(e.data);
       if (m.channel === channel) append(m);
@@ -1121,13 +1161,8 @@ ${SPRITE}
     events.addEventListener('state', (e) => { state = JSON.parse(e.data); renderState(); });
     events.addEventListener('change', (e) => {
       const m = JSON.parse(e.data);
+      noteChange(m);
       if (m.channel === channel) applyChange(m);
-    });
-    // After a reconnect, reload: edits and deletes made meanwhile aren't replayed.
-    let opened = false;
-    events.addEventListener('open', () => {
-      if (opened) loadChannel(channel);
-      opened = true;
     });
   }
   start();

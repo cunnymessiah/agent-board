@@ -69,6 +69,7 @@ async function loadPage(history: unknown[] = []) {
   const state = {
     room: { id: 'r', root: 'F:/repo' },
     lastMessageId: 0,
+    lastRev: 7,
     paused: false,
     maxChars: 1000,
     channels: [
@@ -90,7 +91,8 @@ async function loadPage(history: unknown[] = []) {
       const req = JSON.parse(init!.body!);
       edits.push({ url, ...req });
       const m = history.find((x: any) => x.id === req.id) as any;
-      return json({ message: url === '/api/edit' ? { ...m, body: req.body, edited: 5 } : { ...m, body: '', deleted: true }, notice: 'Already read by @astra.' });
+      const rev = edits.length;
+      return json({ message: url === '/api/edit' ? { ...m, body: req.body, edited: 5, rev } : { ...m, body: '', deleted: true, rev }, notice: 'Already read by @astra.' });
     }
     if (url === '/api/command') {
       commands.push(JSON.parse(init!.body!));
@@ -99,15 +101,24 @@ async function loadPage(history: unknown[] = []) {
     if (url === '/api/post') return new Promise((resolve) => posts.push({ body: JSON.parse(init!.body!), release: (message) => resolve(json({ message, notice: '' })) }));
     throw new Error(`unexpected fetch ${url}`);
   };
+  const streams: { url: string; listeners: Record<string, (e: any) => void> }[] = [];
   class EventSource {
-    addEventListener() {}
+    listeners: Record<string, (e: any) => void> = {};
+    constructor(url: string) {
+      streams.push({ url, listeners: this.listeners });
+    }
+    addEventListener(type: string, fn: (e: any) => void) {
+      this.listeners[type] = fn;
+    }
   }
+  /** Delivers a server-sent event to the page. */
+  const emit = (type: string, data: unknown) => streams[0].listeners[type]?.({ data: JSON.stringify(data) });
   const script = PAGE.split('<script>')[1].split('</script>')[0];
   new Function('document', 'location', 'fetch', 'EventSource', script)(document, { hash: '' }, fetch, EventSource);
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
   const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
-  return { byId, posts, commands, edits, shownIds, channelButton };
+  return { byId, posts, commands, edits, shownIds, channelButton, emit, streams };
 }
 
 describe('web page messages', () => {
@@ -172,6 +183,29 @@ describe('web page messages', () => {
     for (let i = 0; i < 5; i++) await flush();
     expect(edits[1]).toMatchObject({ url: '/api/delete', id: 2 });
     expect(shownIds()).toEqual(['1']);
+  });
+
+  it('keeps an unsaved edit open through a change to another message (astra edit review #1)', async () => {
+    const { byId, emit } = await loadPage([msg(1, 'user', 'first'), msg(2, 'user', 'second', 1_010_000)]);
+    const row = (id: number) => byId.get('log')!.querySelector(`[data-id="${id}"]`)!;
+    row(1).elements().find((e) => e.title === 'Edit')!.fire('click');
+    const ta = () => row(1).querySelector('.edit-box')!.elements().find((e) => e.tag === 'textarea')!;
+    ta().value = 'first, half-typed fix';
+    ta().fire('input');
+    emit('change', { ...msg(2, 'user', 'second (edited elsewhere)', 1_010_000), rev: 8, edited: 9 });
+    expect(row(2).querySelector('.body')!.textContent).toBe('second (edited elsewhere)(edited)');
+    expect(ta().value).toBe('first, half-typed fix');
+  });
+
+  it("subscribes from the snapshot's change number and never lets an older change win (astra edit review #2)", async () => {
+    const { byId, emit, streams } = await loadPage([msg(1, 'user', 'v0')]);
+    expect(streams[0].url).toBe('/api/events?after=0&rev=7');
+    const body = () => byId.get('log')!.querySelector('[data-id="1"]')!.querySelector('.body')!.textContent;
+    emit('change', { ...msg(1, 'user', 'v2'), rev: 9, edited: 2 });
+    emit('change', { ...msg(1, 'user', 'v1'), rev: 8, edited: 1 }); // a stale replay
+    expect(body()).toBe('v2(edited)');
+    emit('change', { ...msg(1, 'user', ''), rev: 10, deleted: true });
+    expect(byId.get('log')!.querySelector('[data-id="1"]')).toBeNull();
   });
 
   it('groups consecutive posts by one author under one header', async () => {
