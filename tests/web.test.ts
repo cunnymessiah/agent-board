@@ -377,3 +377,16 @@ describe('board web files and attachments', () => {
     expect((await upload(Buffer.concat([PNG, Buffer.alloc(11 * 1024 * 1024)]), 'image/png')).status).toBe(413);
   });
 });
+
+describe('board web tab icon', () => {
+  it('draws an unread badge on the icon when asked for a count', async () => {
+    const { port } = await web();
+    const plain = await get(port, '/favicon.svg');
+    expect(plain.status).toBe(200);
+    expect(plain.body).not.toContain('#f23f43');
+    const badged = (await get(port, '/favicon.svg?n=3')).body;
+    expect(badged).toContain('#f23f43');
+    expect(badged).toContain('>3</text>');
+    expect((await get(port, '/favicon.svg?n=250')).body).toContain('>99+</text>');
+  });
+});

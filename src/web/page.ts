@@ -20,12 +20,21 @@ const BUBBLE = /* svg */ `<rect x="8.5" y="10" width="23" height="17" rx="7" fil
     <path d="M14 25.5 12.5 31.5 21 26.5Z" fill="#fff" stroke="#fff" stroke-linejoin="round"/>
     <use href="#face" transform="translate(0 -2.5)"/>`;
 
-/** The tab icon: the board's speech bubble. */
-export const FAVICON = /* svg */ `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+/** The tab icon: the board's speech bubble, with a red unread badge when `unread` > 0. */
+export function favicon(unread = 0): string {
+  const n = Math.max(0, Math.floor(unread));
+  const label = n > 99 ? '99+' : String(n);
+  const badge = n
+    ? `<circle cx="28" cy="12" r="12" fill="#f23f43" stroke="#1e1f22" stroke-width="2"/>
+  <text x="28" y="16.5" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="${label.length > 2 ? 9 : label.length > 1 ? 12 : 14}" fill="#fff">${label}</text>`
+    : '';
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
   <defs>${FACE}</defs>
   <circle cx="20" cy="20" r="20" fill="#5865f2"/>
   ${BUBBLE}
+  ${badge}
 </svg>`;
+}
 
 const SPRITE = /* svg */ `<svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
@@ -99,7 +108,7 @@ export const PAGE = /* html */ `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>Agent Board</title>
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link id="favicon" rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
   :root {
     --bg: #313338; --side: #2b2d31; --panel: #232428; --deep: #1e1f22; --input: #383a40;
@@ -288,7 +297,15 @@ export const PAGE = /* html */ `<!doctype html>
 
   #composer { position: relative; flex: none; padding: 0 16px; }
   .box { display: flex; align-items: flex-end; background: var(--input); border-radius: 8px; padding: 0 6px; }
-  #input { flex: 1; resize: none; border: 0; background: none; color: var(--text); font: inherit; padding: 11px 6px; max-height: 40vh; outline: none; }
+  /* The textarea sits on a mirror of its text that paints a pill under each
+     @mention (a textarea can't style part of its text). Same font, padding and
+     wrapping, so the pills line up. */
+  .field { flex: 1; min-width: 0; display: grid; }
+  .field > * { grid-area: 1 / 1; }
+  #input { position: relative; resize: none; border: 0; background: none; color: var(--text); font: inherit; padding: 11px 6px; max-height: 40vh; outline: none; }
+  #input-hl { padding: 11px 6px; max-height: 40vh; overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word; color: transparent;
+              pointer-events: none; }
+  #input-hl mark { color: transparent; background: var(--mention); border-radius: 3px; box-shadow: 0 0 0 1px var(--mention); }
   #attach { flex: none; width: 36px; height: 36px; margin: 4px 0; border: 0; border-radius: 6px; padding: 0; background: none; color: var(--muted);
             cursor: pointer; display: grid; place-items: center; }
   #attach:hover { color: var(--strong); background: var(--chan-hover); }
@@ -425,7 +442,7 @@ ${SPRITE}
         <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m21 11.5-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.7 3.7 0 0 1 5.2 5.2L9.8 17.5a1.8 1.8 0 0 1-2.6-2.6l8.1-8.1"/></svg>
       </button>
       <input id="file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
-      <textarea id="input" rows="1" placeholder="Message #general  ( / for commands)"></textarea>
+      <div class="field"><div id="input-hl" aria-hidden="true"></div><textarea id="input" rows="1" placeholder="Message #general  ( / for commands)"></textarea></div>
       <button id="send" type="submit" aria-label="Send" title="Send (Enter)" disabled>
         <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.4 20.4 21.2 12.9a1 1 0 0 0 0-1.8L3.4 3.6a.8.8 0 0 0-1.1 1L4.6 11l9.4 1-9.4 1-2.3 6.4a.8.8 0 0 0 1.1 1Z"/></svg>
       </button>
@@ -449,6 +466,24 @@ ${SPRITE}
   // unseen elsewhere: replays after a reconnect overlap with what we have.
   let shown = new Set();
   const counted = new Set();
+  // New messages in the open channel while the tab was in the background.
+  let hiddenNew = 0;
+  let roomName = 'Agent Board';
+
+  // The tab shows the unread count in its title and as a badge on its icon.
+  function updateBadge() {
+    let total = hiddenNew;
+    for (const n of unseen.values()) total += n;
+    document.title = (total ? '(' + total + ') ' : '') + roomName + ' · Agent Board';
+    const icon = el('favicon');
+    const href = '/favicon.svg' + (total ? '?n=' + total : '');
+    if (icon.getAttribute ? icon.getAttribute('href') !== href : icon.href !== href) icon.href = href;
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !hiddenNew) return;
+    hiddenNew = 0;
+    updateBadge();
+  });
   let prev = null; // the last message shown, for grouping
   let msgs = []; // the current channel's messages, in order, for redrawing after an edit or delete
   let hasStart = false; // the history reaches the channel's first message
@@ -1040,10 +1075,8 @@ ${SPRITE}
     add.addEventListener('click', () => prefill('/create '));
     head.append(add);
     chans.replaceChildren(head);
-    let total = 0;
     for (const c of state.channels) {
       const n = unseen.get(c.name) || 0;
-      total += n;
       const b = node('button', 'chan' + (c.name === channel ? ' active' : '') + (n ? ' unread' : ''));
       b.dataset.channel = c.name;
       if (c.topic) b.title = c.topic;
@@ -1052,7 +1085,8 @@ ${SPRITE}
       b.addEventListener('click', () => loadChannel(c.name));
       chans.append(b);
     }
-    document.title = (total ? '(' + total + ') ' : '') + name + ' · Agent Board';
+    roomName = name;
+    updateBadge();
     const picker = el('chan-select');
     picker.replaceChildren();
     for (const c of state.channels) {
@@ -1107,6 +1141,7 @@ ${SPRITE}
       }
     }
     if (profileFor) fillProfile(profileFor);
+    if (input.value) highlightMentions(); // members may have changed
   }
 
   const MAX_NUMBERED = 5000; // longer files show as plain text
@@ -1183,9 +1218,29 @@ ${SPRITE}
     if (text && !isError) hintTimer = setTimeout(() => setHint(''), 8000);
   }
 
+  // Paints the mirror behind the textarea: the same text, with each @handle of
+  // a real member (or @all) in a pill, as the posted message will show it.
+  function highlightMentions() {
+    const hl = el('input-hl');
+    const known = new Set(state ? state.members.map((m) => m.handle) : []);
+    known.add('all');
+    const text = input.value;
+    const parts = [];
+    let last = 0;
+    for (const m of text.matchAll(/(?<![\\w@.])@([a-z](?:[a-z0-9_-]{0,30}[a-z0-9])?)(?![a-z0-9_])/gi)) {
+      if (!known.has(m[1].toLowerCase())) continue;
+      parts.push(text.slice(last, m.index), node('mark', '', m[0]));
+      last = m.index + m[0].length;
+    }
+    parts.push(text.slice(last) + '\\n'); // a trailing newline still takes up a line
+    hl.replaceChildren(...parts.filter((p) => p !== ''));
+    hl.scrollTop = input.scrollTop;
+  }
+
   function autosize() {
     input.style.height = 'auto';
     input.style.height = input.scrollHeight + 'px';
+    highlightMentions();
     const max = state ? state.maxChars : 1000;
     const len = input.value.trim().length;
     el('send').disabled = (!len && !attached().length) || len > max;
@@ -1460,6 +1515,7 @@ ${SPRITE}
   }
 
   input.addEventListener('input', () => { autosize(); updateSuggest(); });
+  input.addEventListener('scroll', () => (el('input-hl').scrollTop = input.scrollTop));
   input.addEventListener('blur', hideSuggest);
   input.addEventListener('keydown', (e) => {
     if (options.length) {
@@ -1499,8 +1555,15 @@ ${SPRITE}
     const events = new EventSource('/api/events?after=' + after + '&rev=' + rev);
     events.addEventListener('message', (e) => {
       const m = JSON.parse(e.data);
-      if (m.channel === channel) append(m);
-      else if (!counted.has(m.id)) {
+      if (m.channel === channel) {
+        // Arriving while the tab is in the background counts toward the tab badge.
+        const fresh = !shown.has(m.id);
+        append(m);
+        if (fresh && document.hidden && m.author !== 'user') {
+          hiddenNew++;
+          updateBadge();
+        }
+      } else if (!counted.has(m.id)) {
         counted.add(m.id);
         unseen.set(m.channel, (unseen.get(m.channel) || 0) + 1);
         renderState();

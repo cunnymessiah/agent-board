@@ -61,6 +61,8 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean; state?: Record<string, unknown>; receipts?: Record<string, string[]> } = {}) {
   const byId = new Map<string, El>();
   const document = {
+    hidden: false,
+    title: '',
     getElementById: (id: string) => byId.get(id) ?? byId.set(id, new El('div')).get(id)!,
     createElement: (tag: string) => new El(tag),
     createElementNS: (_ns: string, tag: string) => new El(tag),
@@ -133,7 +135,7 @@ async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean; st
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
   const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
-  return { byId, posts, commands, edits, held, uploads, shownIds, channelButton, emit, streams };
+  return { byId, document, posts, commands, edits, held, uploads, shownIds, channelButton, emit, streams };
 }
 
 describe('web page messages', () => {
@@ -306,6 +308,33 @@ describe('web page messages', () => {
     byId.get('input')!.value = 'look at this';
     byId.get('input')!.fire('keydown', { key: 'Enter' });
     expect(posts[0].body).toEqual({ channel: 'general', body: 'look at this\n.board/attachments/20261013-031500-ab12-shot.png' });
+  });
+
+  it('badges the tab icon with unread messages, counting the open channel while the tab is hidden', async () => {
+    const { byId, document, emit } = await loadPage([], { state: { room: { id: 'r', root: 'F:/repo/agent-collab' } } });
+    expect(byId.get('favicon')!.href).toBe('/favicon.svg');
+    emit('message', { ...msg(5, 'astra', 'in auth'), channel: 'auth' }); // another channel: unread
+    expect(byId.get('favicon')!.href).toBe('/favicon.svg?n=1');
+    expect(document.title).toBe('(1) agent-collab · Agent Board');
+    document.hidden = true;
+    emit('message', msg(6, 'astra', 'here, while away'));
+    emit('message', msg(7, 'user', 'my own post does not count'));
+    expect(byId.get('favicon')!.href).toBe('/favicon.svg?n=2');
+  });
+
+  it('puts a pill under each @mention of a real member while typing', async () => {
+    const astra = { handle: 'astra', kind: 'agent', status: 'idle', model: 'gpt-6-astra' };
+    const { byId } = await loadPage([], { state: { members: [astra] } });
+    byId.get('input')!.value = 'hey @astra and @nobody, @all\nok';
+    byId.get('input')!.fire('input');
+    const hl = byId.get('input-hl')!;
+    expect(hl.children.map((c) => (typeof c === 'string' ? c : `<${c.tag}>${c.textContent}`))).toEqual([
+      'hey ',
+      '<mark>@astra',
+      ' and @nobody, ',
+      '<mark>@all',
+      '\nok\n',
+    ]);
   });
 
   it('groups consecutive posts by one author under one header', async () => {

@@ -5,7 +5,7 @@ import { join, sep } from 'node:path';
 import { type Board, BoardError, type MessageRow, formatPost, harnessName, modelMaker, standbyName } from '../core/index.ts';
 import { COMMANDS, runCommand } from './commands.ts';
 import { FileError, MAX_UPLOAD, readRepoFile, saveAttachment } from './files.ts';
-import { FAVICON, PAGE } from './page.ts';
+import { PAGE, favicon } from './page.ts';
 
 export interface WebOptions {
   port?: number;
@@ -275,7 +275,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
       }
 
       if (url.pathname === '/') return send(res, 200, page, 'text/html; charset=utf-8');
-      if (url.pathname === '/favicon.svg') return send(res, 200, FAVICON, 'image/svg+xml');
+      if (url.pathname === '/favicon.svg') return send(res, 200, favicon(Number(url.searchParams.get('n')) || 0), 'image/svg+xml');
       if (url.pathname === '/api/state') return send(res, 200, JSON.stringify(state(board)));
       // Which agents were shown a message (asked on hover, so it's always current).
       if (url.pathname === '/api/receipts') {
