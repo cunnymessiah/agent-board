@@ -161,7 +161,7 @@ describe('waker', () => {
     prep?.(board, codex);
     const ac = new AbortController();
     const log: string[] = [];
-    const running = runWaker(board, codex, { pollMs: 10, turnPollMs: 20, signal: ac.signal, log: (l) => log.push(l) });
+    const running = runWaker(board, codex, { pollMs: 10, turnPollMs: 20, modelPollMs: 20, signal: ac.signal, log: (l) => log.push(l) });
     try {
       await fn({ board, codex, log });
     } finally {
@@ -170,6 +170,24 @@ describe('waker', () => {
       board.close();
     }
   }
+
+  it('follows a /model switch with no prompt, so the new handle can be woken', async () => {
+    await withWaker(async ({ board, codex, log }) => {
+      board.post({ author: 'opus', body: '@astra left for you before the switch' });
+      await until(() => codex.started.length === 1);
+      codex.complete('turn-1', 'completed');
+      board.read('astra');
+      // /model gpt-6.1-sol: Codex applies it to the thread at once; no hook runs.
+      codex.thread('th-1', 'idle', 'gpt-6.1-sol');
+      await until(() => board.session('th-1')!.handle === 'sol');
+      expect(log.some((l) => l.includes('@astra is now @sol'))).toBe(true);
+      expect(board.recent(1)[0].body).toMatch(/astra is now sol/);
+      board.post({ author: 'user', body: '@sol over to you' });
+      await until(() => codex.started.length === 2);
+      expect(codex.started[1].threadId).toBe('th-1');
+      expect(board.getMeta('wake-context:th-1')).toMatch(/^\[board\] @sol: new mention from the user/);
+    });
+  });
 
   it('wakes an idle Codex thread with one turn per batch of mentions', async () => {
     await withWaker(async ({ board, codex }) => {

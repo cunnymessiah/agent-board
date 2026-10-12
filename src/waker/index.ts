@@ -83,6 +83,8 @@ export interface WakerOptions {
   turnTimeoutMs?: number;
   /** How often to poll a wake turn's status (turn/completed isn't always delivered). */
   turnPollMs?: number;
+  /** How often to re-read each live thread's model and status (a /model switch has no hook). */
+  modelPollMs?: number;
   signal?: AbortSignal;
   log?: (line: string) => void;
 }
@@ -111,6 +113,9 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
   const idleExitMs = opts.idleExitMs ?? 10 * 60_000;
   const turnTimeoutMs = opts.turnTimeoutMs ?? 60 * 60_000;
   const turnPollMs = opts.turnPollMs ?? 5000;
+  const modelPollMs = opts.modelPollMs ?? 5000;
+  /** When each session's thread was last read. */
+  const followed = new Map<string, number>();
   const log = opts.log ?? (() => {});
   const mine = String(process.pid);
   const inflight = new Map<string, InFlight>();
@@ -161,7 +166,12 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
 
       for (const s of sessions) {
         if ([...inflight.values()].some((f) => f.threadId === s.session_id)) continue;
-        if (!board.claimableCount(s.handle) || board.paused) continue;
+        // Read the thread when there is something to deliver, and every few
+        // seconds regardless: /model applies to the thread at once, with no hook,
+        // so this is how a switch to sol reaches the board before the next prompt.
+        const wanted = board.claimableCount(s.handle) > 0 && !board.paused;
+        if (!wanted && Date.now() - (followed.get(s.session_id) ?? 0) < modelPollMs) continue;
+        followed.set(s.session_id, Date.now());
         let thread: CodexThread;
         try {
           thread = await api.readThread(s.session_id);
@@ -174,12 +184,16 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
           log(`@${s.handle} thread ${s.session_id} is not loaded; marked offline`);
           continue;
         }
+        if (thread.model) {
+          const r = board.setSessionModel(s.session_id, thread.model);
+          if (r.previous) log(`@${r.previous} is now @${r.handle} in thread ${s.session_id} (model ${thread.model})`);
+        }
         if (thread.status.type === 'active') {
           board.setSessionState(s.session_id, 'working');
           continue;
         }
-        if (thread.model) board.setSessionModel(s.session_id, thread.model);
         const handle = board.session(s.session_id)!.handle;
+        if (!board.claimableCount(handle) || board.paused) continue;
         const items = board.claimWakes(handle, 'waker');
         if (!items.length) continue;
         // The turn's user message is only a marker; the wake itself reaches the
