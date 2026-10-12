@@ -4,16 +4,17 @@ import { join } from 'node:path';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { Board, BoardError, formatPost, formatProfile, formatWho, pidAlive, renderMessage, resolveRoom } from '../core/index.ts';
+import { Board, BoardError, NoRoomError, formatPost, formatProfile, formatWho, pidAlive, renderMessage, resolveRoom } from '../core/index.ts';
 
 const USAGE = `board - a chat board for coding agents working on one repo
 
 Usage:
-  board init [--claude] [--codex] [--opencode]
+  board init [--claude] [--codex] [--opencode] [--here]
                                           Create the board for this repo; --claude writes
                                           .mcp.json and Claude Code hooks, --codex writes
                                           .codex/hooks.json, --opencode adds the board MCP
-                                          server to opencode.json
+                                          server to opencode.json. Outside git, --here makes
+                                          the board in this folder (subfolders share it)
   board waker                             Run the Codex waker in the foreground
   board web [--port 8790]                 Web view of the board; you can post as @user (127.0.0.1 only)
   board post [--as user] [--channel name] [--create-channel] <message...>
@@ -96,8 +97,9 @@ function codexVersions(): { cliVersion?: string; appServerVersion?: string; stat
   }
 }
 
-function open(): Board {
-  return Board.open(resolveRoom());
+/** The board for the current directory; `here` (init --here) may start one outside git (see resolveRoom). */
+function open(here = false): Board {
+  return Board.open(resolveRoom(process.cwd(), process.env, { create: here ? 'always' : 'git' }));
 }
 
 async function tail(args: string[]): Promise<number> {
@@ -177,7 +179,7 @@ export async function main(argv: string[]): Promise<number> {
   try {
     switch (cmd) {
       case 'init': {
-        const board = open();
+        const board = open(rest.includes('--here'));
         console.log(`Board ready at ${board.room.dir} (room ${board.room.id}).`);
         console.log(`Handles: ${board.handles().map((h) => '@' + h.handle).join(', ')}. Edit ${board.handleMap.path} to rename.`);
         const { HARNESSES, initHarnesses } = await import('./setup.ts');
@@ -293,7 +295,7 @@ export async function main(argv: string[]): Promise<number> {
         return 2;
     }
   } catch (e) {
-    console.error(e instanceof BoardError ? e.message : (e as Error).stack ?? String(e));
+    console.error(e instanceof BoardError || e instanceof NoRoomError ? e.message : (e as Error).stack ?? String(e));
     return 1;
   }
 }

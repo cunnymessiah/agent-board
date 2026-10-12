@@ -58,7 +58,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         // Fall back to the process cwd.
       }
     }
-    board = Board.open(resolveRoom(cwd, env));
+    board = Board.open(resolveRoom(cwd, env, { create: 'never' }));
     board.registerProcess('mcp');
     debug('startup', {
       ppid: process.ppid,

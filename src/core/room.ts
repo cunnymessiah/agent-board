@@ -28,11 +28,35 @@ function gitCommonDir(cwd: string): string | null {
   }
 }
 
+/** Outside git, with no board here or above, and not asked to make one. */
+export class NoRoomError extends Error {}
+
+/** The nearest directory at or above `dir` that already has a board. */
+function existingBoardAbove(dir: string): string | null {
+  for (let d = dir; ; d = dirname(d)) {
+    if (existsSync(join(d, '.board', 'board.db'))) return d;
+    if (dirname(d) === d) return null;
+  }
+}
+
+/**
+ * Where a caller may start a board that doesn't exist yet: 'never' (MCP servers
+ * and hooks: they serve a board, they don't make one; Codex runs its board
+ * server in every folder it opens), 'git' (the CLI: a repo's board is made on
+ * first use), 'always' (board init --here: this folder too, outside git).
+ */
+export type RoomCreate = 'never' | 'git' | 'always';
+
 /**
  * Resolves the room for a working directory. Every worktree of a repo shares one
- * room because it resolves from the git common dir. `BOARD_ROOM_DIR` overrides.
+ * room because it resolves from the git common dir. Outside git, the room is the
+ * nearest directory at or above with a board, so subfolders share it. `create`
+ * says whether a board may be started where none exists; without that, a stray
+ * command or a harness opened anywhere would quietly leave a .board/ behind.
+ * `BOARD_ROOM_DIR` overrides all of this.
  */
-export function resolveRoom(cwd: string = process.cwd(), env: NodeJS.ProcessEnv = process.env): Room {
+export function resolveRoom(cwd: string = process.cwd(), env: NodeJS.ProcessEnv = process.env, opts: { create?: RoomCreate } = {}): Room {
+  const create = opts.create ?? 'git';
   let root: string;
   let common: string | null = null;
   if (env.BOARD_ROOM_DIR) {
@@ -41,8 +65,22 @@ export function resolveRoom(cwd: string = process.cwd(), env: NodeJS.ProcessEnv 
     common = gitCommonDir(root);
   } else {
     common = gitCommonDir(cwd);
-    root = common ? dirname(common) : cwd;
-    root = realpathSync(root);
+    if (common) {
+      root = realpathSync(dirname(common));
+      if (create === 'never' && !existsSync(join(root, '.board', 'board.db'))) {
+        throw new NoRoomError(`No board in ${root} yet. Run \`board init\` there (or \`board web\` and /init) to set one up.`);
+      }
+    } else {
+      const here = realpathSync(cwd);
+      const found = existingBoardAbove(here);
+      if (!found && create !== 'always') {
+        throw new NoRoomError(
+          `Not in a git repo, and no board in ${here} or above. Run \`git init\` first (the board then covers the whole repo), ` +
+            'or `board init --here` to make a board in this folder.',
+        );
+      }
+      root = found ?? here;
+    }
   }
   return {
     root,

@@ -34,7 +34,7 @@ function context(event: string, text: string): string {
 }
 
 function openFor(input: ClaudeHookInput, env: NodeJS.ProcessEnv): Board {
-  return Board.open(resolveRoom(input.cwd || env.CLAUDE_PROJECT_DIR || process.cwd(), env));
+  return Board.open(resolveRoom(input.cwd || env.CLAUDE_PROJECT_DIR || process.cwd(), env, { create: 'never' }));
 }
 
 /** The claude process this hook runs under: `CLAUDE_PID` when Claude Code sets it, else the process tree. */

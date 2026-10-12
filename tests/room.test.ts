@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { Board, ancestors, resolveRoom } from '../src/core/index.ts';
+import { Board, NoRoomError, ancestors, resolveRoom } from '../src/core/index.ts';
 import { tempDir } from './helpers.ts';
 
 function git(cwd: string, ...args: string[]) {
@@ -23,12 +23,26 @@ describe('resolveRoom errors and process lookup (kimi review #18, #19)', () => {
 });
 
 describe('resolveRoom', () => {
-  it('uses the cwd outside git', () => {
+  it('outside git, makes a board only when asked, and subfolders then share it', () => {
     const dir = tempDir();
-    const room = resolveRoom(dir, {});
+    expect(() => resolveRoom(dir, {})).toThrow(NoRoomError);
+    expect(() => resolveRoom(dir, {})).toThrow(/Not in a git repo.*git init.*board init --here/);
+    const room = resolveRoom(dir, {}, { create: 'always' });
     expect(room.root).toBe(dir);
     expect(room.gitCommonDir).toBeNull();
     expect(room.id).toMatch(/^[0-9a-f]{12}$/);
+    Board.open(room).close(); // the board now exists
+    mkdirSync(join(dir, 'sub', 'deeper'), { recursive: true });
+    expect(resolveRoom(join(dir, 'sub', 'deeper'), {}).root).toBe(dir);
+  });
+
+  it("in a git repo, board servers and hooks don't start a board; the CLI does", () => {
+    const repo = tempDir();
+    git(repo, 'init', '-q');
+    // Codex runs its board server in every folder it opens: that alone mustn't leave a .board/ behind.
+    expect(() => resolveRoom(repo, {}, { create: 'never' })).toThrow(/No board in .* yet\. Run `board init`/);
+    Board.open(resolveRoom(repo, {})).close(); // the CLI's default: make the repo's board
+    expect(resolveRoom(repo, {}, { create: 'never' }).root).toBe(resolveRoom(repo, {}).root);
   });
 
   it('shares one room across the main worktree, subdirectories and linked worktrees', () => {

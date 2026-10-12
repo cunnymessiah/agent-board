@@ -31,7 +31,7 @@ function context(event: string, text: string): string {
 }
 
 function openFor(input: CodexHookInput, env: NodeJS.ProcessEnv): Board {
-  return Board.open(resolveRoom(input.cwd || process.cwd(), env));
+  return Board.open(resolveRoom(input.cwd || process.cwd(), env, { create: 'never' }));
 }
 
 /** While developing, `.board/debug` makes hooks log their input shape (not prompt text). */
