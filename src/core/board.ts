@@ -544,7 +544,7 @@ export class Board {
     this.db
       .prepare(
         `INSERT OR IGNORE INTO delivery_origins (message_id, handle, mentioned)
-         SELECT d.message_id, d.handle, ${IMPLICIT_ORIGIN} FROM deliveries d
+         SELECT d.message_id, d.handle, COALESCE(d.mentioned, ${IMPLICIT_ORIGIN}) FROM deliveries d
          WHERE d.handle IN ($from, $to) AND d.message_id IN (${moving})
            AND NOT EXISTS (SELECT 1 FROM delivery_origins o WHERE o.message_id = d.message_id AND o.handle = d.handle)`,
       )
@@ -998,7 +998,13 @@ export class Board {
       // it (astra's edit review #3, R2); one moved before origins were recorded
       // stands for any of the old mentions, so it goes only when they all do (R1).
       const originsOf = (handle: string): string[] => {
-        const rows = this.db.prepare('SELECT mentioned FROM delivery_origins WHERE message_id = ? AND handle = ?').all(id, handle) as { mentioned: string }[];
+        // deliveries.mentioned is where a v5 process still running records one.
+        const rows = this.db
+          .prepare(
+            `SELECT mentioned FROM delivery_origins WHERE message_id = $id AND handle = $h
+             UNION SELECT mentioned FROM deliveries WHERE message_id = $id AND handle = $h AND mentioned IS NOT NULL`,
+          )
+          .all({ $id: id, $h: handle }) as { mentioned: string }[];
         return rows.length ? rows.map((r) => r.mentioned) : [before.includes(handle) ? handle : '*'];
       };
       const stillMentioned = (o: string) => (o === '*' ? before.some((h) => targets.includes(h)) : targets.includes(o));
@@ -1011,6 +1017,7 @@ export class Board {
         } else {
           for (const o of origins.filter((x) => !stillMentioned(x))) {
             this.db.prepare('DELETE FROM delivery_origins WHERE message_id = ? AND handle = ? AND mentioned = ?').run(id, handle, o);
+            this.db.prepare('UPDATE deliveries SET mentioned = NULL WHERE message_id = ? AND handle = ? AND mentioned = ?').run(id, handle, o);
           }
         }
       }

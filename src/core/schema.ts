@@ -1,6 +1,11 @@
 /**
  * Ordered migrations. Index + 1 is the schema version after applying it.
  * The `meta` table (room_id, schema_version, paused, ...) is created before these run.
+ *
+ * Migrations only ever add. Long-lived processes (the web view, MCP servers,
+ * the waker) keep running their old code against the database a newer process
+ * migrated, so dropping or renaming anything they use breaks them until they
+ * restart (astra's edit review R4).
  */
 export const MIGRATIONS: string[] = [
   `
@@ -96,6 +101,6 @@ export const MIGRATIONS: string[] = [
   );
   INSERT OR IGNORE INTO delivery_origins (message_id, handle, mentioned)
     SELECT message_id, handle, mentioned FROM deliveries WHERE mentioned IS NOT NULL;
-  ALTER TABLE deliveries DROP COLUMN mentioned;
   `,
+  // deliveries.mentioned stays: a v5 server still running writes it (see the note above).
 ];
