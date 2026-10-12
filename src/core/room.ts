@@ -144,11 +144,17 @@ export function boardExcludePattern(room: Room): string | null {
   return `/${rel ? rel + '/' : ''}.board/`;
 }
 
-/** Whether the room's board sits inside a git dir (a bare repo's, a submodule's), where git never tracks it. */
+/**
+ * Whether the room's board sits inside its git dir (a bare repo's, a
+ * submodule's), where git never tracks it. By path, not by asking git: in a
+ * submodule's git dir git follows core.worktree and says it is outside (sol's
+ * doctor review #2).
+ */
 export function boardInGitDir(room: Room): boolean {
   if (!room.gitCommonDir) return false;
   try {
-    return execFileSync('git', ['rev-parse', '--is-inside-git-dir'], { cwd: room.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim() === 'true';
+    const rel = relative(realpathSync(room.gitCommonDir), room.root);
+    return !rel.startsWith('..') && !isAbsolute(rel);
   } catch {
     return false;
   }

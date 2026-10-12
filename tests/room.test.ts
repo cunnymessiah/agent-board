@@ -130,6 +130,21 @@ describe('resolveRoom', () => {
     expect([boardExcludePattern(bare), boardInGitDir(bare)]).toEqual([null, true]);
   });
 
+  it("a submodule's board lives in its git dir, and is reported so (sol's doctor review #2)", () => {
+    const base = tempDir();
+    const lib = join(base, 'lib');
+    const app = join(base, 'app');
+    execFileSync('git', ['init', '-q', lib]);
+    git(lib, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'lib');
+    execFileSync('git', ['init', '-q', app]);
+    git(app, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'lib');
+    const room = resolveRoom(join(app, 'lib'), {});
+    expect(room.root.replace(/\\/g, '/').toLowerCase()).toMatch(/\/app\/\.git\/modules\/lib$/);
+    Board.open(room).close();
+    expect([boardExcludePattern(room), boardInGitDir(room)]).toEqual([null, true]);
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: join(app, 'lib'), encoding: 'utf8' })).toBe('');
+  });
+
   it('BOARD_ROOM_DIR overrides', () => {
     const a = tempDir();
     const b = tempDir();
