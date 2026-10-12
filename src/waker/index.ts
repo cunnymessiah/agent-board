@@ -9,6 +9,8 @@ import { type Board, type SessionRow, type WakeItem, pidAlive, renderWake } from
 export interface CodexApi {
   readThread(threadId: string): Promise<CodexThread>;
   startTurn(threadId: string, text: string): Promise<string>;
+  /** A turn's current state, or null if the thread doesn't list it. */
+  readTurn(threadId: string, turnId: string): Promise<CodexTurn | null>;
   /** Called with every finished turn the connection hears about. */
   onTurnCompleted(cb: (threadId: string, turn: CodexTurn) => void): void;
   close(): void;
@@ -39,6 +41,11 @@ export class DaemonCodexApi implements CodexApi {
     return r.turn.id;
   }
 
+  async readTurn(threadId: string, turnId: string): Promise<CodexTurn | null> {
+    const r = await (await this.conn()).request('thread/turns/list', { threadId, limit: 5 });
+    return (r.data as CodexTurn[]).find((t) => t.id === turnId) ?? null;
+  }
+
   onTurnCompleted(cb: (threadId: string, turn: CodexTurn) => void): void {
     this.listeners.push(cb);
   }
@@ -53,6 +60,7 @@ interface InFlight {
   threadId: string;
   items: WakeItem[];
   started: number;
+  polled: number;
 }
 
 export interface WakerOptions {
@@ -61,6 +69,8 @@ export interface WakerOptions {
   idleExitMs?: number;
   /** Stop tracking a wake turn after this long. */
   turnTimeoutMs?: number;
+  /** How often to poll a wake turn's status (turn/completed isn't always delivered). */
+  turnPollMs?: number;
   signal?: AbortSignal;
   log?: (line: string) => void;
 }
@@ -88,6 +98,7 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
   const pollMs = opts.pollMs ?? 1000;
   const idleExitMs = opts.idleExitMs ?? 10 * 60_000;
   const turnTimeoutMs = opts.turnTimeoutMs ?? 60 * 60_000;
+  const turnPollMs = opts.turnPollMs ?? 5000;
   const log = opts.log ?? (() => {});
   const mine = String(process.pid);
   const inflight = new Map<string, InFlight>();
@@ -101,9 +112,9 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
   if (!acquired) return 'superseded';
   log(`waker ${mine} started for room ${board.room.id}`);
 
-  api.onTurnCompleted((threadId, turn) => {
+  const finish = (turn: CodexTurn) => {
     const f = inflight.get(turn.id);
-    if (!f) return;
+    if (!f || turn.status === 'inProgress') return;
     inflight.delete(turn.id);
     if (turn.status === 'failed') {
       board.releaseWakes(f.handle, f.items);
@@ -111,14 +122,26 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
     } else {
       log(`wake turn ${turn.id} for @${f.handle} ${turn.status}`);
     }
-  });
+  };
+  api.onTurnCompleted((_threadId, turn) => finish(turn));
 
   let lastLive = Date.now();
   try {
     while (!opts.signal?.aborted) {
       if (board.getMeta(LOCK) !== mine) return 'superseded';
       for (const [turnId, f] of inflight) {
-        if (Date.now() - f.started > turnTimeoutMs) inflight.delete(turnId);
+        if (Date.now() - f.started > turnTimeoutMs) {
+          inflight.delete(turnId);
+          continue;
+        }
+        if (Date.now() - f.polled < turnPollMs) continue;
+        f.polled = Date.now();
+        try {
+          const turn = await api.readTurn(f.threadId, turnId);
+          if (turn) finish(turn);
+        } catch (e) {
+          log(`thread/turns/list ${f.threadId} failed: ${(e as Error).message}`);
+        }
       }
       const sessions = targets(board);
       if (sessions.length) lastLive = Date.now();
@@ -149,7 +172,7 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
         if (!items.length) continue;
         try {
           const turnId = await api.startTurn(s.session_id, renderWake(handle, items));
-          inflight.set(turnId, { handle, threadId: s.session_id, items, started: Date.now() });
+          inflight.set(turnId, { handle, threadId: s.session_id, items, started: Date.now(), polled: Date.now() });
           board.setSessionState(s.session_id, 'working');
           log(`woke @${handle} in thread ${s.session_id} (turn ${turnId}, ${items.length} mention${items.length > 1 ? 's' : ''})`);
         } catch (e) {

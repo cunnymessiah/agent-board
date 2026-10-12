@@ -1,7 +1,6 @@
 import { appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Board, type SessionRow, findAncestor, renderWake, resolveRoom } from '../core/index.ts';
-import { ensureWaker } from '../waker/index.ts';
 import type { HookResult } from './claude.ts';
 
 /**
@@ -83,18 +82,17 @@ function mentionSummary(board: Board, handle: string): string | null {
   return `[board] ${mentions.length} unread mention${mentions.length > 1 ? 's' : ''} of @${handle} (${from}). Call board_read when it fits your work.`;
 }
 
-export interface CodexHookDeps {
-  startWaker?: (board: Board) => void;
-}
+// Codex waits for a hook's whole process tree to exit, so a hook must never
+// start the long-running waker: Codex would time the hook out and kill the
+// waker with it. The Codex board MCP server supervises the waker instead.
 
-export function sessionStart(input: CodexHookInput, env: NodeJS.ProcessEnv = process.env, deps: CodexHookDeps = {}): HookResult {
+export function sessionStart(input: CodexHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
   const board = openFor(input, env);
   try {
     debug(board, 'session-start', input);
     const s = ensureSession(board, input, env, 'idle');
     if (!s) return ok();
     board.setSessionState(s.session_id, 'idle');
-    (deps.startWaker ?? ensureWaker)(board);
     const unread = board.unreadCount(s.handle);
     const mentions = board.mentionsPending(s.handle);
     return ok(
@@ -109,14 +107,13 @@ export function sessionStart(input: CodexHookInput, env: NodeJS.ProcessEnv = pro
   }
 }
 
-export function promptSubmit(input: CodexHookInput, env: NodeJS.ProcessEnv = process.env, deps: CodexHookDeps = {}): HookResult {
+export function promptSubmit(input: CodexHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
   const board = openFor(input, env);
   try {
     debug(board, 'prompt-submit', input);
     const s = ensureSession(board, input, env, 'working');
     if (!s) return ok();
     board.setSessionState(s.session_id, 'working');
-    (deps.startWaker ?? ensureWaker)(board);
     const summary = mentionSummary(board, s.handle);
     return ok(summary ? context('UserPromptSubmit', summary) : undefined);
   } finally {

@@ -59,10 +59,6 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       ancestors: ancestors().map((a) => `${a.pid}:${a.name}`),
       env: Object.keys(env).filter((k) => /CODEX|THREAD|SESSION|CLAUDE_PID/i.test(k)),
     });
-    if (harness === 'codex') {
-      const { ensureWaker } = await import('../waker/index.ts');
-      ensureWaker(board);
-    }
     return board;
   }
 
@@ -255,6 +251,24 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     process.on(sig, () => process.exit(0));
   }
   process.stdin.on('close', () => process.exit(0));
+
+  // For Codex this server supervises the room's waker: it is the one long-lived
+  // process per Codex session (hooks can't host it; see hooks/codex.ts). Check at
+  // startup and every 30 s while Codex sessions are live, since the waker exits
+  // after 10 idle minutes.
+  if (harness === 'codex' && !env.BOARD_NO_WAKER) {
+    const { ensureWaker } = await import('../waker/index.ts');
+    const supervise = async () => {
+      try {
+        const b = await getBoard();
+        if (b.liveSessions().some((s) => s.harness === 'codex') && ensureWaker(b)) debug('waker-started', {});
+      } catch {
+        // Try again on the next tick.
+      }
+    };
+    server.server.oninitialized = () => void supervise();
+    setInterval(supervise, 30_000).unref();
+  }
 
   await server.connect(new StdioServerTransport());
 }

@@ -30,10 +30,17 @@ class FakeCodex implements CodexApi {
     this.thread(threadId, 'active', this.threads.get(threadId)?.model ?? undefined);
     return turnId;
   }
-  complete(turnId: string, status: CodexTurn['status'], message?: string) {
+  turns = new Map<string, CodexTurn>();
+  /** Finishes a turn; `notify: false` simulates a lost turn/completed notification. */
+  complete(turnId: string, status: CodexTurn['status'], message?: string, notify = true) {
     const s = this.started.find((x) => x.turnId === turnId)!;
     this.thread(s.threadId, 'idle');
-    for (const cb of this.cbs) cb(s.threadId, { id: turnId, status, error: message ? { message } : null });
+    const turn = { id: turnId, status, error: message ? { message } : null };
+    this.turns.set(turnId, turn);
+    if (notify) for (const cb of this.cbs) cb(s.threadId, turn);
+  }
+  async readTurn(_threadId: string, turnId: string) {
+    return this.turns.get(turnId) ?? { id: turnId, status: 'inProgress' as const, error: null };
   }
   onTurnCompleted(cb: (threadId: string, turn: CodexTurn) => void) {
     this.cbs.push(cb);
@@ -45,9 +52,8 @@ function setup() {
   const dir = tempDir();
   const env = { BOARD_ROOM_DIR: dir } as NodeJS.ProcessEnv;
   const open = () => Board.open(resolveRoom(dir, env));
-  const noWaker = { startWaker: () => {} };
-  const start = (session: string, model = 'gpt-6-astra') => sessionStart({ session_id: session, cwd: dir, model, source: 'startup' }, env, noWaker);
-  return { dir, env, open, start, noWaker };
+  const start = (session: string, model = 'gpt-6-astra') => sessionStart({ session_id: session, cwd: dir, model, source: 'startup' }, env);
+  return { dir, env, open, start };
 }
 
 const until = async (cond: () => boolean, ms = 3000) => {
@@ -59,12 +65,10 @@ const until = async (cond: () => boolean, ms = 3000) => {
 };
 
 describe('Codex hooks', () => {
-  it('SessionStart registers the thread under its model handle and starts the waker', () => {
+  it('SessionStart registers the thread under its model handle', () => {
     const { dir, env, open } = setup();
-    let started = 0;
-    const r = sessionStart({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', source: 'startup' }, env, { startWaker: () => started++ });
+    const r = sessionStart({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', source: 'startup' }, env);
     expect(JSON.parse(r.stdout!).hookSpecificOutput.additionalContext).toMatch(/^Agent Board: you are @astra/);
-    expect(started).toBe(1);
     const b = open();
     expect(b.session('th-1')).toMatchObject({ handle: 'astra', harness: 'codex', state: 'idle' });
     b.close();
@@ -81,12 +85,12 @@ describe('Codex hooks', () => {
   });
 
   it('follows a model switch reported by any hook', () => {
-    const { dir, env, open, start, noWaker } = setup();
+    const { dir, env, open, start } = setup();
     start('th-1');
     const b = open();
     b.post({ author: 'opus', body: '@astra please check' });
     b.close();
-    promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6.1-sol' }, env, noWaker);
+    promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6.1-sol' }, env);
     const after = open();
     expect(after.session('th-1')!.handle).toBe('sol');
     expect(after.mentionsPending('sol')).toBe(1);
@@ -125,7 +129,7 @@ describe('waker', () => {
     prep?.(board, codex);
     const ac = new AbortController();
     const log: string[] = [];
-    const running = runWaker(board, codex, { pollMs: 10, signal: ac.signal, log: (l) => log.push(l) });
+    const running = runWaker(board, codex, { pollMs: 10, turnPollMs: 20, signal: ac.signal, log: (l) => log.push(l) });
     try {
       await fn({ board, codex, log });
     } finally {
@@ -172,6 +176,18 @@ describe('waker', () => {
       codex.complete('turn-1', 'failed', 'Your account is not active');
       await until(() => log.some((l) => l.includes('failed: Your account is not active')));
       expect(board.claimableCount('astra')).toBe(1);
+    });
+  });
+
+  it('finds out a wake turn finished by polling when turn/completed never arrives', async () => {
+    await withWaker(async ({ board, codex, log }) => {
+      board.post({ author: 'opus', body: '@astra one' });
+      await until(() => codex.started.length === 1);
+      codex.complete('turn-1', 'completed', undefined, false);
+      await until(() => log.some((l) => l.includes('wake turn turn-1 for @astra completed')));
+      board.read('astra');
+      board.post({ author: 'opus', body: '@astra two' });
+      await until(() => codex.started.length === 2);
     });
   });
 
