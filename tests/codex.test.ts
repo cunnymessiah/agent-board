@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { CodexThread, CodexTurn } from '../src/adapters/codex-client.ts';
-import { installCodex } from '../src/cli/setup.ts';
+import { INSTRUCTION_BLOCK, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
 import { Board, resolveRoom } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
 import { discoverThread, registerThread, threadCreatedMs } from '../src/mcp/codex-session.ts';
@@ -316,5 +316,30 @@ describe('Codex thread discovery (MCP server startup)', () => {
     } finally {
       b.close();
     }
+  });
+});
+
+describe('instruction block and skill', () => {
+  it('adds the managed block once, keeps the rest of the file, and replaces it on rerun', () => {
+    const root = tempDir();
+    const path = join(root, 'AGENTS.md');
+    writeFileSync(path, '# My rules\n\nBe nice.\n');
+    upsertBlock(path);
+    upsertBlock(path, INSTRUCTION_BLOCK.replace('Keep posts short', 'Keep posts VERY short'));
+    const text = readFileSync(path, 'utf8');
+    expect(text.startsWith('# My rules\n\nBe nice.\n\n<!-- agent-board:begin -->')).toBe(true);
+    expect(text.match(/agent-board:begin/g)).toHaveLength(1);
+    expect(text).toContain('Keep posts VERY short');
+  });
+
+  it('init installs the skill for both harnesses and the block in CLAUDE.md and AGENTS.md', () => {
+    const root = tempDir();
+    installClaude(root, join(root, 'cli', 'index.ts'));
+    installCodex(root, join(root, 'cli', 'index.ts'));
+    for (const p of ['.claude/skills/agent-board/SKILL.md', '.agents/skills/agent-board/SKILL.md']) {
+      expect(readFileSync(join(root, p), 'utf8')).toMatch(/^---\nname: agent-board\ndescription: /);
+    }
+    expect(readFileSync(join(root, 'CLAUDE.md'), 'utf8')).toContain("you don't need the user to confirm it first");
+    expect(readFileSync(join(root, 'AGENTS.md'), 'utf8')).toContain('<!-- agent-board:end -->');
   });
 });
