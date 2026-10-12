@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
+import { Board } from '../src/core/index.ts';
 import { MIGRATIONS } from '../src/core/schema.ts';
-import { tempBoard } from './helpers.ts';
+import { tempBoard, tempRoom } from './helpers.ts';
 
 /** Every table's columns, as `table.column`. */
 function columns(db: DatabaseSync): Set<string> {
@@ -25,6 +26,25 @@ describe('schema migrations', () => {
       before = after;
     });
     db.close();
+  });
+
+  it('repairs a database that the column-dropping v6 of 7ea0058 migrated', () => {
+    const room = tempRoom();
+    const old = Board.open(room);
+    // What 7ea0058 left: version 6, no deliveries.mentioned.
+    old.db.exec('ALTER TABLE deliveries DROP COLUMN mentioned');
+    old.close();
+    const reopened = Board.open(room);
+    try {
+      expect(reopened.getMeta('schema_version')).toBe(String(MIGRATIONS.length));
+      const s = reopened.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      const { message } = reopened.post({ author: 'user', body: '@astra review' });
+      reopened.setSessionModel(s.session_id, 'gpt-6.1-sol');
+      reopened.editMessage(message.id, 'user', '@astra review, corrected');
+      expect(reopened.claimableCount('sol')).toBe(1);
+    } finally {
+      reopened.close();
+    }
   });
 
   it('honours a wake origin that a v5 process wrote to deliveries.mentioned', () => {

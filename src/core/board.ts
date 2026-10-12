@@ -227,6 +227,10 @@ export class Board {
       const version = Number(this.getMeta('schema_version') ?? 0);
       for (let v = version; v < MIGRATIONS.length; v++) this.db.exec(MIGRATIONS[v]);
       if (version < MIGRATIONS.length) this.setMeta('schema_version', String(MIGRATIONS.length));
+      // 7ea0058's v6 dropped deliveries.mentioned; a database it migrated is at v6
+      // without it, and the fixed v6 never runs again there (astra's edit review R4).
+      const cols = this.db.prepare('PRAGMA table_info(deliveries)').all() as { name: string }[];
+      if (!cols.some((c) => c.name === 'mentioned')) this.db.exec('ALTER TABLE deliveries ADD COLUMN mentioned TEXT');
       this.setMeta('room_id', this.room.id);
       this.db
         .prepare('INSERT OR IGNORE INTO channels (name, topic, created) VALUES (?, ?, ?)')
