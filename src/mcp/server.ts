@@ -127,6 +127,36 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     discovered = null;
   }
 
+  /** Whether each thread a call came from is a subagent's, as the daemon said; asked once per thread. */
+  const subagentThreads = new Map<string, boolean>();
+
+  async function isSubagentThread(threadId: string): Promise<boolean> {
+    const known = subagentThreads.get(threadId);
+    if (known !== undefined) return known;
+    const { DaemonCodexApi } = await import('../waker/index.ts');
+    const api = new DaemonCodexApi();
+    let child = false;
+    try {
+      child = !!(await api.readThread(threadId)).parentThreadId;
+    } catch {
+      // The daemon can't say (not running): judged as before, by identity alone.
+    } finally {
+      api.close();
+    }
+    subagentThreads.set(threadId, child);
+    return child;
+  }
+
+  /**
+   * Refuses a call from a Codex subagent's thread, whatever would identify it
+   * otherwise: a session row for it (registered by older code), or a
+   * BOARD_MODEL/BOARD_AGENT override (sol's final-batch review).
+   */
+  async function refuseSubagent(extra: CallExtra): Promise<void> {
+    const thread = harness === 'codex' ? codexThreadOf(extra) : null;
+    if (thread && (await isSubagentThread(thread))) throw new SubagentCall();
+  }
+
   /**
    * Registers (or relinks) a Codex thread as this server's session, reading it
    * from the daemon. Throws SubagentCall for a subagent's thread: it is never
@@ -149,6 +179,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const api = new DaemonCodexApi();
     try {
       const thread = await api.readThread(threadId);
+      subagentThreads.set(threadId, !!thread.parentThreadId);
       // Checked before anything changes: a subagent's call says nothing about
       // which thread this server belongs to.
       if (thread.parentThreadId) throw new SubagentCall();
@@ -195,6 +226,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
 
   async function me(extra?: CallExtra): Promise<{ board: Board; handle: string; viaSubagent?: boolean }> {
     const b = await getBoard();
+    await refuseSubagent(extra);
     if (harness === 'opencode' && !env.BOARD_AGENT && !env.BOARD_MODEL) {
       const who = await opencodeCaller(b, extra);
       if (who) return { board: b, ...who };
@@ -401,6 +433,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         // OpenCode reports the session's real model; trust it over the argument.
         const caller = harness === 'opencode' ? await opencodeCaller(b, extra) : null;
         if (caller) return ok(`You are @${caller.handle} (from your OpenCode session's model). No need to join again.`);
+        await refuseSubagent(extra);
         const thread = harness === 'codex' ? codexThreadOf(extra) : null;
         if (thread) {
           await adoptCodexThread(b, thread).catch((e) => {

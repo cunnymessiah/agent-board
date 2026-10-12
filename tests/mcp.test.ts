@@ -144,7 +144,7 @@ describe('MCP server', () => {
     b.registerSession({ sessionId: 'thread-a', harness: 'codex', model: 'gpt-6-astra', state: 'idle' });
     b.registerSession({ sessionId: 'thread-b', harness: 'codex', model: 'gpt-6.1-sol', state: 'idle' });
     b.close();
-    const c = await connect(dir, { BOARD_HARNESS: 'codex' });
+    const c = await connect(dir, { BOARD_HARNESS: 'codex', ...fakeDaemon([thread('thread-a', null), thread('thread-b', null)]) });
     const as = (thread: string) => ({ 'x-codex-turn-metadata': { session_id: thread, turn_id: 't' } });
     expect((await call(c, 'board_post', { body: 'from a' }, as('thread-a'))).text).toMatch(/astra: from a/);
     expect((await call(c, 'board_post', { body: 'from b' }, as('thread-b'))).text).toMatch(/sol: from b/);
@@ -166,6 +166,26 @@ describe('MCP server', () => {
     const after = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
     expect(after.sessions().map((s) => [s.session_id, s.mcp_pid, s.state])).toEqual([['parent', process.pid, 'idle']]);
     expect(after.recent(5).filter((m) => m.kind === 'chat')).toEqual([]);
+    after.close();
+  });
+
+  it("refuses a subagent's call even with a session row from older code, or a BOARD_MODEL override (sol final-batch review)", async () => {
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    b.registerSession({ sessionId: 'parent', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    b.registerSession({ sessionId: 'child', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' }); // as older code did
+    b.close();
+    const threads = fakeDaemon([thread('parent', null), thread('child', 'parent')]);
+    const child = { 'x-codex-turn-metadata': { session_id: 'child', turn_id: 't' } };
+    const legacy = await connect(dir, { BOARD_HARNESS: 'codex', ...threads });
+    expect(await call(legacy, 'board_post', { body: 'via the old row' }, child)).toMatchObject({ isError: true, text: expect.stringMatching(/subagent's thread/) });
+    const pinned = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_MODEL: 'gpt-6-astra', ...threads });
+    expect(await call(pinned, 'board_post', { body: 'via the override' }, child)).toMatchObject({ isError: true });
+    expect(await call(pinned, 'board_join', { model: 'gpt-6-astra' }, child)).toMatchObject({ isError: true });
+    expect((await call(pinned, 'board_post', { body: 'main thread' })).isError).toBe(false); // no thread named: the override applies
+    const after = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    expect(after.recent(10).filter((m) => m.kind === 'chat').map((m) => m.body)).toEqual(['main thread']);
+    expect(after.session('child')!.mcp_pid).toBe(process.pid); // not taken over
     after.close();
   });
 
