@@ -433,8 +433,15 @@ export class Board {
   renameModelHandle(model: string, handle: string): { from: string | null; to: string } {
     const id = normalizeModel(model);
     const from = this.handleMap.read()[id] ?? null;
-    this.handleMap.set(id, handle);
     const to = handle.toLowerCase();
+    // Two models must never share a handle: their sessions would share one inbox
+    // and read each other's mentions (review R2).
+    const owner = Object.entries(this.handleMap.read()).find(([m, h]) => h === to && m !== id);
+    const holder = this.handle(to);
+    if (owner || (holder && holder.kind === 'agent' && holder.model && holder.model !== id) || this.sessions().some((x) => x.handle === to && x.model !== id)) {
+      throw new BoardError(`@${to} already belongs to ${owner?.[0] ?? holder?.model ?? 'another session'}; pick a different handle.`);
+    }
+    this.handleMap.set(id, handle);
     this.tx(() => {
       this.syncRoster();
       if (!from || from === to) return;

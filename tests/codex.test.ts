@@ -314,16 +314,31 @@ describe('Codex thread discovery (MCP server startup)', () => {
     expect(await discoverThread(source([thread(uuidAt(t0 - 5 * 60_000))]), 'F:/repo', t0)).toBeNull();
   });
 
-  it('treats ended sessions and threads served by another live MCP server as claimed', () => {
+  it('treats only threads served by another live MCP server as claimed', () => {
     const { open } = setup();
     const b = open();
     try {
       b.registerSession({ sessionId: 'ended', harness: 'codex', model: 'gpt-6-astra', state: 'idle' });
       b.setSessionState('ended', 'offline');
       b.registerSession({ sessionId: 'peer', harness: 'codex', model: 'gpt-6.1-sol', mcpPid: process.ppid, state: 'idle' });
-      expect(claimedElsewhere(b, 'ended', process.pid)).toBe(true);
+      expect(claimedElsewhere(b, 'ended', process.pid)).toBe(false); // could be a resume
       expect(claimedElsewhere(b, 'peer', process.pid)).toBe(true);
       expect(claimedElsewhere(b, 'unknown', process.pid)).toBe(false);
+    } finally {
+      b.close();
+    }
+  });
+
+  it('fails closed on a resumed owner recorded offline, with the production predicate (review R1 repro)', async () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      const owner = thread(uuidAt(t0 - 24 * 3600_000));
+      const unrelated = thread(uuidAt(t0 - 10_000, '7000-8000-000000000001'));
+      b.registerSession({ sessionId: owner.id, harness: 'codex', model: 'gpt-6-astra', state: 'idle' });
+      b.setSessionState(owner.id, 'offline');
+      const claimed = (id: string) => claimedElsewhere(b, id, process.pid);
+      expect(await discoverThread(source([owner, unrelated]), 'F:/repo', t0, claimed)).toBeNull();
     } finally {
       b.close();
     }
@@ -404,6 +419,21 @@ describe('review fixes', () => {
       expect(() => b.post({ author: 'user', body: '@astra hello?' })).toThrow(/Unknown handle @astra/);
       expect(b.post({ author: 'user', body: '@star hello' }).targets[0].online).toBe(true);
       expect(b.setSessionModel('th-1', 'gpt-6-astra')).toEqual({ handle: 'star', previous: null });
+    } finally {
+      b.close();
+    }
+  });
+
+  it('refuses to rename a model onto a handle another model holds (review R2 repro)', () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      b.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      b.registerSession({ sessionId: 'b', harness: 'codex', model: 'gpt-6.1-sol', mcpPid: process.pid, state: 'idle' });
+      expect(() => b.renameModelHandle('gpt-6-astra', 'sol')).toThrow(/@sol already belongs to gpt-6.1-sol/);
+      expect(b.session('a')!.handle).toBe('astra');
+      expect(b.handleMap.read()['gpt-6-astra']).toBe('astra');
+      expect(() => b.renameModelHandle('gpt-6-astra', 'Astra')).not.toThrow(); // its own handle is fine
     } finally {
       b.close();
     }

@@ -18,15 +18,15 @@ function samePath(a: string, b: string): boolean {
 }
 
 /**
- * Whether a thread already belongs to someone else on the board: a session
- * that ended (so a resume must wait for its own hooks), or one served by
- * another live board MCP server.
+ * Whether a thread provably belongs to another board MCP server (a live one).
+ * A session recorded as ended does not count: a resumed thread looks exactly
+ * like that, so it must stay in the ambiguity count (review R1). Codex unloads
+ * a thread when its session ends, so an ended thread that is still loaded is
+ * most likely being resumed.
  */
 export function claimedElsewhere(board: Board, threadId: string, mcpPid: number): boolean {
   const s = board.session(threadId);
-  if (!s) return false;
-  if (s.state === 'offline') return true;
-  return s.mcp_pid !== null && s.mcp_pid !== mcpPid && pidAlive(s.mcp_pid);
+  return !!s && s.state !== 'offline' && s.mcp_pid !== null && s.mcp_pid !== mcpPid && pidAlive(s.mcp_pid);
 }
 
 /**

@@ -132,6 +132,16 @@ describe('board web reconnects (review #7)', () => {
     expect(await events(port, `/api/events?after=${state.lastMessageId}`, {}, 1)).toEqual([1]);
   });
 
+  it('replays a backlog larger than one page in full (review R3 repro)', async () => {
+    const { board, port } = await web(20);
+    board.post({ author: 'user', body: 'seen' });
+    for (let i = 2; i <= 620; i++) board.post({ author: 'user', body: `missed ${i}` });
+    await new Promise((r) => setTimeout(r, 80)); // let the global poller pass the backlog
+    const ids = await events(port, '/api/events?after=1', {}, 619);
+    expect(ids).toHaveLength(619);
+    expect(ids.at(-1)).toBe(620);
+  });
+
   it('resumes from Last-Event-ID after a disconnect', async () => {
     const { board, port } = await web(20);
     for (const b of ['one', 'two', 'three']) board.post({ author: 'user', body: b });

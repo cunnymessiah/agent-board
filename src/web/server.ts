@@ -116,8 +116,18 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
         // (EventSource resends it as Last-Event-ID on reconnect), else after the
         // cursor it subscribed with. Then a fresh state snapshot, since presence
         // or pause may have changed while it was away. The page drops duplicates.
-        const cursor = Number(req.headers['last-event-id'] ?? url.searchParams.get('after') ?? NaN);
-        if (Number.isFinite(cursor)) for (const m of board.since(cursor, undefined, 500)) res.write(messageEvent(m));
+        // Drain the whole backlog in pages up to the newest id now: one page would
+        // drop everything past it for good (review R3). Live events cover the rest.
+        let cursor = Number(req.headers['last-event-id'] ?? url.searchParams.get('after') ?? NaN);
+        if (Number.isFinite(cursor)) {
+          const highWater = board.recent(1)[0]?.id ?? 0;
+          while (cursor < highWater) {
+            const page = board.since(cursor, undefined, 500).filter((m) => m.id <= highWater);
+            if (!page.length) break;
+            for (const m of page) res.write(messageEvent(m));
+            cursor = page.at(-1)!.id;
+          }
+        }
         res.write(`event: state\ndata: ${JSON.stringify(state(board))}\n\n`);
         clients.add(res);
         req.on('close', () => clients.delete(res));
