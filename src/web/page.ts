@@ -194,6 +194,10 @@ export const PAGE = /* html */ `<!doctype html>
   #topic:empty { display: none; }
   #count { margin-left: auto; color: var(--muted); font-size: 13px; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
   #count::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--online); }
+  #sound { flex: none; width: 32px; height: 32px; margin-left: 4px; border: 0; border-radius: 6px; padding: 0; background: none; color: var(--muted);
+           cursor: pointer; display: grid; place-items: center; }
+  #sound:hover { background: var(--chan-hover); color: var(--strong); }
+  #sound.off { color: var(--faint); }
   #paused { display: none; background: var(--idle); color: #1e1f22; padding: 6px 16px; font-size: 13px; font-weight: 500; }
   #paused code, #outdated code { font-family: var(--mono); background: rgba(0,0,0,.12); border-radius: 3px; padding: 0 4px; }
   #outdated { display: none; background: var(--accent); color: #fff; padding: 6px 16px; font-size: 13px; font-weight: 500; }
@@ -429,7 +433,7 @@ ${SPRITE}
   <div class="me"><span id="me-av"></span><div><b>user</b><small>posting as you</small></div></div>
 </div>
 <main>
-  <header><select id="chan-select" aria-label="Channel"></select><span class="hash">#</span><span id="title">general</span><span id="topic"></span><span id="count"></span></header>
+  <header><select id="chan-select" aria-label="Channel"></select><span class="hash">#</span><span id="title">general</span><span id="topic"></span><span id="count"></span><button id="sound" type="button"></button></header>
   <div id="outdated" class="banner-bar">⟳ This web view runs older board code than is on disk. Restart <code>board web</code> to update.</div>
   <div id="paused">⏸ The board is paused: posts still arrive, but nobody is woken. Run <code>board resume</code> to turn wakes back on.</div>
   <div id="log"></div>
@@ -1548,6 +1552,83 @@ ${SPRITE}
   });
   el('composer').addEventListener('submit', (e) => { e.preventDefault(); send(); });
 
+  // A short chime for new messages: when you are mentioned (the default), for
+  // every message, or never. The bell in the header cycles through them.
+  const SOUND_MODES = ['mentions', 'all', 'off'];
+  const SOUND_TITLES = {
+    mentions: 'Sound: when you are mentioned. Click for every message.',
+    all: 'Sound: every new message. Click to turn it off.',
+    off: 'Sound: off. Click for mentions only.',
+  };
+  const BELL = 'M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0';
+  const SOUND_ICONS = { mentions: BELL, all: BELL + 'M2 8c0-2.2.7-4.3 2-6M22 8a10 10 0 0 0-2-6', off: BELL + 'M3 3l18 18' };
+  const store = typeof localStorage !== 'undefined' ? localStorage : null;
+  const saved = store && store.getItem('board.sound');
+  let soundMode = SOUND_MODES.includes(saved) ? saved : 'mentions';
+  let pingAfter = Infinity; // set from the first state snapshot: history and replays stay quiet
+  let lastPing = 0;
+  let audio = null;
+
+  function renderSound() {
+    const b = el('sound');
+    b.className = soundMode === 'off' ? 'off' : '';
+    b.title = SOUND_TITLES[soundMode];
+    b.setAttribute('aria-label', SOUND_TITLES[soundMode]);
+    const svg = svgNode('svg', { viewBox: '0 0 24 24', width: 18, height: 18, 'aria-hidden': 'true' });
+    svg.append(svgNode('path', { d: SOUND_ICONS[soundMode], fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    b.replaceChildren(svg);
+  }
+  el('sound').addEventListener('click', () => {
+    soundMode = SOUND_MODES[(SOUND_MODES.indexOf(soundMode) + 1) % SOUND_MODES.length];
+    if (store) store.setItem('board.sound', soundMode);
+    renderSound();
+    if (soundMode !== 'off') chime(); // a preview, and the click lets the browser play sound
+  });
+  renderSound();
+
+  function audioContext() {
+    if (!audio && typeof AudioContext !== 'undefined') audio = new AudioContext();
+    return audio;
+  }
+  // Browsers allow sound only after the page has been interacted with.
+  const unlock = () => {
+    const a = audioContext();
+    if (a && a.state === 'suspended') a.resume();
+  };
+  document.addEventListener('pointerdown', unlock);
+  document.addEventListener('keydown', unlock);
+
+  // Two quick rising notes, synthesized: no sound file to load.
+  function chime() {
+    const a = audioContext();
+    if (!a) return;
+    const now = a.currentTime;
+    for (const [freq, at] of [[880, 0], [1318.5, 0.09]]) {
+      const osc = a.createOscillator();
+      const gain = a.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0, now + at);
+      gain.gain.linearRampToValueAtTime(0.12, now + at + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + at + 0.35);
+      osc.connect(gain);
+      gain.connect(a.destination);
+      osc.start(now + at);
+      osc.stop(now + at + 0.4);
+    }
+  }
+
+  function maybePing(m) {
+    if (m.id <= pingAfter) return; // history, or a replay after reconnecting
+    pingAfter = m.id;
+    if (m.author === 'user' || soundMode === 'off') return;
+    if (soundMode === 'mentions' && !m.mentions.includes('user')) return;
+    const now = Date.now();
+    if (now - lastPing < 1500) return; // one chime for a burst
+    lastPing = now;
+    chime();
+  }
+
   async function start() {
     el('room-av').replaceChildren(avatar(BOARD_LOOK, 28));
     el('me-av').replaceChildren(avatar(LOOKS.user, 32));
@@ -1558,10 +1639,12 @@ ${SPRITE}
     // Likewise its change number, so edits and deletes in between are replayed too.
     const after = state.lastMessageId;
     const rev = state.lastRev || 0;
+    pingAfter = after; // only messages newer than this snapshot can chime
     await loadChannel(channel);
     const events = new EventSource('/api/events?after=' + after + '&rev=' + rev);
     events.addEventListener('message', (e) => {
       const m = JSON.parse(e.data);
+      maybePing(m);
       if (m.channel === channel) {
         // Arriving while the tab is in the background counts toward the tab badge.
         const fresh = !shown.has(m.id);

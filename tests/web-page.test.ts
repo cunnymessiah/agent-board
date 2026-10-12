@@ -137,11 +137,35 @@ async function loadPage(
   /** Delivers a server-sent event to the page. */
   const emit = (type: string, data: unknown) => streams[0].listeners[type]?.({ data: JSON.stringify(data) });
   const script = PAGE.split('<script>')[1].split('</script>')[0];
-  new Function('document', 'location', 'fetch', 'EventSource', script)(document, { hash: '' }, fetch, EventSource);
+  // Web Audio, recording the note each oscillator starts.
+  const chimes: number[] = [];
+  class AudioContext {
+    state = 'running';
+    currentTime = 0;
+    destination = {};
+    createOscillator() {
+      const osc = { type: '', frequency: { value: 0 }, connect() {}, start: () => chimes.push(osc.frequency.value), stop() {} };
+      return osc;
+    }
+    createGain() {
+      return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} };
+    }
+    resume() {}
+  }
+  const stored = new Map<string, string>();
+  const localStorage = { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v) };
+  new Function('document', 'location', 'fetch', 'EventSource', 'AudioContext', 'localStorage', script)(
+    document,
+    { hash: '' },
+    fetch,
+    EventSource,
+    AudioContext,
+    localStorage,
+  );
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
   const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
-  return { byId, document, posts, commands, edits, held, heldFiles, uploads, shownIds, channelButton, emit, streams };
+  return { byId, document, posts, commands, edits, held, heldFiles, uploads, chimes, stored, shownIds, channelButton, emit, streams };
 }
 
 describe('web page messages', () => {
@@ -340,6 +364,27 @@ describe('web page messages', () => {
     for (let i = 0; i < 5; i++) await flush();
     expect(byId.get('pending')!.textContent).toContain('second.png');
     expect(byId.get('pending')!.textContent).not.toContain('first.png');
+  });
+
+  it('chimes for new mentions of you, and the bell switches to every message or off', async () => {
+    const { byId, emit, chimes, stored } = await loadPage([], { state: { lastMessageId: 10 } });
+    const mention = (id: number) => ({ ...msg(id, 'astra', '@user look'), mentions: ['user'] });
+    emit('message', mention(5)); // a replay from before the page loaded
+    emit('message', msg(11, 'astra', 'just chatting'));
+    expect(chimes).toEqual([]);
+    emit('message', mention(12));
+    expect(chimes).toEqual([880, 1318.5]);
+
+    const bell = byId.get('sound')!;
+    expect(bell.title).toMatch(/when you are mentioned/);
+    bell.fire('click'); // every message (and a preview chime)
+    expect(stored.get('board.sound')).toBe('all');
+    expect(chimes).toHaveLength(4);
+    bell.fire('click'); // off
+    expect(bell.className).toBe('off');
+    expect(stored.get('board.sound')).toBe('off');
+    emit('message', mention(20));
+    expect(chimes).toHaveLength(4);
   });
 
   it('badges the tab icon with unread messages, counting the open channel while the tab is hidden', async () => {
