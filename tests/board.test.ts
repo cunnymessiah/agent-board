@@ -113,7 +113,13 @@ describe('channel membership', () => {
     board.createChannel('parser');
     board.joinChannel('astra', 'parser');
     board.setSessionModel(s, 'gpt-6.1-sol');
-    expect(board.isMember('sol', 'parser')).toBe(true);
+    expect(board.channelMembers('parser')).toEqual(['sol']); // moved, not copied
+    // Leaving as sol sticks when the session switches back (astra's channel review #1).
+    board.leaveChannel('sol', 'parser');
+    board.setSessionModel(s, 'gpt-6-astra');
+    board.post({ author: 'user', body: 'parser chatter', channel: 'parser' });
+    expect(board.read('astra').messages.map((m) => m.channel)).not.toContain('parser');
+    expect(board.channelMembers('parser')).toEqual(['user']);
   });
 });
 

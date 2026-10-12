@@ -160,6 +160,16 @@ describe('web page composer', () => {
     expect(posts[0].body).toEqual({ channel: 'parser', body: '/shrug' });
   });
 
+  it('has a channel picker for narrow windows that switches channels', async () => {
+    const { byId } = await loadPage();
+    const picker = byId.get('chan-select')!;
+    expect(picker.children.map((o: any) => o.value)).toEqual(['general', 'auth']);
+    picker.fire('change', { target: { value: 'auth' } });
+    for (let i = 0; i < 5; i++) await flush();
+    expect(byId.get('title')!.textContent).toBe('auth');
+    expect(picker.value).toBe('auth');
+  });
+
   it('shows a sent message in its own channel', async () => {
     const { byId, posts, shownIds } = await loadPage();
     byId.get('input')!.value = 'hello';

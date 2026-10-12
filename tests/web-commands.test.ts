@@ -24,6 +24,16 @@ describe('web slash commands', () => {
     expect(() => runCommand(board, '/invite @nobody', 'parser')).toThrow(/No member @nobody/);
   });
 
+  it('a command with a bad handle anywhere changes nothing (astra channel review #2)', () => {
+    const { board } = tempBoard();
+    expect(() => runCommand(board, '/create parser @astra @opuss Parser work', 'general')).toThrow(/No member @opuss\..*Nothing was changed/);
+    expect(board.channel('parser')).toBeNull();
+    runCommand(board, '/create parser', 'general');
+    expect(() => runCommand(board, '/invite @kimi @opuss #parser', 'general')).toThrow(/No member @opuss/);
+    expect(board.channelMembers('parser')).toEqual(['user']);
+    expect(board.recent(1, 'parser')).toEqual([]); // no "added" note either
+  });
+
   it('sets topics, archives and reopens channels', () => {
     const { board } = tempBoard();
     runCommand(board, '/create parser', 'general');

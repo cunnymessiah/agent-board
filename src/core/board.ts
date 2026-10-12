@@ -539,9 +539,13 @@ export class Board {
          ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`,
       )
       .run(to, from);
+    // Channels move rather than copy: the old handle keeping them would bring a
+    // channel this session left back the moment it switched to that model again
+    // (astra's channel review #1). Callers only move an inbox nobody else holds.
     this.db
       .prepare('INSERT OR IGNORE INTO channel_members (channel, handle, joined) SELECT channel, ?, joined FROM channel_members WHERE handle = ?')
       .run(to, from);
+    this.db.prepare('DELETE FROM channel_members WHERE handle = ?').run(from);
   }
 
   /**
@@ -607,7 +611,6 @@ export class Board {
       if (!this.sessions().some((x) => x.handle === from)) {
         this.moveInbox(from, to);
         this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(from);
-        this.db.prepare('DELETE FROM channel_members WHERE handle = ?').run(from);
       }
       if (live.length) this.system(`${from} is now ${to} (renamed in handles.json).`);
       return { from, to };

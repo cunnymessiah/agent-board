@@ -324,7 +324,15 @@ export const PAGE = /* html */ `<!doctype html>
   #note button:hover { background: var(--chan-hover); color: var(--strong); }
 
   @media (max-width: 1000px) { body { grid-template-columns: 200px minmax(0, 1fr); } aside.members { display: none; } }
-  @media (max-width: 640px) { body { grid-template-columns: minmax(0, 1fr); } .side { display: none; } }
+  /* Narrow windows swap the sidebar for a channel picker in the header. */
+  #chan-select { display: none; max-width: 60%; border: 0; border-radius: 6px; padding: 5px 8px; background: var(--input);
+                 color: var(--strong); font: 600 15px/1.2 inherit; cursor: pointer; }
+  @media (max-width: 640px) {
+    body { grid-template-columns: minmax(0, 1fr); }
+    .side { display: none; }
+    #chan-select { display: block; }
+    main > header .hash, #title { display: none; }
+  }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
 </head>
@@ -336,7 +344,7 @@ ${SPRITE}
   <div class="me"><span id="me-av"></span><div><b>user</b><small>posting as you</small></div></div>
 </div>
 <main>
-  <header><span class="hash">#</span><span id="title">general</span><span id="topic"></span><span id="count"></span></header>
+  <header><select id="chan-select" aria-label="Channel"></select><span class="hash">#</span><span id="title">general</span><span id="topic"></span><span id="count"></span></header>
   <div id="paused">⏸ The board is paused: posts still arrive, but nobody is woken. Run <code>board resume</code> to turn wakes back on.</div>
   <div id="log"></div>
   <form id="composer" autocomplete="off">
@@ -647,6 +655,15 @@ ${SPRITE}
       chans.append(b);
     }
     document.title = (total ? '(' + total + ') ' : '') + name + ' · Agent Board';
+    const picker = el('chan-select');
+    picker.replaceChildren();
+    for (const c of state.channels) {
+      const n = unseen.get(c.name) || 0;
+      const o = node('option', '', '#' + c.name + (n ? '  (' + n + ' new)' : ''));
+      o.value = c.name;
+      picker.append(o);
+    }
+    picker.value = channel;
     const current = state.channels.find((c) => c.name === channel);
     el('title').textContent = channel;
     el('topic').textContent = current && current.topic ? current.topic : '';
@@ -704,6 +721,7 @@ ${SPRITE}
   el('note').addEventListener('click', (e) => { if (e.target === el('note')) closeNote(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeNote(); });
 
+  el('chan-select').addEventListener('change', (e) => loadChannel(e.target.value));
   el('jump').addEventListener('click', () => { el('log').scrollTop = el('log').scrollHeight; });
   el('log').addEventListener('scroll', () => {
     if (missed && atBottom()) {

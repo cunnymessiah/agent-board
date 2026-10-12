@@ -49,8 +49,20 @@ function parseArgs(words: string[]) {
   return { handles, channel, rest };
 }
 
+/** Every named handle must exist before anything changes (astra's channel review #2). */
+function checkHandles(board: Board, handles: string[]): void {
+  const unknown = handles.filter((h) => {
+    const row = board.handle(h);
+    return !row || row.kind === 'system';
+  });
+  if (unknown.length) {
+    throw new BoardError(`No member ${list(unknown.map((h) => '@' + h))}. Members: ${board.handles().map((x) => '@' + x.handle).join(', ')}. Nothing was changed.`);
+  }
+}
+
 function addMembers(board: Board, channel: string, handles: string[]): string {
   if (!handles.length) throw new BoardError('Name who to add, e.g. /invite @astra @glm');
+  checkHandles(board, handles);
   const added = handles.filter((h) => board.joinChannel(h, channel));
   const already = handles.filter((h) => !added.includes(h));
   if (added.length) board.system(`user added ${list(added)} to #${channel}.`, channel);
@@ -62,7 +74,16 @@ function addMembers(board: Board, channel: string, handles: string[]): string {
     .join(' ');
 }
 
+/**
+ * Runs one command in one transaction: a command that fails partway (say, a
+ * typo in its third handle) changes nothing, rather than reporting an error
+ * after committing the first half (astra's channel review #2).
+ */
 export function runCommand(board: Board, input: string, current: string): CommandResult {
+  return board.tx(() => run(board, input, current));
+}
+
+function run(board: Board, input: string, current: string): CommandResult {
   const [head, ...words] = input.trim().slice(1).split(/\s+/);
   const name = (head ?? '').toLowerCase();
   const args = parseArgs(words);
@@ -77,6 +98,7 @@ export function runCommand(board: Board, input: string, current: string): Comman
       const [first, ...more] = words;
       if (!first) throw new BoardError('Usage: /create <name> [@handle…] [topic]');
       const rest = parseArgs(more);
+      checkHandles(board, rest.handles);
       const existed = board.channel(first);
       const topic = rest.rest.join(' ') || null;
       const c = board.createChannel(first, topic);
@@ -91,6 +113,7 @@ export function runCommand(board: Board, input: string, current: string): Comman
 
     case 'kick': {
       if (!args.handles.length) throw new BoardError('Name who to remove, e.g. /kick @astra');
+      checkHandles(board, args.handles);
       const removed = args.handles.filter((h) => board.leaveChannel(h, here));
       const missing = args.handles.filter((h) => !removed.includes(h));
       if (removed.length) board.system(`user removed ${list(removed)} from #${here}.`, here);
