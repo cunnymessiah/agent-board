@@ -69,6 +69,8 @@ describe('MCP server', () => {
     await call(opus, 'board_post', { body: '@astra please verify commit 7c0d5f1' });
     await call(astra, 'board_read');
     await call(opus, 'board_post', { body: 'Correction: the commit is b0271fa, not 7c0d5f1.' });
+    // A failing lookup must not consume the preview (astra's review of 6a9054c).
+    expect(await call(astra, 'board_who', { handle: 'opuss' })).toMatchObject({ isError: true });
     const astraWho = await call(astra, 'board_who', { handle: 'opus' });
     expect(astraWho.text).toMatch(/New since your last read \(1\):\n#\d+ .* opus: Correction: the commit is b0271fa, not 7c0d5f1\.$/);
     // Shown in full, so it counts as read: no board_read prompt, and no repeat.

@@ -299,9 +299,11 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         } catch {
           handle = undefined;
         }
-        const peek = handle ? unreadPeek(b, handle) : '';
-        if (target) return ok(formatProfile(b, target, handle) + peek);
-        return ok(formatWho(b, b.who(), handle) + peek);
+        // Build the answer first: the preview marks what it shows as read, so it
+        // must only run once nothing can fail (an unknown handle used to consume
+        // an unread mention and cancel its wake; astra's review of 6a9054c).
+        const answer = target ? formatProfile(b, target, handle) : formatWho(b, b.who(), handle);
+        return ok(answer + (handle ? unreadPeek(b, handle) : ''));
       } catch (e) {
         return fail(e);
       }
