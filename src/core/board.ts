@@ -67,6 +67,14 @@ export interface ChannelRow {
   archived: number;
 }
 
+export interface StandbyRow {
+  harness: string;
+  mcpPid: number;
+  harnessPid: number;
+  cwd: string;
+  since: number;
+}
+
 export interface PostTarget {
   handle: string;
   status: DeliveryStatus;
@@ -289,6 +297,64 @@ export class Board {
 
   deleteSession(sessionId: string): void {
     this.db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
+  }
+
+  /** A session coming back (resumed, or reopened after going offline): its new harness process and start time. */
+  restartSession(sessionId: string, harnessPid: number | null): void {
+    const now = this.now();
+    this.db.prepare('UPDATE sessions SET harness_pid = ?, started = ?, updated = ? WHERE session_id = ?').run(harnessPid, now, now, sessionId);
+  }
+
+  // --- standby: a harness that is open but has no session yet ---------------
+
+  /**
+   * Records (or with null, clears) a board MCP server that runs without a session.
+   * Codex starts the server when it opens, but after /new, /clear or a resume it
+   * creates or picks the thread only at the first prompt, so until then there is
+   * nothing to register or wake.
+   */
+  setStandby(mcpPid: number, info: { harness: string; harnessPid: number; cwd: string } | null): void {
+    const key = `standby:${mcpPid}`;
+    if (!info) return this.setMeta(key, null);
+    if (!this.getMeta(key)) this.setMeta(key, JSON.stringify({ ...info, since: this.now() }));
+  }
+
+  /**
+   * Harnesses open without a session: their MCP server runs and no live session of
+   * that harness process has joined yet. Entries of exited servers are dropped.
+   */
+  standby(): StandbyRow[] {
+    const live = this.liveSessions();
+    const out: StandbyRow[] = [];
+    for (const row of this.db.prepare("SELECT key, value FROM meta WHERE key LIKE 'standby:%'").all() as { key: string; value: string }[]) {
+      const mcpPid = Number(row.key.slice('standby:'.length));
+      if (!pidAlive(mcpPid)) {
+        this.setMeta(row.key, null);
+        continue;
+      }
+      const info = JSON.parse(row.value) as Omit<StandbyRow, 'mcpPid'>;
+      const joined = live.some((s) => s.mcp_pid === mcpPid || (s.harness === info.harness && s.harness_pid === info.harnessPid));
+      if (!joined) out.push({ mcpPid, ...info });
+    }
+    return out.sort((a, b) => a.since - b.since);
+  }
+
+  /**
+   * The session a hook registered for the harness process `harnessPid` since
+   * `since`, if exactly one is live and no other MCP server serves it. A board
+   * MCP server that started without a session uses this to find its own once the
+   * first prompt arrives. Requiring the session to start after the server keeps
+   * a later server of the same process (a subagent thread's) from taking it.
+   */
+  sessionStartedUnder(harness: string, harnessPid: number, since: number, mcpPid: number): SessionRow | null {
+    const matches = this.liveSessions().filter(
+      (s) =>
+        s.harness === harness &&
+        s.harness_pid === harnessPid &&
+        s.started >= since &&
+        (s.mcp_pid === null || s.mcp_pid === mcpPid || !pidAlive(s.mcp_pid)),
+    );
+    return matches.length === 1 ? matches[0] : null;
   }
 
   private heldByOther(handle: string, sessionId: string): boolean {

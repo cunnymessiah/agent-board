@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { CodexThread, CodexTurn } from '../src/adapters/codex-client.ts';
 import { INSTRUCTION_BLOCK, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
-import { Board, pidAlive, resolveRoom } from '../src/core/index.ts';
+import { Board, formatWho, pidAlive, resolveRoom } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
 import { claimedElsewhere, discoverThread, registerThread, threadCreatedMs } from '../src/mcp/codex-session.ts';
 import { type CodexApi, DaemonCodexApi, runWaker } from '../src/waker/index.ts';
@@ -367,6 +367,73 @@ describe('Codex thread discovery (MCP server startup)', () => {
       expect(b.session('th-a')).toMatchObject({ handle: 'astra', state: 'idle' });
       expect(second).toMatchObject({ handle: 'astra-2' });
       expect(b.liveSessions().map((x) => x.handle).sort()).toEqual(['astra', 'astra-2']);
+    } finally {
+      b.close();
+    }
+  });
+});
+
+describe('standby: Codex open without a thread (after /new, /clear or a resume)', () => {
+  const codexPid = 4242; // the codex.exe both the MCP server and the hooks run under
+  const dead = 2 ** 22 + 13;
+
+  it('shows the open harness until a session joins under its Codex process', () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      b.setStandby(process.pid, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root });
+      expect(b.standby()).toMatchObject([{ harness: 'codex', mcpPid: process.pid, harnessPid: codexPid }]);
+      expect(formatWho(b, b.who())).toMatch(/Codex open since \d+s ago, waiting for its first prompt/);
+      // The first prompt's hook registers the new thread under the same Codex process.
+      b.registerSession({ sessionId: 'th-new', harness: 'codex', model: 'gpt-6-astra', harnessPid: codexPid, state: 'working' });
+      expect(b.standby()).toEqual([]);
+      expect(formatWho(b, b.who())).not.toContain('Codex open');
+    } finally {
+      b.close();
+    }
+  });
+
+  it('drops the entry of an MCP server that exited', () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      b.setStandby(dead, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root });
+      expect(b.standby()).toEqual([]);
+      expect(b.getMeta(`standby:${dead}`)).toBeNull();
+    } finally {
+      b.close();
+    }
+  });
+
+  it('lets the waiting MCP server find the session the hook registered, but nobody else', () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      const serverStart = Date.now() - 1000;
+      b.registerSession({ sessionId: 'th-new', harness: 'codex', model: 'gpt-6-astra', harnessPid: codexPid, state: 'working' });
+      expect(b.sessionStartedUnder('codex', codexPid, serverStart, process.pid)?.session_id).toBe('th-new');
+      // A server started after the session (a subagent thread's) must not take it.
+      expect(b.sessionStartedUnder('codex', codexPid, Date.now() + 1000, process.pid)).toBeNull();
+      // Nor may anyone take a session another live MCP server serves.
+      b.linkMcp('th-new', process.ppid);
+      expect(b.sessionStartedUnder('codex', codexPid, serverStart, process.pid)).toBeNull();
+    } finally {
+      b.close();
+    }
+  });
+
+  it('a resumed thread counts as started again, so the waiting server can find it', () => {
+    const { dir, env, open, start } = setup();
+    start('th-old');
+    sessionEnd({ session_id: 'th-old', cwd: dir }, env);
+    const b = open();
+    try {
+      b.db.prepare('UPDATE sessions SET started = 0').run();
+      const serverStart = Date.now() - 1000;
+      promptSubmit({ session_id: 'th-old', cwd: dir, model: 'gpt-6-astra', prompt: 'carry on' }, env);
+      const s = b.session('th-old')!;
+      expect(s.state).toBe('working');
+      expect(s.started).toBeGreaterThanOrEqual(serverStart);
     } finally {
       b.close();
     }

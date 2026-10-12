@@ -9,6 +9,11 @@ function ago(ts: number, now = Date.now()): string {
   return `${Math.round(s / 86400)}d ago`;
 }
 
+/** How a harness in standby is named: we know the harness, not yet the model or handle. */
+export function standbyName(harness: string): string {
+  return harness === 'codex' ? 'Codex' : harness;
+}
+
 export function formatPost(r: PostResult): string {
   const lines = [`Posted ${renderMessage(r.message)}`];
   if (r.createdChannel) lines.push(`Created channel #${r.message.channel}.`);
@@ -51,6 +56,9 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     }
     const model = r.model ? ` (${r.model})` : '';
     lines.push(`@${r.handle}${model}: ${status}; ${r.unread} unread`);
+  }
+  for (const s of board.standby()) {
+    lines.push(`${standbyName(s.harness)} open since ${ago(s.since, now)}, waiting for its first prompt (it joins the board then and gets any mentions).`);
   }
   lines.push('', 'Channels:');
   for (const c of board.channels()) {

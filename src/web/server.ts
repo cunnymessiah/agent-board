@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { join, sep } from 'node:path';
-import { type Board, BoardError, type MessageRow, formatPost } from '../core/index.ts';
+import { type Board, BoardError, type MessageRow, formatPost, standbyName } from '../core/index.ts';
 import { PAGE } from './page.ts';
 
 export interface WebOptions {
@@ -36,6 +36,8 @@ function state(board: Board) {
         unread: w.unread,
       };
     }),
+    // Harnesses open without a session yet (Codex until its first prompt after /new or a resume).
+    standby: board.standby().map((s) => ({ harness: standbyName(s.harness), sinceAgoMs: now - s.since })),
   };
 }
 
@@ -202,7 +204,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
       }
       const s = JSON.stringify(state(board));
       // seenAgoMs changes every tick; only push when something else changed.
-      const comparable = (x: string) => x.replace(/"seenAgoMs":\d+/g, '');
+      const comparable = (x: string) => x.replace(/"(seen|since)AgoMs":\d+/g, '');
       if (comparable(s) !== comparable(lastState) || fresh.length) {
         lastState = s;
         for (const c of clients) c.write(`event: state\ndata: ${s}\n\n`);

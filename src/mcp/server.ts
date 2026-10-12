@@ -125,7 +125,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const { registerThread } = await import('./codex-session.ts');
     const api = new DaemonCodexApi();
     try {
-      const s = registerThread(b, await api.readThread(threadId), process.pid);
+      const s = registerThread(b, await api.readThread(threadId), process.pid, process.ppid);
       if (!s) return null;
       identity.sessionId = s.session_id;
       if (fromDiscovery) discovered = { id: threadId, created: !existing };
@@ -301,6 +301,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   const markOffline = () => {
     try {
       if (!board) return;
+      board.setStandby(process.pid, null);
       if (board.session(identity.provisionalId)) board.setSessionState(identity.provisionalId, 'offline');
       // Codex runs one board MCP server per thread, so our exit means the thread closed.
       if (harness === 'codex' && identity.sessionId) board.setSessionState(identity.sessionId, 'offline');
@@ -331,8 +332,15 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const supervise = async () => {
       try {
         const b = await getBoard();
-        const mine = identity.sessionId ? b.session(identity.sessionId) : null;
-        if (!mine && attempts++ < 6) {
+        let mine = identity.sessionId ? b.session(identity.sessionId) : null;
+        // After /new, /clear or a resume the thread appears only at the first
+        // prompt, whose hook registers it under our Codex process: link to it.
+        const hooked = mine ? null : b.sessionStartedUnder('codex', process.ppid, startedAt, process.pid);
+        if (hooked) {
+          await adoptCodexThread(b, hooked.session_id);
+          mine = b.session(hooked.session_id);
+          debug('linked-hook-session', { thread: hooked.session_id });
+        } else if (!mine && attempts++ < 6) {
           const api = new DaemonCodexApi();
           try {
             const thread = await discoverThread(api, process.cwd(), startedAt, (id) => claimedElsewhere(b, id, process.pid));
@@ -342,6 +350,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             api.close();
           }
         }
+        // Until we have a thread, show "Codex open, waiting for its first prompt" rather than plain offline.
+        b.setStandby(process.pid, identity.sessionId ? null : { harness, harnessPid: process.ppid, cwd: process.cwd() });
         if (b.liveSessions().some((s) => s.harness === 'codex') && ensureWaker(b)) debug('waker-started', {});
       } catch (e) {
         debug('supervise-error', { error: (e as Error).message });

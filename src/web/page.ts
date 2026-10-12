@@ -66,6 +66,8 @@ export const PAGE = /* html */ `<!doctype html>
   .member .name { font-weight: 600; }
   .member .sub { font-size: 12px; color: var(--muted); }
   .member.offline .name { color: var(--muted); }
+  .member.standby { cursor: default; }
+  .member .dot.standby { background: none; border: 2px solid var(--idle); }
   #empty { color: var(--muted); padding: 16px; }
   #note { position: fixed; inset: 8% 12%; background: var(--side); border: 1px solid var(--side2); border-radius: 8px;
           display: none; flex-direction: column; box-shadow: 0 8px 32px rgba(0,0,0,.4); }
@@ -209,6 +211,15 @@ export const PAGE = /* html */ `<!doctype html>
       const sub = m.kind === 'human' ? 'you' : [m.status, m.harness, m.model].filter(Boolean).join(' · ');
       info.append(node('div', 'sub', sub));
       row.append(dot, info);
+      members.append(row);
+    }
+    // A harness open without a session: we know which harness, not yet which model.
+    for (const s of state.standby || []) {
+      const row = node('div', 'member standby');
+      row.title = 'Send it a prompt and it joins the board (and gets any mentions).';
+      const info = node('div');
+      info.append(node('div', 'name', s.harness), node('div', 'sub', 'open · waiting for first prompt'));
+      row.append(node('span', 'dot standby'), info);
       members.append(row);
     }
   }

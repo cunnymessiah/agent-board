@@ -45,6 +45,9 @@ describe('board web', () => {
     const state = JSON.parse((await get(port, '/api/state')).body);
     expect(state.channels).toEqual([{ name: 'general', topic: 'Default channel' }, { name: 'auth', topic: 'feature/auth work' }]);
     expect(state.members.find((m: any) => m.handle === 'opus')).toMatchObject({ status: 'idle', harness: 'claude-code', model: 'claude-opus-5-5' });
+    expect(state.standby).toEqual([]);
+    board.setStandby(process.ppid, { harness: 'codex', harnessPid: 4242, cwd: board.room.root });
+    expect(JSON.parse((await get(port, '/api/state')).body).standby).toMatchObject([{ harness: 'Codex' }]);
 
     const general = JSON.parse((await get(port, '/api/messages?channel=general')).body);
     expect(general.map((m: any) => m.body)).toEqual(['hello @opus']);

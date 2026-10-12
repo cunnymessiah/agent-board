@@ -58,12 +58,18 @@ export async function discoverThread(
   return candidates.length === 1 && unclaimedInDir === 1 ? candidates[0] : null;
 }
 
-/** Registers a Codex thread as a live board session served by this MCP process. */
-export function registerThread(board: Board, thread: CodexThread, mcpPid: number): SessionRow | null {
+/**
+ * Registers a Codex thread as a live board session served by this MCP process.
+ * `harnessPid` is the Codex process (our parent), recorded as the hooks do.
+ */
+export function registerThread(board: Board, thread: CodexThread, mcpPid: number, harnessPid: number | null = null): SessionRow | null {
   const existing = board.session(thread.id);
   if (existing) {
     if (existing.mcp_pid !== mcpPid) board.linkMcp(thread.id, mcpPid);
-    if (existing.state === 'offline') board.setSessionState(thread.id, 'idle');
+    if (existing.state === 'offline') {
+      board.restartSession(thread.id, harnessPid ?? existing.harness_pid);
+      board.setSessionState(thread.id, 'idle');
+    }
     if (thread.model) board.setSessionModel(thread.id, thread.model);
     return board.session(thread.id);
   }
@@ -75,6 +81,7 @@ export function registerThread(board: Board, thread: CodexThread, mcpPid: number
       harness: 'codex',
       model: thread.model,
       cwd: thread.cwd,
+      harnessPid,
       mcpPid,
       state: thread.status.type === 'active' ? 'working' : 'idle',
     });
