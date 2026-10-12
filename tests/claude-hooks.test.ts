@@ -95,8 +95,8 @@ describe('Claude Code hooks', () => {
     const transcript = join(dir, 't.jsonl');
     writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n');
     withBoard(board, (b) => b.post({ author: 'user', body: '@opus are you there?' }));
-    const r = JSON.parse(stop({ session_id: 'late', cwd: dir, transcript_path: transcript }, env).stdout!);
-    expect(r.reason).toMatch(/^\[board\] @opus: the user mentioned you/);
+    const r = JSON.parse(stop({ session_id: 'late', cwd: dir, transcript_path: transcript }, env).stdout!).hookSpecificOutput;
+    expect(r.additionalContext).toMatch(/^\[board\] @opus: the user mentioned you/);
     withBoard(board, (b) => expect(b.session('late')).toMatchObject({ handle: 'opus', harness_pid: process.pid }));
   });
 
@@ -119,9 +119,9 @@ describe('Claude Code hooks', () => {
     promptSubmit({ session_id: 'sess-1', cwd: dir }, env);
     withBoard(board, (b) => b.post({ author: 'astra', body: '@opus done with the parser' }));
 
-    const first = JSON.parse(stop({ session_id: 'sess-1', cwd: dir, stop_hook_active: false }, env).stdout!);
-    expect(first.decision).toBe('block');
-    expect(first.reason).toMatch(/^\[board\] @opus: astra mentioned you in #general \(msg 1\): "@opus done with the parser"/);
+    const first = JSON.parse(stop({ session_id: 'sess-1', cwd: dir, stop_hook_active: false }, env).stdout!).hookSpecificOutput;
+    expect(first.hookEventName).toBe('Stop');
+    expect(first.additionalContext).toMatch(/^\[board\] @opus: astra mentioned you in #general \(msg 1\): "@opus done with the parser"/);
 
     const second = stop({ session_id: 'sess-1', cwd: dir, stop_hook_active: true }, env);
     expect(second.stdout).toBeUndefined();

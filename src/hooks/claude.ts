@@ -155,7 +155,9 @@ export function stop(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.en
     if (!s) return ok();
     const items = board.claimWakes(s.handle, 'stop-hook');
     if (items.length) {
-      return ok(JSON.stringify({ decision: 'block', reason: renderWake(s.handle, items) }));
+      // additionalContext continues the turn like decision:block, but Claude Code
+      // shows it as hook feedback instead of a "blocking error".
+      return ok(context('Stop', renderWake(s.handle, items)));
     }
     board.setSessionState(s.session_id, 'idle');
     return ok();
