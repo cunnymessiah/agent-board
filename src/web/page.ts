@@ -723,13 +723,17 @@ ${SPRITE}
   // the channel) reopens them as they were (astra's edit review #1).
   const drafts = new Map();
 
-  function startEdit(m, row, draft) {
+  // caret: where to put focus. Left out when the user opens the editor (focus at
+  // the end); a redraw restoring a draft passes the selection it had if it was
+  // focused, else null, so it never takes focus from what the user is typing in.
+  function startEdit(m, row, draft, caret) {
     const body = row.querySelector('.body');
     if (!body || row.className.includes(' editing')) return;
     row.className += ' editing';
     body.style.display = 'none';
     const box = node('div', 'edit-box');
     const ta = node('textarea');
+    ta.dataset.edit = String(m.id);
     ta.value = draft === undefined ? m.body : draft;
     drafts.set(m.id, ta.value);
     ta.rows = 1;
@@ -769,8 +773,10 @@ ${SPRITE}
       }
     });
     grow();
+    if (caret === null) return;
     ta.focus();
-    ta.selectionStart = ta.selectionEnd = ta.value.length;
+    ta.selectionStart = caret ? caret.start : ta.value.length;
+    ta.selectionEnd = caret ? caret.end : ta.value.length;
   }
 
   // The newest version seen of each changed message, by id. Changes can arrive
@@ -798,19 +804,28 @@ ${SPRITE}
     return true;
   }
 
-  function restoreDrafts() {
+  // Reopens unsaved edits after a redraw. A draft whose message isn't shown here
+  // (another channel's) waits for it; one whose message was deleted is dropped.
+  function restoreDrafts(focused) {
     for (const [id, text] of drafts) {
       const m = msgs.find((x) => x.id === id);
       const row = m && el('log').querySelector('[data-id="' + id + '"]');
-      if (row) startEdit(m, row, text);
-      else drafts.delete(id);
+      if (row) startEdit(m, row, text, focused && focused.id === id ? focused : null);
+      else if (latest.get(id) && latest.get(id).deleted) drafts.delete(id);
     }
+  }
+
+  // The edit box being typed in, if any, and its selection, to restore after a redraw.
+  function focusedEdit() {
+    const a = typeof document !== 'undefined' ? document.activeElement : null;
+    return a && a.dataset && a.dataset.edit ? { id: Number(a.dataset.edit), start: a.selectionStart, end: a.selectionEnd } : null;
   }
 
   function rerender() {
     const log = el('log');
     const top = log.scrollTop;
     const stick = atBottom();
+    const focused = focusedEdit();
     const list = msgs;
     msgs = [];
     log.replaceChildren();
@@ -818,7 +833,7 @@ ${SPRITE}
     shown = new Set();
     prev = null;
     for (const m of list) append(m, true);
-    restoreDrafts();
+    restoreDrafts(focused);
     log.scrollTop = stick ? log.scrollHeight : top;
   }
 
@@ -911,8 +926,16 @@ ${SPRITE}
     el('input').placeholder = 'Message #' + name + '  ( / for commands)';
     unseen.delete(name);
     renderState();
-    const res = await fetch('/api/messages?channel=' + encodeURIComponent(name));
-    const list = res.ok ? await res.json() : [];
+    let list;
+    try {
+      const res = await fetch('/api/messages?channel=' + encodeURIComponent(name));
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      list = await res.json();
+    } catch (e) {
+      // Keep what is shown; the stream still runs, and a click on the channel retries.
+      if (channel === name) setHint('Could not load #' + name + ' (' + e.message + '). Click the channel to try again.', true);
+      return;
+    }
     if (channel !== name) return; // switched again while this loaded
     // The stream appends this channel's new messages while its history loads;
     // keep those the snapshot is too old to have (sol's project review #3).
@@ -1276,6 +1299,8 @@ ${SPRITE}
       body: JSON.stringify(payload),
     });
     const r = await res.json().catch(() => ({ error: 'Failed (' + res.status + ').' }));
+    // A restarted board web server has a new token; this page still has the old one.
+    if (res.status === 403) return { error: 'The board web server was restarted: reload this page.' };
     return res.ok ? r : Object.assign(r, { error: r.error || 'Failed.' });
   };
 
@@ -1701,7 +1726,8 @@ ${SPRITE}
           hiddenNew++;
           updateBadge();
         }
-      } else if (!counted.has(m.id)) {
+      } else if (!counted.has(m.id) && m.author !== 'user') {
+        // Your own posts (sent from here just before switching, another tab or the CLI) aren't unread.
         counted.add(m.id);
         unseen.set(m.channel, (unseen.get(m.channel) || 0) + 1);
         renderState();

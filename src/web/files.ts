@@ -36,6 +36,10 @@ export function resolveRepoFile(root: string, path: string): string {
   const p = path.trim().replace(/\\/g, '/');
   if (!p || p.includes('\0')) throw new FileError(400, 'Bad path.');
   const full = isAbsolute(p) || /^[A-Za-z]:\//.test(p) ? resolve(p) : resolve(root, p);
+  // Outside the repo as written: refused before touching the disk, so the answer
+  // can't tell whether such a file exists (nor reach out to a //host/share path).
+  const written = relative(resolve(root), full);
+  if (!written || written.startsWith('..') || isAbsolute(written)) throw new FileError(403, `${path} is outside the repo.`);
   if (!existsSync(full)) throw new FileError(404, `No file ${path}.`);
   // The OS's own spelling of both paths: on Windows that fixes case, 8.3 short
   // names and trailing dots, so .GIT or GIT~1 can't pass for something else.

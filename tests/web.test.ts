@@ -80,6 +80,7 @@ describe('board web', () => {
     expect((await get(port, '/notes/review.md')).body).toBe('# Review\nall good');
     expect((await get(port, '/notes/..%2Fsecret.md')).status).toBe(400);
     expect((await get(port, '/notes/missing.md')).status).toBe(404);
+    expect((await get(port, '/notes/%E0%A4%A')).status).toBe(400); // a malformed escape
   });
 
   it('sends no state events while an idle board only ages (astra receipts review #3)', async () => {
@@ -358,14 +359,23 @@ describe('board web files and attachments', () => {
     expect((await file(join(root, 'src', 'a.ts'))).status).toBe(200); // absolute, inside the repo
     expect((await file('shot.png')).headers['content-type']).toBe('image/png');
 
-    expect((await file('../outside.txt')).status).toBe(404);
+    // Outside the repo is refused whether or not the file exists: no probing the disk.
+    expect((await file('../outside.txt')).status).toBe(403);
     expect((await file(join(root, '..'))).status).toBe(403);
+    expect((await file('//nohost.invalid/share/x.txt')).status).toBe(403);
     expect((await file('.git/config')).status).toBe(403);
     // Any case (Windows paths ignore it; elsewhere .GIT simply doesn't exist).
     for (const p of ['.GIT/config', '.Git/CONFIG']) expect((await file(p)).status, p).not.toBe(200);
     expect((await file('blob.dat')).status).toBe(415);
     expect((await file('src/missing.ts')).status).toBe(404);
     expect((await file('src/a.ts', 'wrong-token')).status).toBe(403);
+  });
+
+  it('the page may not be framed by another site', async () => {
+    const { port } = await setup();
+    const page = await raw(port, '/');
+    expect(page.headers['content-security-policy']).toMatch(/frame-ancestors 'none'/);
+    expect(page.headers['x-frame-options']).toBe('DENY');
   });
 
   it('saves attached images under .board/attachments, checking type, content and token', async () => {

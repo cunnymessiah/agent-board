@@ -102,6 +102,7 @@ export function runCommand(board: Board, input: string, current: string): Comman
 }
 
 function run(board: Board, input: string, current: string): CommandResult {
+  if (!input.trim().startsWith('/')) throw new BoardError('Commands start with /. Type /help for the list.');
   const [head, ...words] = input.trim().slice(1).split(/\s+/);
   const name = (head ?? '').toLowerCase();
   const args = parseArgs(words);

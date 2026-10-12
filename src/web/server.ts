@@ -98,7 +98,10 @@ function send(res: ServerResponse, status: number, body: string, type = 'applica
     'content-type': type,
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
-    'content-security-policy': "default-src 'self'; img-src 'self' blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+    // frame-ancestors: no other page may frame this one and steer clicks on it.
+    'content-security-policy':
+      "default-src 'self'; img-src 'self' blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    'x-frame-options': 'DENY',
   });
   res.end(body);
 }
@@ -292,7 +295,12 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
         return send(res, 200, JSON.stringify(board.recent(limit, channel).map(message)));
       }
       if (url.pathname.startsWith('/notes/')) {
-        const name = decodeURIComponent(url.pathname.slice('/notes/'.length));
+        let name = '';
+        try {
+          name = decodeURIComponent(url.pathname.slice('/notes/'.length));
+        } catch {
+          // A malformed escape: a bad name like any other.
+        }
         if (!NOTE_RE.test(name)) return send(res, 400, 'bad note name', 'text/plain');
         const dir = join(board.room.dir, 'notes');
         const path = join(dir, name);

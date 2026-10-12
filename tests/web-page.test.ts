@@ -44,7 +44,11 @@ class El {
   fire(type: string, e: Record<string, unknown> = {}) {
     for (const fn of this.listeners[type] ?? []) fn({ preventDefault() {}, ...e });
   }
-  focus() {}
+  /** The focused element: document.activeElement. */
+  static active: El | null = null;
+  focus() {
+    El.active = this;
+  }
   /** Only the selectors the page uses: `.class` and `[data-id="n"]`. */
   querySelector(sel: string): El | null {
     const id = /^\[data-id="(.+)"\]$/.exec(sel);
@@ -67,6 +71,10 @@ async function loadPage(
     holdHistory?: boolean;
     /** Hold /api/command answers until released. */
     holdCommands?: boolean;
+    /** Every history load after the first fails (a network error). */
+    failHistoryAfterFirst?: boolean;
+    /** POSTs are refused as from a stale token. */
+    forbidPosts?: boolean;
     storageDenied?: boolean;
     state?: Record<string, unknown>;
     receipts?: Record<string, string[]>;
@@ -77,7 +85,11 @@ async function loadPage(
   const heldCommands: (() => void)[] = [];
   let historyLoads = 0;
   const byId = new Map<string, El>();
+  El.active = null;
   const document = {
+    get activeElement() {
+      return El.active;
+    },
     hidden: false,
     title: '',
     getElementById: (id: string) => byId.get(id) ?? byId.set(id, new El('div')).get(id)!,
@@ -119,8 +131,11 @@ async function loadPage(
       return json({ path: '.board/attachments/20261013-031500-ab12-shot.png' });
     }
     if (url.startsWith('/api/receipts?id=')) return json({ seenBy: ((opts.receipts ?? {}) as Record<string, string[]>)[url.split('=')[1]] ?? [] });
+    if (opts.forbidPosts && init?.headers) return Promise.resolve({ ok: false, status: 403, json: async () => ({ error: 'forbidden' }) });
     if (url.startsWith('/api/messages')) {
-      if (!opts.holdHistory || historyLoads++ === 0) return json(history);
+      if (opts.failHistoryAfterFirst && historyLoads++ > 0) return Promise.reject(new TypeError('Failed to fetch'));
+      const wanted = new URL(url, 'http://x').searchParams.get('channel') ?? 'general';
+      if (!opts.holdHistory || historyLoads++ === 0) return json(history.filter((m: any) => (m.channel ?? 'general') === wanted));
       return new Promise((resolve) => heldHistory.push(() => resolve(json([]))));
     }
     if (url === '/api/edit' || url === '/api/delete') {
@@ -268,6 +283,29 @@ describe('web page messages', () => {
     ta().fire('input');
     emit('change', { ...msg(2, 'user', 'second (edited elsewhere)', 1_010_000), rev: 8, edited: 9 });
     expect(row(2).querySelector('.body')!.textContent).toBe('second (edited elsewhere)(edited)');
+    expect(ta().value).toBe('first, half-typed fix');
+  });
+
+  it('a redraw restores an open edit where it was, and never takes focus from what you are typing in', async () => {
+    const { byId, emit, channelButton } = await loadPage([msg(1, 'user', 'first'), msg(2, 'user', 'second', 1_010_000)]);
+    const row = (id: number) => byId.get('log')!.querySelector(`[data-id="${id}"]`)!;
+    const ta = () => row(1).querySelector('.edit-box')!.elements().find((e) => e.tag === 'textarea')!;
+    row(1).elements().find((e) => e.title === 'Edit')!.fire('click');
+    ta().value = 'first, half-typed fix';
+    ta().fire('input');
+    ta().selectionStart = ta().selectionEnd = 5; // the caret, mid-text
+    emit('change', { ...msg(2, 'user', 'second v2', 1_010_000), rev: 8, edited: 9 });
+    expect(El.active).toBe(ta()); // still the edit box, caret where it was
+    expect([ta().selectionStart, ta().selectionEnd]).toEqual([5, 5]);
+    byId.get('input')!.focus(); // now typing a new message
+    emit('change', { ...msg(2, 'user', 'second v3', 1_010_000), rev: 9, edited: 10 });
+    expect(El.active).toBe(byId.get('input'));
+    expect(ta().value).toBe('first, half-typed fix');
+    // A glance at another channel keeps the draft for when you come back.
+    channelButton('auth').fire('click');
+    for (let i = 0; i < 5; i++) await flush();
+    channelButton('general').fire('click');
+    for (let i = 0; i < 5; i++) await flush();
     expect(ta().value).toBe('first, half-typed fix');
   });
 
@@ -472,6 +510,32 @@ describe('web page composer', () => {
     byId.get('input')!.value = '//shrug';
     byId.get('input')!.fire('keydown', { key: 'Enter' });
     expect(posts[0].body).toEqual({ channel: 'parser', body: '/shrug' });
+  });
+
+  it("doesn't count your own posts as unread in another channel", async () => {
+    const { byId, emit } = await loadPage();
+    emit('message', { id: 3, ts: 0, channel: 'auth', author: 'user', kind: 'chat', viaSubagent: false, body: 'from the CLI', mentions: [] });
+    expect(byId.get('favicon')!.href).toBe('/favicon.svg');
+    emit('message', { id: 4, ts: 0, channel: 'auth', author: 'astra', kind: 'chat', viaSubagent: false, body: 'hi', mentions: [] });
+    expect(byId.get('favicon')!.href).toBe('/favicon.svg?n=1');
+  });
+
+  it('a history load that fails keeps the stream running and says so', async () => {
+    const { byId, emit, shownIds, channelButton } = await loadPage([], { failHistoryAfterFirst: true });
+    channelButton('auth').fire('click');
+    for (let i = 0; i < 5; i++) await flush();
+    expect(byId.get('hint')!.textContent).toMatch(/Could not load #auth/);
+    emit('message', { id: 5, ts: 0, channel: 'auth', author: 'astra', kind: 'chat', viaSubagent: false, body: 'live', mentions: [] });
+    expect(shownIds()).toEqual(['5']);
+  });
+
+  it('tells you to reload when the server was restarted and the token changed', async () => {
+    const { byId, posts } = await loadPage([], { forbidPosts: true });
+    byId.get('input')!.value = 'hello';
+    byId.get('input')!.fire('keydown', { key: 'Enter' });
+    for (let i = 0; i < 5; i++) await flush();
+    expect(posts).toEqual([]);
+    expect(byId.get('hint')!.textContent).toMatch(/restarted: reload this page/);
   });
 
   it('lifts and restores the agent ping cap from the button by the bell, with a banner while lifted', async () => {

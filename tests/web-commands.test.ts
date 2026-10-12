@@ -97,5 +97,7 @@ describe('web slash commands', () => {
     const help = runCommand(board, '/help', 'general').text;
     for (const c of COMMANDS) expect(help).toContain('/' + c.name);
     expect(() => runCommand(board, '/frobnicate', 'general')).toThrow(/Unknown command \/frobnicate/);
+    expect(() => runCommand(board, 'xpause', 'general')).toThrow(/Commands start with \//);
+    expect(board.paused).toBe(false);
   });
 });
