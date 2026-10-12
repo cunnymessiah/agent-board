@@ -88,12 +88,42 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     return s.handle;
   }
 
+  type CallExtra = { _meta?: Record<string, unknown> } | undefined;
+
+  /** Codex tags every tool call with the calling thread: `_meta['x-codex-turn-metadata'].session_id`. */
+  function codexThreadOf(extra: CallExtra): string | null {
+    const meta = extra?._meta?.['x-codex-turn-metadata'] as { session_id?: unknown } | undefined;
+    return typeof meta?.session_id === 'string' ? meta.session_id : null;
+  }
+
+  /** Registers (or relinks) a Codex thread as this server's session, reading it from the daemon. */
+  async function adoptCodexThread(b: Board, threadId: string): Promise<string | null> {
+    const existing = b.session(threadId);
+    if (existing && existing.state !== 'offline') {
+      if (existing.mcp_pid !== process.pid) b.linkMcp(threadId, process.pid);
+      identity.sessionId = threadId;
+      return existing.handle;
+    }
+    const { DaemonCodexApi } = await import('../waker/index.ts');
+    const { registerThread } = await import('./codex-session.ts');
+    const api = new DaemonCodexApi();
+    try {
+      const s = registerThread(b, await api.readThread(threadId), process.pid);
+      if (!s) return null;
+      identity.sessionId = s.session_id;
+      debug('adopted', { thread: threadId, handle: s.handle });
+      return s.handle;
+    } finally {
+      api.close();
+    }
+  }
+
   /**
    * Resolves this session's handle on every call, so a model switch or a new
    * harness session (after /clear) takes effect at once. Throws an error telling
    * the agent to call board_join when nothing identifies it.
    */
-  async function me(): Promise<{ board: Board; handle: string }> {
+  async function me(extra?: CallExtra): Promise<{ board: Board; handle: string }> {
     const b = await getBoard();
     if (env.BOARD_AGENT || env.BOARD_MODEL) {
       const existing = b.session(identity.provisionalId);
@@ -110,8 +140,21 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       identity.sessionId = s.session_id;
       return { board: b, handle: s.handle };
     }
-    const linked = linkHookSession(b);
-    if (linked) return { board: b, handle: linked };
+    if (harness === 'codex') {
+      // The daemon hosts every Codex thread, so its pid can't tell threads
+      // apart; use the thread id Codex attaches to the call, or the one this
+      // server discovered at startup.
+      const thread = codexThreadOf(extra);
+      if (thread) {
+        const handle = await adoptCodexThread(b, thread);
+        if (handle) return { board: b, handle };
+      }
+      const known = identity.sessionId ? b.session(identity.sessionId) : null;
+      if (known && known.state !== 'offline') return { board: b, handle: known.handle };
+    } else {
+      const linked = linkHookSession(b);
+      if (linked) return { board: b, handle: linked };
+    }
     const provisional = b.session(identity.provisionalId);
     if (provisional) {
       identity.sessionId = provisional.session_id;
@@ -146,7 +189,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     async ({ body, channel, create_channel }, extra) => {
       try {
         debugCall('board_post', extra);
-        const { board: b, handle } = await me();
+        const { board: b, handle } = await me(extra);
         return ok(formatPost(b.post({ author: handle, body, channel, createChannel: create_channel })));
       } catch (e) {
         return fail(e);
@@ -169,7 +212,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     async ({ channel, unread_only, limit }, extra) => {
       try {
         debugCall('board_read', extra);
-        const { board: b, handle } = await me();
+        const { board: b, handle } = await me(extra);
         const unreadOnly = unread_only ?? true;
         return ok(formatRead(b.read(handle, { channel, unreadOnly, limit }), { unreadOnly }));
       } catch (e) {
@@ -185,12 +228,12 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       description: 'List handles with their model, harness, whether they are working, idle or offline, and unread counts; plus the channel list.',
       inputSchema: {},
     },
-    async () => {
+    async (_args, extra) => {
       try {
         const b = await getBoard();
         let handle: string | undefined;
         try {
-          handle = (await me()).handle;
+          handle = (await me(extra)).handle;
         } catch {
           handle = undefined;
         }
@@ -210,10 +253,12 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         model: z.string().describe('Your model id, for example claude-opus-5-5 or gpt-6-astra.'),
       },
     },
-    async ({ model }) => {
+    async ({ model }, extra) => {
       try {
         const b = await getBoard();
-        linkHookSession(b);
+        const thread = harness === 'codex' ? codexThreadOf(extra) : null;
+        if (thread) await adoptCodexThread(b, thread).catch(() => null);
+        else if (harness !== 'codex') linkHookSession(b);
         const existing = identity.sessionId ? b.session(identity.sessionId) : null;
         let handle: string;
         let note = '';
@@ -239,7 +284,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     try {
       if (!board) return;
       if (board.session(identity.provisionalId)) board.setSessionState(identity.provisionalId, 'offline');
-      if (identity.sessionId && identity.sessionId !== identity.provisionalId) {
+      // Codex runs one board MCP server per thread, so our exit means the thread closed.
+      if (harness === 'codex' && identity.sessionId) board.setSessionState(identity.sessionId, 'offline');
+      else if (identity.sessionId && identity.sessionId !== identity.provisionalId) {
         board.db.prepare('UPDATE sessions SET mcp_pid = NULL WHERE session_id = ? AND mcp_pid = ?').run(identity.sessionId, process.pid);
       }
     } catch {
@@ -252,21 +299,41 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   }
   process.stdin.on('close', () => process.exit(0));
 
-  // For Codex this server supervises the room's waker: it is the one long-lived
-  // process per Codex session (hooks can't host it; see hooks/codex.ts). Check at
-  // startup and every 30 s while Codex sessions are live, since the waker exits
-  // after 10 idle minutes.
+  // For Codex this server registers its thread and supervises the room's waker.
+  // Codex starts it together with the thread but runs SessionStart only at the
+  // first prompt, so without this an idle new session couldn't be woken. It is
+  // also the one long-lived process per Codex session (hooks can't host the
+  // waker; see hooks/codex.ts). Re-checked every 30 s: the waker exits after 10
+  // idle minutes.
   if (harness === 'codex' && !env.BOARD_NO_WAKER) {
-    const { ensureWaker } = await import('../waker/index.ts');
+    const startedAt = Date.now();
+    const { DaemonCodexApi, ensureWaker } = await import('../waker/index.ts');
+    const { discoverThread } = await import('./codex-session.ts');
+    let attempts = 0;
     const supervise = async () => {
       try {
         const b = await getBoard();
+        const mine = identity.sessionId ? b.session(identity.sessionId) : null;
+        if (!mine && attempts++ < 6) {
+          const api = new DaemonCodexApi();
+          try {
+            const thread = await discoverThread(api, process.cwd(), startedAt);
+            if (thread) await adoptCodexThread(b, thread.id);
+            else debug('discover', { found: null, attempt: attempts });
+          } finally {
+            api.close();
+          }
+        }
         if (b.liveSessions().some((s) => s.harness === 'codex') && ensureWaker(b)) debug('waker-started', {});
-      } catch {
-        // Try again on the next tick.
+      } catch (e) {
+        debug('supervise-error', { error: (e as Error).message });
       }
     };
-    server.server.oninitialized = () => void supervise();
+    server.server.oninitialized = () => {
+      void supervise();
+      // Codex may create the thread just after starting us; look again soon.
+      setTimeout(() => void supervise(), 5000).unref();
+    };
     setInterval(supervise, 30_000).unref();
   }
 

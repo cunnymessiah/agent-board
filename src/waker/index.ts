@@ -31,6 +31,11 @@ export class DaemonCodexApi implements CodexApi {
     return c;
   }
 
+  async listLoaded(): Promise<string[]> {
+    const r = await (await this.conn()).request('thread/loaded/list', {});
+    return r.data;
+  }
+
   async readThread(threadId: string): Promise<CodexThread> {
     const r = await (await this.conn()).request('thread/read', { threadId });
     return r.thread;

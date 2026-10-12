@@ -5,6 +5,7 @@ import type { CodexThread, CodexTurn } from '../src/adapters/codex-client.ts';
 import { installCodex } from '../src/cli/setup.ts';
 import { Board, resolveRoom } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
+import { discoverThread, registerThread, threadCreatedMs } from '../src/mcp/codex-session.ts';
 import { type CodexApi, runWaker } from '../src/waker/index.ts';
 import { tempDir } from './helpers.ts';
 
@@ -269,5 +270,51 @@ describe('board init --codex', () => {
     expect(stopCmds).toHaveLength(2);
     expect(stopCmds[1]).toMatch(/index\.ts" hook codex stop$/);
     expect(r.mcpCommand).toMatch(/^codex mcp add board --env BOARD_HARNESS=codex -- node ".*index\.ts" mcp$/);
+  });
+});
+
+describe('Codex thread discovery (MCP server startup)', () => {
+  const uuidAt = (ms: number, tail = '7000-8000-000000000000') => {
+    const hex = ms.toString(16).padStart(12, '0');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${tail}`;
+  };
+  const source = (threads: CodexThread[]) => ({
+    listLoaded: async () => threads.map((t) => t.id),
+    readThread: async (id: string) => threads.find((t) => t.id === id)!,
+  });
+  const thread = (id: string, cwd = 'F:/repo', extra: Partial<CodexThread> = {}): CodexThread => ({
+    id, model: 'gpt-6-astra', cwd, status: { type: 'idle' }, parentThreadId: null, ...extra,
+  });
+
+  it('decodes creation time from a UUIDv7 thread id', () => {
+    expect(new Date(threadCreatedMs('01a12f0c-03fd-7840-99b3-b3797bbfcef0')!).toISOString()).toBe('2026-10-12T07:37:59.037Z');
+  });
+
+  it('picks the thread in our directory created closest to our start', async () => {
+    const t0 = Date.UTC(2026, 9, 12, 7, 37, 59);
+    const mine = thread(uuidAt(t0 - 500));
+    const stale = thread(uuidAt(t0 - 30 * 60_000));
+    const otherRepo = thread(uuidAt(t0 - 100), 'F:/other');
+    const child = thread(uuidAt(t0 - 50), 'F:/repo', { parentThreadId: mine.id });
+    expect((await discoverThread(source([stale, otherRepo, child, mine]), 'f:/repo/', t0))?.id).toBe(mine.id);
+  });
+
+  it('refuses to guess between two threads started together, or when none is recent', async () => {
+    const t0 = Date.UTC(2026, 9, 12, 7, 37, 59);
+    expect(await discoverThread(source([thread(uuidAt(t0 - 300)), thread(uuidAt(t0 + 400, '7000-8000-000000000001'))]), 'F:/repo', t0)).toBeNull();
+    expect(await discoverThread(source([thread(uuidAt(t0 - 5 * 60_000))]), 'F:/repo', t0)).toBeNull();
+  });
+
+  it('registers a discovered thread as a live idle session and supersedes stale ones', () => {
+    const { open, start } = setup();
+    start('th-old');
+    const b = open();
+    try {
+      const s = registerThread(b, thread('th-new', b.room.root), process.pid);
+      expect(s).toMatchObject({ handle: 'astra', harness: 'codex', state: 'idle', mcp_pid: process.pid });
+      expect(b.session('th-old')!.state).toBe('offline');
+    } finally {
+      b.close();
+    }
   });
 });

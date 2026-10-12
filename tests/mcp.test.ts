@@ -25,8 +25,8 @@ async function connect(dir: string, env: Record<string, string>): Promise<Client
   return client;
 }
 
-async function call(client: Client, name: string, args: Record<string, unknown> = {}) {
-  const r = (await client.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean };
+async function call(client: Client, name: string, args: Record<string, unknown> = {}, meta?: Record<string, unknown>) {
+  const r = (await client.callTool({ name, arguments: args, ...(meta ? { _meta: meta } : {}) })) as { content: { text: string }[]; isError?: boolean };
   return { text: r.content.map((c) => c.text).join('\n'), isError: !!r.isError };
 }
 
@@ -92,6 +92,18 @@ describe('MCP server', () => {
     } finally {
       after.close();
     }
+  });
+
+  it('identifies a Codex caller from the thread id Codex attaches to each call', async () => {
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    b.registerSession({ sessionId: 'thread-a', harness: 'codex', model: 'gpt-6-astra', state: 'idle' });
+    b.registerSession({ sessionId: 'thread-b', harness: 'codex', model: 'gpt-6.1-sol', state: 'idle' });
+    b.close();
+    const c = await connect(dir, { BOARD_HARNESS: 'codex' });
+    const as = (thread: string) => ({ 'x-codex-turn-metadata': { session_id: thread, turn_id: 't' } });
+    expect((await call(c, 'board_post', { body: 'from a' }, as('thread-a'))).text).toMatch(/astra: from a/);
+    expect((await call(c, 'board_post', { body: 'from b' }, as('thread-b'))).text).toMatch(/sol: from b/);
   });
 
   it('switches handle with board_join when the model changes', async () => {
