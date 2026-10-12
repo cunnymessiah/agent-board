@@ -96,12 +96,29 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     return typeof meta?.session_id === 'string' ? meta.session_id : null;
   }
 
+  /** The thread adopted by startup discovery, until a tool call confirms or corrects it. */
+  let discovered: { id: string; created: boolean } | null = null;
+
+  /** Undoes a startup adoption that a tool call's metadata showed was wrong (review #1). */
+  function dropWrongDiscovery(b: Board, actual: string): void {
+    if (!discovered || discovered.id === actual) return;
+    const s = b.session(discovered.id);
+    if (s && s.mcp_pid === process.pid) {
+      if (discovered.created) b.deleteSession(discovered.id);
+      else b.db.prepare('UPDATE sessions SET mcp_pid = NULL WHERE session_id = ?').run(discovered.id);
+    }
+    debug('discovery-corrected', { wrong: discovered.id, actual });
+    discovered = null;
+  }
+
   /** Registers (or relinks) a Codex thread as this server's session, reading it from the daemon. */
-  async function adoptCodexThread(b: Board, threadId: string): Promise<string | null> {
+  async function adoptCodexThread(b: Board, threadId: string, fromDiscovery = false): Promise<string | null> {
+    if (!fromDiscovery) dropWrongDiscovery(b, threadId);
     const existing = b.session(threadId);
     if (existing && existing.state !== 'offline') {
       if (existing.mcp_pid !== process.pid) b.linkMcp(threadId, process.pid);
       identity.sessionId = threadId;
+      if (fromDiscovery) discovered = { id: threadId, created: false };
       return existing.handle;
     }
     const { DaemonCodexApi } = await import('../waker/index.ts');
@@ -111,7 +128,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       const s = registerThread(b, await api.readThread(threadId), process.pid);
       if (!s) return null;
       identity.sessionId = s.session_id;
-      debug('adopted', { thread: threadId, handle: s.handle });
+      if (fromDiscovery) discovered = { id: threadId, created: !existing };
+      debug('adopted', { thread: threadId, handle: s.handle, fromDiscovery });
       return s.handle;
     } finally {
       api.close();
@@ -308,7 +326,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   if (harness === 'codex' && !env.BOARD_NO_WAKER) {
     const startedAt = Date.now();
     const { DaemonCodexApi, ensureWaker } = await import('../waker/index.ts');
-    const { discoverThread } = await import('./codex-session.ts');
+    const { claimedElsewhere, discoverThread } = await import('./codex-session.ts');
     let attempts = 0;
     const supervise = async () => {
       try {
@@ -317,8 +335,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         if (!mine && attempts++ < 6) {
           const api = new DaemonCodexApi();
           try {
-            const thread = await discoverThread(api, process.cwd(), startedAt);
-            if (thread) await adoptCodexThread(b, thread.id);
+            const thread = await discoverThread(api, process.cwd(), startedAt, (id) => claimedElsewhere(b, id, process.pid));
+            if (thread) await adoptCodexThread(b, thread.id, true);
             else debug('discover', { found: null, attempt: attempts });
           } finally {
             api.close();

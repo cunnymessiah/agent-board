@@ -250,13 +250,17 @@ export class Board {
 
   /**
    * A session is live unless it was marked offline or the process that proves it
-   * exists has died: the board MCP server if one is linked, else the harness.
+   * exists has died. A running board MCP server proves it. Codex starts one MCP
+   * server per thread, so for Codex a dead one means the thread closed (the
+   * daemon's pid proves nothing: it hosts every thread). Elsewhere the MCP server
+   * can die and reconnect while the harness runs on, so the harness pid decides.
    */
   isLive(s: SessionRow): boolean {
     if (s.state === 'offline') return false;
-    if (s.mcp_pid !== null) return pidAlive(s.mcp_pid);
+    if (s.mcp_pid !== null && pidAlive(s.mcp_pid)) return true;
+    if (s.harness === 'codex') return s.mcp_pid === null;
     if (s.harness_pid !== null) return pidAlive(s.harness_pid);
-    return true;
+    return s.mcp_pid === null;
   }
 
   sessions(): SessionRow[] {
@@ -350,7 +354,7 @@ export class Board {
              state = excluded.state,
              cwd = COALESCE(excluded.cwd, sessions.cwd),
              harness_pid = COALESCE(excluded.harness_pid, sessions.harness_pid),
-             mcp_pid = COALESCE(excluded.mcp_pid, sessions.mcp_pid),
+             mcp_pid = excluded.mcp_pid,
              updated = excluded.updated`,
         )
         .run(
@@ -361,7 +365,9 @@ export class Board {
           input.state ?? existing?.state ?? 'unknown',
           input.cwd ?? null,
           input.harnessPid ?? null,
-          input.mcpPid ?? null,
+          // Keep a linked MCP server only while it is alive: a dead pid left by an
+          // ungraceful exit would otherwise hide a resumed session (review #3).
+          input.mcpPid ?? (existing?.mcp_pid && pidAlive(existing.mcp_pid) ? existing.mcp_pid : null),
           existing?.started ?? t,
           t,
         );
@@ -374,39 +380,73 @@ export class Board {
   }
 
   /**
-   * Records a model change for a live session. When the handle changes, the
-   * session's unread mentions and read positions move to the new handle (it is
-   * the same conversation), unless another live session still holds the old one.
+   * Moves a handle's unread mentions and read positions to another handle. The
+   * destination keeps its own unread mentions: `read` returns every undelivered
+   * mention even behind the cursor, so taking the newer cursor strands nothing.
+   */
+  private moveInbox(from: string, to: string): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO deliveries (message_id, handle, status, via, attempts, updated)
+         SELECT message_id, ?, status, via, attempts, ? FROM deliveries
+         WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')`,
+      )
+      .run(to, this.now(), from);
+    this.db.prepare("DELETE FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')").run(from);
+    this.db
+      .prepare(
+        `INSERT INTO cursors (handle, channel, last_read_id)
+         SELECT ?, channel, last_read_id FROM cursors WHERE handle = ?
+         ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`,
+      )
+      .run(to, from);
+  }
+
+  /**
+   * Records a model for a session and moves it to that model's handle when it
+   * differs: a model switch, or a rename in handles.json. The session's unread
+   * mentions and read positions move with it (it is the same conversation),
+   * unless another live session still holds the old handle.
    */
   setSessionModel(sessionId: string, model: string): { handle: string; previous: string | null } {
     return this.tx(() => {
       const s = this.session(sessionId);
       if (!s) throw new BoardError(`Unknown session ${sessionId}.`);
       const id = normalizeModel(model);
-      if (s.model === id) return { handle: s.handle, previous: null };
+      const mapped = this.handleMap.handleFor(id);
+      // Same model under its mapped handle (or a numbered variant like astra-2): nothing to do.
+      if (s.model === id && s.handle.replace(/-\d+$/, '') === mapped) return { handle: s.handle, previous: null };
       const next = this.handleForModel(id, sessionId);
       this.db.prepare('UPDATE sessions SET model = ?, handle = ?, updated = ? WHERE session_id = ?').run(id, next, this.now(), sessionId);
       if (next === s.handle) return { handle: next, previous: null };
-      if (!this.heldByOther(s.handle, sessionId)) {
-        this.db
-          .prepare(
-            `INSERT OR IGNORE INTO deliveries (message_id, handle, status, via, attempts, updated)
-             SELECT message_id, ?, status, via, attempts, ? FROM deliveries
-             WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')`,
-          )
-          .run(next, this.now(), s.handle);
-        this.db.prepare("DELETE FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')").run(s.handle);
-        this.db
-          .prepare(
-            `INSERT INTO cursors (handle, channel, last_read_id)
-             SELECT ?, channel, last_read_id FROM cursors WHERE handle = ?
-             ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = excluded.last_read_id`,
-          )
-          .run(next, s.handle);
-      }
+      if (!this.heldByOther(s.handle, sessionId)) this.moveInbox(s.handle, next);
       this.system(`${s.handle} is now ${next} in this session (model ${id}).`);
       return { handle: next, previous: s.handle };
     });
+  }
+
+  /**
+   * Renames a model's handle (`board handles set`): updates handles.json, moves
+   * the model's sessions and their unread mentions to the new handle, and drops
+   * the old handle from the roster so nobody can mention a name nobody answers to.
+   */
+  renameModelHandle(model: string, handle: string): { from: string | null; to: string } {
+    const id = normalizeModel(model);
+    const from = this.handleMap.read()[id] ?? null;
+    this.handleMap.set(id, handle);
+    const to = handle.toLowerCase();
+    this.tx(() => {
+      this.syncRoster();
+      if (!from || from === to) return;
+      const live = this.liveSessions().filter((x) => x.handle === from);
+      this.db.prepare('UPDATE sessions SET handle = ? WHERE handle = ? AND model = ?').run(to, from, id);
+      if (!this.sessions().some((x) => x.handle === from)) {
+        this.moveInbox(from, to);
+        this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(from);
+      }
+      if (live.length) this.system(`${from} is now ${to} (renamed in handles.json).`);
+    });
+    return { from, to };
   }
 
   // --- channels -----------------------------------------------------------
@@ -618,11 +658,20 @@ export class Board {
 
   // --- reading ------------------------------------------------------------
 
+  /**
+   * Unread for `$me`: messages after the read cursor in open channels (or in the
+   * channel asked for, even if archived), plus every mention of `$me` not yet
+   * delivered wherever it is, so no mention can become unreadable behind a cursor
+   * or in an archived channel (review #4, #6).
+   */
   private unreadWhere(channel?: string): string {
+    const undelivered = `EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.handle = $me
+      AND d.status IN ('pending', 'sent', 'suppressed'))`;
+    const afterCursor = 'm.id > COALESCE(k.last_read_id, 0)';
     return `FROM messages m
       JOIN channels c ON c.name = m.channel
       LEFT JOIN cursors k ON k.handle = $me AND k.channel = m.channel
-      WHERE c.archived = 0 AND m.author != $me AND m.id > COALESCE(k.last_read_id, 0)
+      WHERE m.author != $me AND (${channel ? afterCursor : `(c.archived = 0 AND ${afterCursor})`} OR ${undelivered})
       ${channel ? 'AND m.channel = $channel' : ''}`;
   }
 
@@ -694,10 +743,20 @@ export class Board {
     return row.n;
   }
 
-  /** Marks other live sessions of `harness` holding `handle` in `cwd` offline: a new session replaced them. */
+  /**
+   * Marks sessions a new one replaced offline: same harness, handle and directory,
+   * and not proven alive by a running MCP server. A peer with a live MCP server is
+   * a second real session and keeps its handle; the newcomer gets a numbered one
+   * (review #2).
+   */
   supersede(sessionId: string, harness: string, handle: string, cwd: string | null): number {
     const stale = this.liveSessions().filter(
-      (s) => s.session_id !== sessionId && s.harness === harness && s.handle === handle && (s.cwd ?? null) === (cwd ?? null),
+      (s) =>
+        s.session_id !== sessionId &&
+        s.harness === harness &&
+        s.handle === handle &&
+        (s.cwd ?? null) === (cwd ?? null) &&
+        !(s.mcp_pid !== null && pidAlive(s.mcp_pid)),
     );
     for (const s of stale) this.setSessionState(s.session_id, 'offline');
     return stale.length;

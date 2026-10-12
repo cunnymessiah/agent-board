@@ -5,7 +5,7 @@ import type { CodexThread, CodexTurn } from '../src/adapters/codex-client.ts';
 import { INSTRUCTION_BLOCK, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
 import { Board, resolveRoom } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
-import { discoverThread, registerThread, threadCreatedMs } from '../src/mcp/codex-session.ts';
+import { claimedElsewhere, discoverThread, registerThread, threadCreatedMs } from '../src/mcp/codex-session.ts';
 import { type CodexApi, runWaker } from '../src/waker/index.ts';
 import { tempDir } from './helpers.ts';
 
@@ -290,29 +290,135 @@ describe('Codex thread discovery (MCP server startup)', () => {
     expect(new Date(threadCreatedMs('01a12f0c-03fd-7840-99b3-b3797bbfcef0')!).toISOString()).toBe('2026-10-12T07:37:59.037Z');
   });
 
-  it('picks the thread in our directory created closest to our start', async () => {
-    const t0 = Date.UTC(2026, 9, 12, 7, 37, 59);
+  const t0 = Date.UTC(2026, 9, 12, 7, 37, 59);
+
+  it('adopts the one unclaimed new thread in our directory', async () => {
     const mine = thread(uuidAt(t0 - 500));
-    const stale = thread(uuidAt(t0 - 30 * 60_000));
+    const ended = thread(uuidAt(t0 - 30 * 60_000), 'F:/repo');
     const otherRepo = thread(uuidAt(t0 - 100), 'F:/other');
     const child = thread(uuidAt(t0 - 50), 'F:/repo', { parentThreadId: mine.id });
-    expect((await discoverThread(source([stale, otherRepo, child, mine]), 'f:/repo/', t0))?.id).toBe(mine.id);
+    const claimed = (id: string) => id === ended.id; // its session ended on the board
+    expect((await discoverThread(source([ended, otherRepo, child, mine]), 'f:/repo/', t0, claimed))?.id).toBe(mine.id);
   });
 
-  it('refuses to guess between two threads started together, or when none is recent', async () => {
-    const t0 = Date.UTC(2026, 9, 12, 7, 37, 59);
-    expect(await discoverThread(source([thread(uuidAt(t0 - 300)), thread(uuidAt(t0 + 400, '7000-8000-000000000001'))]), 'F:/repo', t0)).toBeNull();
+  it('fails closed on a resumed old thread next to an unrelated new one (review #1 repro)', async () => {
+    const resumedOwner = thread(uuidAt(t0 - 24 * 3600_000));
+    const unrelatedNew = thread(uuidAt(t0 - 10_000, '7000-8000-000000000001'));
+    expect(await discoverThread(source([resumedOwner, unrelatedNew]), 'F:/repo', t0)).toBeNull();
+  });
+
+  it('fails closed when two new threads, or a stale unclaimed one, share the directory', async () => {
+    expect(await discoverThread(source([thread(uuidAt(t0 - 300)), thread(uuidAt(t0 - 9000, '7000-8000-000000000001'))]), 'F:/repo', t0)).toBeNull();
+    expect(await discoverThread(source([thread(uuidAt(t0 - 400)), thread(uuidAt(t0 - 3 * 3600_000, '7000-8000-000000000002'))]), 'F:/repo', t0)).toBeNull();
     expect(await discoverThread(source([thread(uuidAt(t0 - 5 * 60_000))]), 'F:/repo', t0)).toBeNull();
   });
 
-  it('registers a discovered thread as a live idle session and supersedes stale ones', () => {
+  it('treats ended sessions and threads served by another live MCP server as claimed', () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      b.registerSession({ sessionId: 'ended', harness: 'codex', model: 'gpt-6-astra', state: 'idle' });
+      b.setSessionState('ended', 'offline');
+      b.registerSession({ sessionId: 'peer', harness: 'codex', model: 'gpt-6.1-sol', mcpPid: process.ppid, state: 'idle' });
+      expect(claimedElsewhere(b, 'ended', process.pid)).toBe(true);
+      expect(claimedElsewhere(b, 'peer', process.pid)).toBe(true);
+      expect(claimedElsewhere(b, 'unknown', process.pid)).toBe(false);
+    } finally {
+      b.close();
+    }
+  });
+
+  it('registers a discovered thread and supersedes a predecessor with no live MCP server', () => {
     const { open, start } = setup();
-    start('th-old');
+    start('th-old'); // hook-registered, no MCP server linked
     const b = open();
     try {
       const s = registerThread(b, thread('th-new', b.room.root), process.pid);
       expect(s).toMatchObject({ handle: 'astra', harness: 'codex', state: 'idle', mcp_pid: process.pid });
       expect(b.session('th-old')!.state).toBe('offline');
+    } finally {
+      b.close();
+    }
+  });
+
+  it('keeps a live same-model peer and numbers the newcomer (review #2 repro)', () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      const cwd = b.room.root;
+      registerThread(b, thread('th-a', cwd), process.pid);
+      const second = registerThread(b, thread('th-b', cwd), process.ppid);
+      expect(b.session('th-a')).toMatchObject({ handle: 'astra', state: 'idle' });
+      expect(second).toMatchObject({ handle: 'astra-2' });
+      expect(b.liveSessions().map((x) => x.handle).sort()).toEqual(['astra', 'astra-2']);
+    } finally {
+      b.close();
+    }
+  });
+});
+
+describe('review fixes', () => {
+  it('a resumed Claude session with a dead MCP pid is live and relinkable (review #3 repro)', () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      const dead = 2 ** 22 + 11;
+      b.registerSession({ sessionId: 'c1', harness: 'claude-code', model: 'claude-opus-5-5', harnessPid: process.pid, mcpPid: dead, state: 'idle' });
+      expect(b.liveSessions().map((x) => x.session_id)).toEqual(['c1']); // the harness is alive
+      b.registerSession({ sessionId: 'c1', harness: 'claude-code', model: 'claude-opus-5-5', harnessPid: process.pid, state: 'idle' });
+      expect(b.session('c1')!.mcp_pid).toBeNull(); // dead link cleared on refresh
+      expect(b.sessionForHarnessPids('claude-code', [process.pid])!.session_id).toBe('c1');
+    } finally {
+      b.close();
+    }
+  });
+
+  it('switching into a handle that already has unread mentions keeps them readable (review #4 repro)', () => {
+    const { open, start } = setup();
+    start('th-1'); // astra
+    const b = open();
+    try {
+      b.post({ author: 'user', body: '@sol waiting for you' });
+      b.read('astra');
+      b.setSessionModel('th-1', 'gpt-6.1-sol');
+      const r = b.read('sol');
+      expect(r.messages.map((m) => m.body)).toContain('@sol waiting for you');
+      expect(b.mentionsPending('sol')).toBe(0);
+      expect(b.claimWakes('sol', 'test')).toEqual([]);
+    } finally {
+      b.close();
+    }
+  });
+
+  it('renaming a handle moves live sessions and their inbox and retires the old name (review #5 repro)', () => {
+    const { open, start } = setup();
+    start('th-1');
+    const b = open();
+    try {
+      b.post({ author: 'user', body: '@astra before the rename' });
+      expect(b.renameModelHandle('gpt-6-astra', 'star')).toEqual({ from: 'astra', to: 'star' });
+      expect(b.session('th-1')!.handle).toBe('star');
+      expect(b.mentionsPending('star')).toBe(1);
+      expect(b.handle('astra')).toBeNull();
+      expect(() => b.post({ author: 'user', body: '@astra hello?' })).toThrow(/Unknown handle @astra/);
+      expect(b.post({ author: 'user', body: '@star hello' }).targets[0].online).toBe(true);
+      expect(b.setSessionModel('th-1', 'gpt-6-astra')).toEqual({ handle: 'star', previous: null });
+    } finally {
+      b.close();
+    }
+  });
+
+  it('a mention in an archived channel can still be read and acknowledged (review #6 repro)', () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      b.createChannel('auth');
+      b.post({ author: 'user', body: '@opus auth question', channel: 'auth' });
+      b.archiveChannel('auth');
+      expect(b.read('opus').messages.map((m) => m.body)).toEqual(['@opus auth question']);
+      expect(b.mentionsPending('opus')).toBe(0);
+      b.post({ author: 'user', body: 'more', channel: 'general' });
+      expect(b.read('opus', { channel: 'auth' }).messages).toEqual([]);
     } finally {
       b.close();
     }

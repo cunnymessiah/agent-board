@@ -217,8 +217,8 @@ export async function main(argv: string[]): Promise<number> {
         const board = open();
         if (rest[0] === 'set') {
           if (rest.length !== 3) throw new BoardError('Usage: board handles set <model> <handle>');
-          board.handleMap.set(rest[1], rest[2]);
-          board.syncRoster();
+          const r = board.renameModelHandle(rest[1], rest[2]);
+          if (r.from && r.from !== r.to) console.log(`@${r.from} is now @${r.to}; live sessions and unread mentions moved.`);
         }
         for (const [model, handle] of Object.entries(board.handleMap.read())) console.log(`${model} → @${handle}`);
         return 0;

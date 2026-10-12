@@ -1,5 +1,5 @@
 import type { CodexThread } from '../adapters/codex-client.ts';
-import type { Board, SessionRow } from '../core/index.ts';
+import { type Board, type SessionRow, pidAlive } from '../core/index.ts';
 
 export interface ThreadSource {
   listLoaded(): Promise<string[]>;
@@ -18,25 +18,44 @@ function samePath(a: string, b: string): boolean {
 }
 
 /**
- * Finds the thread this Codex board MCP server belongs to. Codex starts one
- * board MCP server per thread, as the thread is created, but runs SessionStart
- * only at the first prompt; so at startup the server looks for the loaded,
- * top-level thread in its directory created closest to its own start. Returns
- * null when none is within `windowMs`, or when two are too close to tell apart.
+ * Whether a thread already belongs to someone else on the board: a session
+ * that ended (so a resume must wait for its own hooks), or one served by
+ * another live board MCP server.
  */
-export async function discoverThread(src: ThreadSource, cwd: string, startedAt: number, windowMs = 60_000): Promise<CodexThread | null> {
-  const candidates: { thread: CodexThread; gap: number }[] = [];
+export function claimedElsewhere(board: Board, threadId: string, mcpPid: number): boolean {
+  const s = board.session(threadId);
+  if (!s) return false;
+  if (s.state === 'offline') return true;
+  return s.mcp_pid !== null && s.mcp_pid !== mcpPid && pidAlive(s.mcp_pid);
+}
+
+/**
+ * Finds the thread this Codex board MCP server belongs to, failing closed.
+ * Codex starts one board MCP server per thread as the thread is created, but
+ * runs SessionStart only at the first prompt. Nothing at startup names the
+ * thread, so this adopts one only when exactly one loaded, top-level, unclaimed
+ * thread in this directory was created within `windowMs` before our start.
+ * Anything else (a resumed old thread, two new threads, a stale unclaimed one)
+ * returns null and identity waits for hook or tool-call metadata (review #1).
+ */
+export async function discoverThread(
+  src: ThreadSource,
+  cwd: string,
+  startedAt: number,
+  isClaimed: (threadId: string) => boolean = () => false,
+  windowMs = 2 * 60_000,
+): Promise<CodexThread | null> {
+  const candidates: CodexThread[] = [];
+  let unclaimedInDir = 0;
   for (const id of await src.listLoaded()) {
-    const created = threadCreatedMs(id);
-    if (created === null || Math.abs(created - startedAt) > windowMs) continue;
+    if (isClaimed(id)) continue;
     const thread = await src.readThread(id);
     if (thread.parentThreadId || !samePath(thread.cwd, cwd) || thread.status.type === 'notLoaded') continue;
-    candidates.push({ thread, gap: Math.abs(created - startedAt) });
+    unclaimedInDir++;
+    const created = threadCreatedMs(id);
+    if (created !== null && created <= startedAt + 5000 && startedAt - created <= windowMs) candidates.push(thread);
   }
-  candidates.sort((a, b) => a.gap - b.gap);
-  if (!candidates.length) return null;
-  if (candidates.length > 1 && candidates[1].gap - candidates[0].gap < 2000) return null;
-  return candidates[0].thread;
+  return candidates.length === 1 && unclaimedInDir === 1 ? candidates[0] : null;
 }
 
 /** Registers a Codex thread as a live board session served by this MCP process. */
