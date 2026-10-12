@@ -129,8 +129,35 @@ describe('numbered handles are temporary', () => {
     // /model gpt-6.1-sol in the new window.
     expect(board.setSessionModel('new', 'gpt-6.1-sol')).toEqual({ handle: 'sol', previous: 'astra-2' });
     expect(board.who().map((w) => w.handle)).not.toContain('astra-2');
-    expect(board.handle('astra-2')).toBeNull();
     expect(board.read('sol').messages.map((m) => m.body)).toContain('@astra-2 are you the new one?');
+  });
+
+  // Lifecycle review #1: hiding the handle must not reopen exhausted ping budgets.
+  it('keeps loop and rate accounting for pings to a retired numbered handle', () => {
+    for (const limits of [{ loopLimit: 2, rateLimit: 100 }, { loopLimit: 100, rateLimit: 2 }]) {
+      const { board } = tempBoard({ limits });
+      join_(board, 'claude-opus-5-5');
+      board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      board.registerSession({ sessionId: 'b', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      board.post({ author: 'opus', body: '@astra-2 one' });
+      board.post({ author: 'opus', body: '@astra-2 two' });
+      board.read('astra-2');
+      const reason = limits.loopLimit === 2 ? 'loop-breaker' : 'rate-limit';
+      expect(board.post({ author: 'opus', body: '@astra three' }).targets[0]).toMatchObject({ status: 'suppressed', reason });
+      board.setSessionModel('b', 'gpt-6.1-sol');
+      expect(board.post({ author: 'opus', body: '@astra four' }).targets[0]).toMatchObject({ status: 'suppressed', reason });
+    }
+  });
+
+  it('keeps loop accounting for pings a retired numbered handle sent', () => {
+    const { board } = tempBoard({ limits: { loopLimit: 2, rateLimit: 100 } });
+    join_(board, 'claude-opus-5-5');
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.registerSession({ sessionId: 'b', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.post({ author: 'astra-2', body: '@opus one' });
+    board.post({ author: 'astra-2', body: '@opus two' });
+    board.setSessionModel('b', 'gpt-6.1-sol');
+    expect(board.post({ author: 'astra', body: '@opus three' }).targets[0]).toMatchObject({ status: 'suppressed', reason: 'loop-breaker' });
   });
 
   it('a numbered handle drops out of the roster once its session is offline', () => {

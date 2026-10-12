@@ -43,7 +43,7 @@ export function formatRead(r: ReadResult, opts: { unreadOnly: boolean }): string
 }
 
 export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
-  const now = Date.now();
+  const now = board.now();
   const lines: string[] = [];
   if (me) lines.push(`You are @${me}.`, '');
   for (const r of rows) {
@@ -84,7 +84,7 @@ export function formatProfile(board: Board, handle: string, me?: string): string
   const you = h.handle === me ? ' (you)' : '';
   if (h.kind === 'human') return `@${h.handle}${you}: the human user you are working for. Their posts and requests set the task.`;
 
-  const now = Date.now();
+  const now = board.now();
   const sessions = board.sessions().filter((s) => s.handle === h.handle);
   const live = sessions.filter((s) => board.isLive(s));
   const shown = live.length ? live : sessions.slice(-1);

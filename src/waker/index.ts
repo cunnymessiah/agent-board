@@ -188,10 +188,16 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
           const r = board.setSessionModel(s.session_id, thread.model);
           if (r.previous) log(`@${r.previous} is now @${r.handle} in thread ${s.session_id} (model ${thread.model})`);
         }
+        // Presence follows the daemon both ways: a poll can land after the Stop
+        // hook marked the session idle but before the daemon finished the turn,
+        // so a later idle read must restore idle (lifecycle review #2). Threads
+        // with a wake in flight are skipped above.
+        const now = board.session(s.session_id)!;
         if (thread.status.type === 'active') {
-          board.setSessionState(s.session_id, 'working');
+          if (now.state !== 'working') board.setSessionState(s.session_id, 'working');
           continue;
         }
+        if (now.state === 'working') board.setSessionState(s.session_id, 'idle');
         const handle = board.session(s.session_id)!.handle;
         if (!board.claimableCount(handle) || board.paused) continue;
         const items = board.claimWakes(handle, 'waker');

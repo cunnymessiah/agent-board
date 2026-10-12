@@ -171,6 +171,18 @@ describe('waker', () => {
     }
   }
 
+  it('restores idle when the daemon finishes a turn after Stop marked it idle (lifecycle review #2 repro)', async () => {
+    await withWaker(async ({ board, codex }) => {
+      // Stop recorded idle, but the daemon still reports the turn as active...
+      board.setSessionState('th-1', 'idle');
+      codex.thread('th-1', 'active');
+      await until(() => board.session('th-1')!.state === 'working');
+      // ...then finishes it. With nothing to deliver, presence must follow.
+      codex.thread('th-1', 'idle');
+      await until(() => board.session('th-1')!.state === 'idle');
+    });
+  });
+
   it('follows a /model switch with no prompt, so the new handle can be woken', async () => {
     await withWaker(async ({ board, codex, log }) => {
       board.post({ author: 'opus', body: '@astra left for you before the switch' });
