@@ -10,6 +10,9 @@ export const DEFAULT_HANDLES: Record<string, string> = {
   'claude-opus-5-5': 'opus',
   'gpt-6-astra': 'astra',
   'gpt-6.1-sol': 'sol',
+  'glm-5.3': 'glm',
+  'glm-5.3-flash': 'glm-flash',
+  'kimi-k3': 'kimi',
 };
 
 /** Segments that describe a model's size or tier rather than naming it. */
@@ -32,17 +35,29 @@ export function normalizeModel(model: string): string {
 }
 
 /**
- * Derives a short handle from a model id: the last segment that starts with a
- * letter and isn't a generic tier word. "gpt-6.1-sol" -> "sol",
- * "claude-opus-5-5" -> "opus", "gemini-3-pro" -> "gemini".
+ * Derives a short handle from a model id: the last all-letter segment that isn't
+ * a generic tier word, else the last segment that starts with a letter.
+ * "gpt-6.1-sol" -> "sol", "claude-opus-5-5" -> "opus", "gemini-3-pro" -> "gemini",
+ * "kimi-k3" -> "kimi", "o3" -> "o3".
  */
 export function deriveHandle(model: string): string {
   const segments = normalizeModel(model).split(/[-_.\s]+/).filter(Boolean);
   const named = segments.filter((s) => /^[a-z][a-z0-9]*$/.test(s));
-  const pick = [...named].reverse().find((s) => !GENERIC.has(s)) ?? named.at(-1) ?? 'agent';
+  const pick =
+    [...named].reverse().find((s) => /^[a-z]+$/.test(s) && !GENERIC.has(s)) ??
+    [...named].reverse().find((s) => !GENERIC.has(s)) ??
+    named.at(-1) ??
+    'agent';
   let handle = pick.slice(0, 32);
   if (!HANDLE_RE.test(handle)) handle = 'agent';
   return RESERVED.has(handle) ? `${handle}-agent` : handle;
+}
+
+/** The derived handle plus the model's tier words: "glm-5.3-flash" -> "glm-flash". Null without tier words. */
+function tierHandle(model: string): string | null {
+  const tiers = normalizeModel(model).split(/[-_.\s]+/).filter((s) => GENERIC.has(s));
+  const handle = [deriveHandle(model), ...tiers].join('-').slice(0, 32);
+  return tiers.length && HANDLE_RE.test(handle) ? handle : null;
 }
 
 /** The `.board/handles.json` file: model id -> handle. The human may edit it. */
@@ -79,7 +94,9 @@ export class HandleMap {
 
   /**
    * Returns the handle for `model`, adding an automatic one to the file when the
-   * model is new. The automatic handle avoids handles already used by other models.
+   * model is new: its default if it has one, else a derived one. The automatic
+   * handle avoids handles already used by other models: a tier variant first
+   * ("glm-flash" when "glm" is taken), then a number.
    */
   handleFor(model: string): string {
     const id = normalizeModel(model);
@@ -87,7 +104,7 @@ export class HandleMap {
     if (map[id]) return map[id];
     const taken = new Set(Object.values(map));
     const base = deriveHandle(id);
-    let handle = base;
+    let handle = [DEFAULT_HANDLES[id], base, tierHandle(id)].find((h) => h && !taken.has(h)) ?? base;
     for (let n = 2; taken.has(handle); n++) handle = `${base}${n}`;
     map[id] = handle;
     this.write(map);

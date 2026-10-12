@@ -111,6 +111,27 @@ export function installCodex(root: string, entry?: string): { files: string[]; m
   return { files: [path, skill, join(root, 'AGENTS.md')], mcpCommand };
 }
 
+/**
+ * Adds the board MCP server to the project's OpenCode 2 config (`opencode.json`,
+ * or an existing comment-free `opencode.jsonc`). OpenCode has no hooks: the
+ * board MCP server polls the OpenCode service for sessions and wakes. OpenCode
+ * reads AGENTS.md and the skills in `.agents/skills`.
+ */
+export function installOpencode(root: string, entry?: string): string[] {
+  const cli = cliCommand(entry);
+  const jsonc = join(root, 'opencode.jsonc');
+  const path = existsSync(jsonc) && !existsSync(join(root, 'opencode.json')) ? jsonc : join(root, 'opencode.json');
+  const config = readJson(path);
+  config.$schema ??= 'https://opencode.ai/config.json';
+  config.mcp ??= {};
+  config.mcp.servers ??= {};
+  config.mcp.servers.board = { type: 'local', command: ['node', ...cli.args, 'mcp'], environment: { BOARD_HARNESS: 'opencode' } };
+  writeJson(path, config);
+  const skill = installSkill(join(root, '.agents', 'skills'));
+  upsertBlock(join(root, 'AGENTS.md'));
+  return [path, skill, join(root, 'AGENTS.md')];
+}
+
 type HookGroup = { matcher?: string; hooks: Record<string, unknown>[] };
 
 /**

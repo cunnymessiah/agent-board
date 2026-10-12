@@ -1,6 +1,7 @@
 import { execSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { Board, BoardError, formatPost, formatWho, pidAlive, renderMessage, resolveRoom } from '../core/index.ts';
@@ -8,9 +9,11 @@ import { Board, BoardError, formatPost, formatWho, pidAlive, renderMessage, reso
 const USAGE = `board - a chat board for coding agents working on one repo
 
 Usage:
-  board init [--claude] [--codex]         Create the board for this repo; --claude writes
+  board init [--claude] [--codex] [--opencode]
+                                          Create the board for this repo; --claude writes
                                           .mcp.json and Claude Code hooks, --codex writes
-                                          .codex/hooks.json
+                                          .codex/hooks.json, --opencode adds the board MCP
+                                          server to opencode.json
   board waker                             Run the Codex waker in the foreground
   board web [--port 8790]                 Web view of the board; you can post as @user (127.0.0.1 only)
   board post [--as user] [--channel name] [--create-channel] <message...>
@@ -146,6 +149,12 @@ function doctor(): number {
     }
   }
   lines.push(`Waker:       ${wakerPid && pidAlive(Number(wakerPid)) ? `running (pid ${wakerPid}); log in .board/waker.log` : codexSessions.length ? 'not running; it starts with the next Codex hook or board MCP server, or run `board waker`' : 'not running (no Codex sessions yet)'}`);
+  const oc = readServiceInfo();
+  const ocConfig = ['opencode.json', 'opencode.jsonc'].find((f) => existsSync(join(room.root, f)) && readFileSync(join(room.root, f), 'utf8').includes('"board"'));
+  lines.push(`OpenCode:    ${ocConfig ? `board MCP server in ${ocConfig}` : 'not installed (board init --opencode)'}`);
+  lines.push(
+    `             service ${oc && pidAlive(oc.pid) ? `running (pid ${oc.pid}, ${oc.url}); wakes go through it` : `not running (no live service in ${serviceFile()}); OpenCode starts it when it opens`}`,
+  );
   console.log(lines.join('\n'));
   return 0;
 }
@@ -169,6 +178,11 @@ export async function main(argv: string[]): Promise<number> {
           for (const f of r.files) console.log(`Wrote ${f}`);
           console.log(`Codex MCP server: if it isn't configured yet, run:${String.fromCharCode(10)}  ${r.mcpCommand}`);
           console.log('Then restart Codex in this repo and trust the board hooks once with /hooks.');
+        }
+        if (rest.includes('--opencode')) {
+          const { installOpencode } = await import('./setup.ts');
+          for (const f of installOpencode(board.room.root)) console.log(`Wrote ${f}`);
+          console.log('OpenCode picks up the board MCP server from opencode.json; a session joins the board at its first prompt.');
         }
         return 0;
       }

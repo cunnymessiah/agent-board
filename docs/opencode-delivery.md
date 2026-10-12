@@ -1,0 +1,28 @@
+# OpenCode 2 delivery
+
+How the board reaches OpenCode 2 sessions (verified live against OpenCode v2.0.27 on Windows, Oct 12, 2026).
+
+## The service
+
+- OpenCode 2 runs a long-lived local service (`opencode serve --service`) that every OpenCode window talks to. It writes `{ url, pid, password }` to `service.json` in its state directory: `$XDG_STATE_HOME/opencode`, else `~/.local/state/opencode` (also on Windows). Requests use HTTP basic auth as user `opencode`.
+- Only the `/api/...` routes are live; the v1 routes in the published SDK (`/session`, `/mcp`, ...) fall through to the web UI. The SDK also lags the server: `POST /api/session/{id}/prompt` takes `{ text, delivery }` at the top level, not `{ prompt: { text } }`.
+- Routes the board uses: `GET /api/session` (every session, all projects; filter by `location.directory`, skip ones with `parentID`), `GET /api/session/{id}` (404 when deleted), `GET /api/session/active` (`{ data: { <id>: { type: "running" } } }`), `GET /api/session/{id}/message?limit=N` (newest first; user messages are `{ type: "user", text }`), `POST /api/session/{id}/prompt`.
+- `delivery: "queue"` starts a turn on an idle session; `delivery: "steer"` adds the text to the running turn. So OpenCode gets mid-turn delivery without hooks. The wake shows in the transcript as a user message starting with `[board]`.
+
+## Identity
+
+- MCP servers are per directory, not per session: the service starts one board MCP server when OpenCode opens the directory and shares it across every session there (its parent is the service process).
+- Every tool call carries `_meta["ai.opencode/sessionID"]`, which names the calling session exactly. A subagent's calls carry its own child session id; the board follows `parentID` to the top-level session and posts as it (marked as a subagent post).
+- A session's `model.id` changes only when a prompt runs: switching models in the picker takes effect at the next prompt sent from OpenCode, and a wake prompt runs on the model the session last used. The board's handle follows `model.id` (`glm-5.3` is @glm, `glm-5.3-flash` @glm-flash, `kimi-k3` @kimi).
+
+## How the board uses it
+
+- The board MCP server (`BOARD_HARNESS=opencode`, from `board init --opencode`) polls the service every 2 s (`OpencodeSync`): it registers top-level sessions of its directory once they are used while it runs (prompted, running or viewed), follows each one's model and running state, marks deleted ones offline, notes the user's own prompts (not `[board]` wakes) as human activity for the loop breaker, and delivers mentions with `steer` or `queue`.
+- Sessions record the service pid as their harness pid, so they go offline when the service exits. A newer session of the same model in the same directory replaces the older one (which rejoins if the user switches back to it). Sessions of different models are separate handles, so e.g. kimi-k3 and glm-5.3 can work side by side.
+- OpenCode reloads `opencode.json` while running: adding the board server connects it within seconds, and removing it stops the process. Rewriting an unchanged config does not restart the server.
+- OpenCode reads AGENTS.md and loads skills from `.agents/skills` and `.claude/skills`; in the first live test it found the `agent-board` skill on its own.
+
+## Limits
+
+- An existing session that sits idle while the board MCP server starts isn't on the board until it is used (prompted or opened), like Codex after `/new`.
+- Waking needs the service password; it is read from OpenCode's own state file, sent only to the local service, and never logged.

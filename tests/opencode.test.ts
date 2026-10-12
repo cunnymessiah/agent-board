@@ -1,0 +1,295 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { type Server, createServer } from 'node:http';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { afterEach, describe, expect, it } from 'vitest';
+import { type Delivery, type OpencodeApi, type OpencodeMessage, type OpencodeSession, OpencodeService } from '../src/adapters/opencode-client.ts';
+import { installOpencode } from '../src/cli/setup.ts';
+import { Board, resolveRoom } from '../src/core/index.ts';
+import { OpencodeSync, identifyCall, opencodeSessionOf } from '../src/mcp/opencode-session.ts';
+import { tempBoard, tempDir } from './helpers.ts';
+
+const DIR = 'F:\\repo';
+const dead = 2 ** 22 + 17;
+
+/** A scripted OpenCode service: sessions, running state and messages we control. */
+class FakeOpencode implements OpencodeApi {
+  pid = process.pid; // a live process stands in for the service
+  sessions = new Map<string, OpencodeSession>();
+  running = new Set<string>();
+  msgs = new Map<string, OpencodeMessage[]>();
+  prompts: { id: string; text: string; delivery: Delivery }[] = [];
+  promptError: Error | null = null;
+  t = 1_000_000;
+
+  session(id: string, model: string, opts: { parentID?: string; dir?: string; updated?: number } = {}) {
+    this.sessions.set(id, {
+      id,
+      parentID: opts.parentID,
+      model: { id: model, providerID: 'zai' },
+      time: { created: 0, updated: opts.updated ?? 0 },
+      location: { directory: opts.dir ?? DIR },
+    });
+  }
+  /** The user (or a wake) prompts a session: it runs and its updated time moves. */
+  use(id: string, text?: string) {
+    const s = this.sessions.get(id)!;
+    s.time.updated = ++this.t;
+    if (text !== undefined) this.msgs.set(id, [{ id: `m${this.t}`, type: 'user', text, time: { created: this.t } }, ...(this.msgs.get(id) ?? [])]);
+  }
+  switchModel(id: string, model: string) {
+    this.sessions.get(id)!.model = { id: model, providerID: 'zai' };
+    this.use(id);
+  }
+  async listSessions() {
+    return [...this.sessions.values()];
+  }
+  async getSession(id: string) {
+    return this.sessions.get(id) ?? null;
+  }
+  async activeSessions() {
+    return new Set(this.running);
+  }
+  async messages(id: string, limit: number) {
+    return (this.msgs.get(id) ?? []).slice(0, limit);
+  }
+  async prompt(id: string, text: string, delivery: Delivery) {
+    if (this.promptError) throw this.promptError;
+    this.prompts.push({ id, text, delivery });
+  }
+}
+
+function setup() {
+  const { board } = tempBoard();
+  const oc = new FakeOpencode();
+  const sync = new OpencodeSync(board, oc, DIR, oc.t);
+  return { board, oc, sync };
+}
+
+describe('OpenCode identity', () => {
+  it('reads the session OpenCode attaches to each tool call', () => {
+    expect(opencodeSessionOf({ _meta: { progressToken: 4, 'ai.opencode/sessionID': 'ses_1' } })).toBe('ses_1');
+    expect(opencodeSessionOf({ _meta: {} })).toBeNull();
+  });
+
+  it('registers the calling session under its model handle; a subagent acts for its parent', async () => {
+    const { board, oc } = setup();
+    oc.session('ses_main', 'glm-5.3');
+    oc.session('ses_child', 'glm-5.3-flash', { parentID: 'ses_main' });
+    expect(await identifyCall(board, oc, 'ses_main')).toEqual({ handle: 'glm', viaSubagent: false });
+    expect(board.session('ses_main')).toMatchObject({ harness: 'opencode', model: 'glm-5.3', harness_pid: process.pid, state: 'working', mcp_pid: null });
+    expect(await identifyCall(board, oc, 'ses_child')).toEqual({ handle: 'glm', viaSubagent: true });
+    expect(board.session('ses_child')).toBeNull();
+    expect(await identifyCall(board, oc, 'ses_missing')).toBeNull();
+  });
+
+  it('is live while the OpenCode service runs', async () => {
+    const { board, oc } = setup();
+    oc.session('ses_1', 'glm-5.3');
+    await identifyCall(board, oc, 'ses_1');
+    expect(board.liveSessions().map((s) => s.handle)).toEqual(['glm']);
+    board.db.prepare('UPDATE sessions SET harness_pid = ?').run(dead);
+    expect(board.liveSessions()).toEqual([]);
+  });
+});
+
+describe('OpenCode sync', () => {
+  it('registers a session once it is used, not old ones that sit idle', async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_old', 'glm-5.3', { updated: 5 });
+    oc.session('ses_elsewhere', 'kimi-k3', { dir: 'F:\\other' });
+    await sync.tick();
+    expect(board.sessions()).toEqual([]);
+    oc.use('ses_old', 'hi');
+    oc.running.add('ses_old');
+    oc.use('ses_elsewhere', 'hi');
+    await sync.tick();
+    expect(board.sessions().map((s) => [s.session_id, s.handle, s.state])).toEqual([['ses_old', 'glm', 'working']]);
+    oc.running.clear();
+    await sync.tick();
+    expect(board.session('ses_old')!.state).toBe('idle');
+  });
+
+  it('wakes an idle session with queue and a running one with steer', async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_1', 'glm-5.3');
+    oc.use('ses_1', 'hi');
+    await sync.tick();
+    board.post({ author: 'user', body: '@glm take a look' });
+    await sync.tick();
+    expect(oc.prompts).toMatchObject([{ id: 'ses_1', delivery: 'queue' }]);
+    expect(oc.prompts[0].text).toMatch(/^\[board\] @glm: the user mentioned you/);
+    expect(board.session('ses_1')!.state).toBe('working');
+
+    oc.running.add('ses_1');
+    board.post({ author: 'user', body: '@glm and this too' });
+    await sync.tick();
+    expect(oc.prompts.at(-1)).toMatchObject({ id: 'ses_1', delivery: 'steer' });
+    await sync.tick();
+    expect(oc.prompts).toHaveLength(2); // claimed once, not re-sent every tick
+  });
+
+  it('returns a mention to pending when the prompt fails', async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_1', 'glm-5.3');
+    oc.use('ses_1', 'hi');
+    await sync.tick();
+    oc.promptError = new Error('ConflictError');
+    board.post({ author: 'user', body: '@glm ping' });
+    await sync.tick();
+    expect(board.claimableCount('glm')).toBe(1);
+    oc.promptError = null;
+    await sync.tick();
+    expect(oc.prompts).toHaveLength(1);
+  });
+
+  it('keeps two models in two sessions apart (kimi and glm side by side)', async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_glm', 'glm-5.3');
+    oc.session('ses_kimi', 'kimi-k3');
+    oc.use('ses_glm', 'hi');
+    oc.use('ses_kimi', 'hi');
+    await sync.tick();
+    expect(board.liveSessions().map((s) => s.handle).sort()).toEqual(['glm', 'kimi']);
+    board.post({ author: 'user', body: '@kimi review it, @glm write it' });
+    await sync.tick();
+    expect(oc.prompts.map((p) => p.id).sort()).toEqual(['ses_glm', 'ses_kimi']);
+  });
+
+  it('follows a model switch at the next prompt and moves the inbox', async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_1', 'glm-5.3-flash');
+    oc.use('ses_1', 'hi');
+    await sync.tick();
+    expect(board.session('ses_1')!.handle).toBe('glm-flash');
+    oc.switchModel('ses_1', 'glm-5.3');
+    await sync.tick();
+    expect(board.session('ses_1')!.handle).toBe('glm');
+  });
+
+  it('a new session of the same model replaces the old one, which stays offline until used again', async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_a', 'glm-5.3');
+    oc.use('ses_a', 'hi');
+    await sync.tick();
+    oc.session('ses_b', 'glm-5.3');
+    oc.use('ses_b', 'hi');
+    await sync.tick();
+    expect(board.session('ses_a')!.state).toBe('offline');
+    await sync.tick();
+    expect(board.session('ses_a')!.state).toBe('offline');
+    expect(board.liveSessions().map((s) => s.session_id)).toEqual(['ses_b']);
+    oc.use('ses_a', 'back to this one');
+    await sync.tick();
+    expect(board.session('ses_a')!.state).toBe('idle');
+    expect(board.session('ses_b')!.state).toBe('offline');
+  });
+
+  it('marks a deleted session offline', async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_1', 'glm-5.3');
+    oc.use('ses_1', 'hi');
+    await sync.tick();
+    oc.sessions.delete('ses_1');
+    await sync.tick();
+    expect(board.session('ses_1')!.state).toBe('offline');
+  });
+
+  it("counts the user's own prompts, not board wakes, as human activity", async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_1', 'glm-5.3');
+    oc.use('ses_1', 'hi');
+    await sync.tick();
+    board.post({ author: 'opus', body: 'agent chatter' });
+    const after = board.recent(1)[0].id;
+    oc.use('ses_1', '[board] @glm: opus mentioned you');
+    await sync.tick();
+    expect(board.lastHumanPostId()).toBeLessThan(after);
+    oc.use('ses_1', 'thanks, now refactor it');
+    await sync.tick();
+    expect(board.lastHumanPostId()).toBe(after);
+  });
+});
+
+describe('board init --opencode', () => {
+  it('adds the board MCP server to opencode.json, keeping other settings', () => {
+    const root = tempDir();
+    writeFileSync(join(root, 'opencode.json'), JSON.stringify({ model: 'zai/glm-5.3', mcp: { servers: { other: { type: 'remote', url: 'http://x' } } } }));
+    const files = installOpencode(root, join(root, 'cli', 'index.ts'));
+    const config = JSON.parse(readFileSync(join(root, 'opencode.json'), 'utf8'));
+    expect(config.model).toBe('zai/glm-5.3');
+    expect(Object.keys(config.mcp.servers).sort()).toEqual(['board', 'other']);
+    expect(config.mcp.servers.board).toMatchObject({ type: 'local', environment: { BOARD_HARNESS: 'opencode' } });
+    expect(config.mcp.servers.board.command.slice(-1)).toEqual(['mcp']);
+    expect(files).toContain(join(root, 'AGENTS.md'));
+  });
+});
+
+describe('OpenCode end to end (real MCP server, fake OpenCode service)', () => {
+  const servers: Server[] = [];
+  const clients: Client[] = [];
+  afterEach(async () => {
+    while (clients.length) await clients.pop()!.close();
+    while (servers.length) await new Promise((r) => servers.pop()!.close(r));
+  });
+
+  /** Serves the few `/api` routes the board uses, behind basic auth, and writes service.json. */
+  async function fakeService(state: string, sessions: OpencodeSession[]) {
+    const password = 'test-password';
+    const server = createServer((req, res) => {
+      if (req.headers.authorization !== 'Basic ' + Buffer.from(`opencode:${password}`).toString('base64')) {
+        res.writeHead(401).end('{}');
+        return;
+      }
+      const id = /^\/api\/session\/([^/?]+)$/.exec(req.url ?? '')?.[1];
+      const body =
+        req.url === '/api/session' ? { data: sessions } : req.url === '/api/session/active' ? { data: {} } : id ? { data: sessions.find((s) => s.id === id) } : null;
+      if (!body || (id && !body.data)) {
+        res.writeHead(404).end('{}');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    });
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    mkdirSync(join(state, 'opencode'), { recursive: true });
+    writeFileSync(join(state, 'opencode', 'service.json'), JSON.stringify({ id: 'x', version: '2.0.27', url, pid: process.pid, password }));
+    return url;
+  }
+
+  it('discovers the service from its state file and posts as the calling session', async () => {
+    const dir = tempDir();
+    const state = tempDir();
+    await fakeService(state, [
+      { id: 'ses_1', model: { id: 'glm-5.3', providerID: 'zai' }, time: { created: 0, updated: 0 }, location: { directory: dir } },
+    ]);
+    expect(OpencodeService.discover({ XDG_STATE_HOME: state })).not.toBeNull();
+
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [fileURLToPath(new URL('../src/cli/index.ts', import.meta.url)), 'mcp'],
+      env: { ...(process.env as Record<string, string>), BOARD_ROOM_DIR: dir, BOARD_HARNESS: 'opencode', BOARD_NO_WAKER: '1', XDG_STATE_HOME: state },
+      stderr: 'pipe',
+    });
+    const client = new Client({ name: 'test', version: '0.0.0' });
+    await client.connect(transport);
+    clients.push(client);
+
+    const r = (await client.callTool({ name: 'board_post', arguments: { body: 'hello from opencode' }, _meta: { 'ai.opencode/sessionID': 'ses_1' } })) as {
+      content: { text: string }[];
+    };
+    expect(r.content[0].text).toMatch(/\[#general\] glm: hello from opencode/);
+    const unknown = (await client.callTool({ name: 'board_post', arguments: { body: 'who am i' } })) as { isError?: boolean };
+    expect(unknown.isError).toBe(true);
+
+    const board = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    try {
+      expect(board.session('ses_1')).toMatchObject({ harness: 'opencode', handle: 'glm', harness_pid: process.pid });
+    } finally {
+      board.close();
+    }
+  });
+});

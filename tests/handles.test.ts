@@ -23,6 +23,12 @@ describe('deriveHandle', () => {
     expect(deriveHandle('gpt-5-mini')).toBe('gpt');
   });
 
+  it('prefers an all-letter name over a version-like segment', () => {
+    expect(deriveHandle('kimi-k3')).toBe('kimi');
+    expect(deriveHandle('glm-5.3')).toBe('glm');
+    expect(deriveHandle('o3')).toBe('o3');
+  });
+
   it('never returns a reserved handle', () => {
     expect(deriveHandle('acme-user')).toBe('user-agent');
   });
@@ -42,6 +48,22 @@ describe('HandleMap', () => {
     const map = new HandleMap(tempDir());
     map.ensure();
     expect(map.handleFor('claude-opus-6')).toBe('opus2');
+  });
+
+  it('gives a tier model the tier variant when the family name is taken', () => {
+    const map = new HandleMap(tempDir());
+    map.write({ 'glm-5.2': 'glm' });
+    expect(map.handleFor('zai/glm-5.2-flash')).toBe('glm-flash');
+    expect(map.handleFor('gemini-3-pro')).toBe('gemini');
+    expect(map.handleFor('gemini-3.1-pro')).toBe('gemini-pro');
+  });
+
+  it('uses a default handle for a model missing from an older file, if free', () => {
+    const map = new HandleMap(tempDir());
+    map.write({ 'claude-opus-5-5': 'opus' });
+    expect(map.handleFor('glm-5.3-flash')).toBe('glm-flash'); // flash first must not take "glm"
+    expect(map.handleFor('glm-5.3')).toBe('glm');
+    expect(map.handleFor('moonshotai/kimi-k3')).toBe('kimi');
   });
 
   it('rejects invalid and reserved renames', () => {

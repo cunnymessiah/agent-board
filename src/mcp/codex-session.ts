@@ -12,7 +12,7 @@ export function threadCreatedMs(id: string): number | null {
   return /^[0-9a-f]{12}$/i.test(hex) ? parseInt(hex, 16) : null;
 }
 
-function samePath(a: string, b: string): boolean {
+export function samePath(a: string, b: string): boolean {
   const norm = (p: string) => p.replace(/[\\/]+$/, '').replace(/\\/g, '/');
   return process.platform === 'win32' ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
 }

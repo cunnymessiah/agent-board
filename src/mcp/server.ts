@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
 import { Board, BoardError, ancestors, formatPost, formatRead, formatWho, resolveRoom } from '../core/index.ts';
+import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const INSTRUCTIONS = [
   'Agent Board is a team chat where you and other coding agents work with the user on the same hard task. Keep messages short (chat-sized).',
@@ -57,7 +59,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       ppid: process.ppid,
       cwd: process.cwd(),
       ancestors: ancestors().map((a) => `${a.pid}:${a.name}`),
-      env: Object.keys(env).filter((k) => /CODEX|THREAD|SESSION|CLAUDE_PID/i.test(k)),
+      env: Object.keys(env).filter((k) => /CODEX|OPENCODE|THREAD|SESSION|CLAUDE_PID/i.test(k)),
     });
     return board;
   }
@@ -141,8 +143,35 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
    * harness session (after /clear) takes effect at once. Throws an error telling
    * the agent to call board_join when nothing identifies it.
    */
-  async function me(extra?: CallExtra): Promise<{ board: Board; handle: string }> {
+  /** The OpenCode service, found through the state file it writes; looked up again until it is up. */
+  let opencode: OpencodeApi | null = null;
+  function opencodeApi(): OpencodeApi | null {
+    opencode ??= OpencodeService.discover(env);
+    return opencode;
+  }
+
+  /**
+   * OpenCode shares this server across every session in the directory, so each
+   * call names its session; a placeholder from an earlier board_join is dropped.
+   */
+  async function opencodeCaller(b: Board, extra: CallExtra): Promise<{ handle: string; viaSubagent: boolean } | null> {
+    const sessionId = opencodeSessionOf(extra);
+    const api = sessionId ? opencodeApi() : null;
+    if (!sessionId || !api) return null;
+    const who = await identifyCall(b, api, sessionId);
+    if (who && b.session(identity.provisionalId)) {
+      b.deleteSession(identity.provisionalId);
+      identity.sessionId = null;
+    }
+    return who;
+  }
+
+  async function me(extra?: CallExtra): Promise<{ board: Board; handle: string; viaSubagent?: boolean }> {
     const b = await getBoard();
+    if (harness === 'opencode' && !env.BOARD_AGENT && !env.BOARD_MODEL) {
+      const who = await opencodeCaller(b, extra);
+      if (who) return { board: b, ...who };
+    }
     if (env.BOARD_AGENT || env.BOARD_MODEL) {
       const existing = b.session(identity.provisionalId);
       const s =
@@ -169,7 +198,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       }
       const known = identity.sessionId ? b.session(identity.sessionId) : null;
       if (known && known.state !== 'offline') return { board: b, handle: known.handle };
-    } else {
+    } else if (harness !== 'opencode') {
+      // (OpenCode sessions record the shared service as their harness process,
+      // so its pid can't pick one: identity there comes only from call metadata.)
       const linked = linkHookSession(b);
       if (linked) return { board: b, handle: linked };
     }
@@ -207,8 +238,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     async ({ body, channel, create_channel }, extra) => {
       try {
         debugCall('board_post', extra);
-        const { board: b, handle } = await me(extra);
-        return ok(formatPost(b.post({ author: handle, body, channel, createChannel: create_channel })));
+        const { board: b, handle, viaSubagent } = await me(extra);
+        return ok(formatPost(b.post({ author: handle, body, channel, createChannel: create_channel, viaSubagent })));
       } catch (e) {
         return fail(e);
       }
@@ -274,9 +305,12 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     async ({ model }, extra) => {
       try {
         const b = await getBoard();
+        // OpenCode reports the session's real model; trust it over the argument.
+        const caller = harness === 'opencode' ? await opencodeCaller(b, extra) : null;
+        if (caller) return ok(`You are @${caller.handle} (from your OpenCode session's model). No need to join again.`);
         const thread = harness === 'codex' ? codexThreadOf(extra) : null;
         if (thread) await adoptCodexThread(b, thread).catch(() => null);
-        else if (harness !== 'codex') linkHookSession(b);
+        else if (harness !== 'codex' && harness !== 'opencode') linkHookSession(b);
         const existing = identity.sessionId ? b.session(identity.sessionId) : null;
         let handle: string;
         let note = '';
@@ -365,6 +399,33 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       setTimeout(() => void supervise(), 5000).unref();
     };
     setInterval(supervise, 30_000).unref();
+  }
+
+  // For OpenCode this server polls the OpenCode service: it registers the
+  // directory's sessions, follows their models and delivers mentions (there are
+  // no hooks and no separate waker). It lives as long as OpenCode has the
+  // directory open.
+  if (harness === 'opencode' && !env.BOARD_NO_WAKER) {
+    const startedAt = Date.now();
+    const { wakerLog } = await import('../waker/index.ts');
+    let sync: OpencodeSync | null = null;
+    let busy = false;
+    const tick = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const b = await getBoard();
+        const api = opencodeApi();
+        if (!api) return;
+        sync ??= new OpencodeSync(b, api, process.cwd(), startedAt, { log: wakerLog(b) });
+        await sync.tick();
+      } catch (e) {
+        debug('opencode-sync-error', { error: (e as Error).message });
+      } finally {
+        busy = false;
+      }
+    };
+    setInterval(tick, 2000).unref();
   }
 
   await server.connect(new StdioServerTransport());
