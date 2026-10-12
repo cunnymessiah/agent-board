@@ -95,7 +95,9 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
  * UserPromptSubmit (seen in a request dump), so without this every peer wake
  * reset the loop breaker.
  */
-const NOT_TYPED = /^\s*(\[board\]|<board-notification>|<system-reminder>|\[SYSTEM NOTIFICATION)/;
+// The hook sees Claude Code's queued form of a rewake ("<task-notification>…"),
+// not the "<system-reminder>[SYSTEM NOTIFICATION…" wrapper the model gets.
+const NOT_TYPED = /^\s*(\[board\]|<board-notification>|<task-notification>|<system-reminder>|\[SYSTEM NOTIFICATION)/;
 
 /** A prompt the user typed, as opposed to a board wake or harness notification delivered as a prompt. */
 export function isHumanPrompt(prompt: string | undefined): boolean {

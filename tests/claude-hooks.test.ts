@@ -122,11 +122,14 @@ describe('Claude Code hooks', () => {
       b.post({ author: 'astra', body: '@opus need eyes on auth' });
     });
     const before = withBoard(board, (b) => b.lastHumanPostId());
-    // As captured from a real request: the wake arrives wrapped in Claude Code's notification.
-    const wakePrompt =
-      '<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\n' +
-      '<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command "SessionStart:startup": [board] @opus: astra mentioned you';
-    expect(promptSubmit({ session_id: 'sess-1', cwd: dir, prompt: wakePrompt }, env).stdout).toBeUndefined();
+    // The hook sees Claude Code's queued form of the wake turn (from the
+    // transcript); the model gets it inside a further [SYSTEM NOTIFICATION] wrapper.
+    const queued =
+      '<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command "Stop": [board] @opus: astra mentioned you';
+    const rendered = '<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\n' + queued;
+    for (const wakePrompt of [queued, rendered]) {
+      expect(promptSubmit({ session_id: 'sess-1', cwd: dir, prompt: wakePrompt }, env).stdout).toBeUndefined();
+    }
     withBoard(board, (b) => expect(b.lastHumanPostId()).toBe(before));
     // The user typing does count, and gets the summary.
     const typed = JSON.parse(promptSubmit({ session_id: 'sess-1', cwd: dir, prompt: 'what did astra want?' }, env).stdout!).hookSpecificOutput;
