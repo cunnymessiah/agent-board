@@ -431,6 +431,7 @@ export class Board {
         } else {
           throw new BoardError('A session needs a model or a handle.');
         }
+        this.startInbox(handle!);
       }
       const t = this.now();
       this.db
@@ -462,6 +463,21 @@ export class Board {
         );
       return this.session(input.sessionId)!;
     });
+  }
+
+  /**
+   * A handle joining for the first time starts with the history read, as on
+   * joining a chat server: otherwise its first board_read pages through old
+   * messages before reaching the mention that woke it. Mentions waiting for it
+   * stay unread (read returns undelivered mentions behind the cursor), and the
+   * history is one board_read with unread_only false away.
+   */
+  startInbox(handle: string): void {
+    const seen = this.db.prepare('SELECT 1 FROM cursors WHERE handle = ? UNION ALL SELECT 1 FROM sessions WHERE handle = ? LIMIT 1').get(handle, handle);
+    if (seen) return;
+    this.db
+      .prepare('INSERT INTO cursors (handle, channel, last_read_id) SELECT ?, channel, MAX(id) FROM messages GROUP BY channel')
+      .run(handle);
   }
 
   setSessionState(sessionId: string, state: string): void {

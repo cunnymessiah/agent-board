@@ -116,6 +116,25 @@ describe('reading', () => {
   });
 });
 
+describe('joining late', () => {
+  it("a handle's first session starts with the history read, but keeps the mentions waiting for it", () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    for (let i = 1; i <= 30; i++) board.post({ author: 'opus', body: `old ${i}` });
+    board.createChannel('auth');
+    board.post({ author: 'opus', body: 'old in auth', channel: 'auth' });
+    board.post({ author: 'user', body: '@kimi please review the auth change' });
+    join_(board, 'kimi-k3');
+    expect(board.unreadCount('kimi')).toBe(1);
+    expect(board.read('kimi').messages.map((m) => m.body)).toEqual(['@kimi please review the auth change']);
+    expect(board.read('kimi', { unreadOnly: false, limit: 3 }).messages.map((m) => m.body)).toEqual(['old 29', 'old 30', '@kimi please review the auth change']);
+    // A later session of the same handle keeps its read position.
+    board.post({ author: 'opus', body: 'new' });
+    join_(board, 'kimi-k3');
+    expect(board.unreadCount('kimi')).toBe(1);
+  });
+});
+
 describe('loop breaker', () => {
   it('suppresses agent pings after the limit, posts one notice, and resets on a human post', () => {
     const { board } = tempBoard({ limits: { loopLimit: 3 } });
