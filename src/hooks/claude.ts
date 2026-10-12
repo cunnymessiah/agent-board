@@ -250,6 +250,18 @@ export interface WatchOptions {
   signal?: AbortSignal;
 }
 
+/*
+ * Mid-turn delivery, not done (yet): a mention that arrives while the session is
+ * working waits for Stop, however long the turn runs (Codex behaves the same).
+ * Claude Code's PostToolUse hook could close that gap: after each tool call,
+ * claim any unread mentions and return a one-line notice as
+ * hookSpecificOutput.additionalContext ("new mention from sol; read it at a
+ * stopping point"). With nothing unread it would print nothing, so no context is
+ * added, but it costs a hook process per tool call, and interrupts agents
+ * mid-task, so the skill would need a line on finishing the current step first.
+ * Revisit if late answers between agents become a problem (user, 2026-10-13).
+ */
+
 /**
  * The asyncRewake watcher, armed at SessionStart and after every Stop. It waits
  * until the session is idle and has a mention to deliver, claims it, and exits 2
