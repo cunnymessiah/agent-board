@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { assertSafeCodexCommand } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
-import { type Board, boardExcludePattern, pidAlive, worktreeOf } from '../core/index.ts';
+import { type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
 
 /**
  * `codex app-server daemon version`, or null when it can't be read. Asynchronous,
@@ -30,9 +30,12 @@ export async function doctorReport(board: Board): Promise<string> {
   // Harness configs live in the worktree they run in (sol's project review R3).
   const tree = worktreeOf(room);
   const exclude = boardExcludePattern(room);
-  const git = !room.gitCommonDir
-    ? 'no (room is the directory itself)'
-    : `yes (${room.gitCommonDir}); ${exclude ? `${exclude} excluded via info/exclude` : 'the board lives in the git dir, which git never tracks'}`;
+  const where = exclude
+    ? `${exclude} excluded via info/exclude`
+    : boardInGitDir(room)
+      ? 'the board lives in the git dir, which git never tracks'
+      : 'WARNING: .board/ is not excluded; add it to .gitignore so its database is never committed';
+  const git = !room.gitCommonDir ? 'no (room is the directory itself)' : `yes (${room.gitCommonDir}); ${where}`;
   const lines = [
     `Room:        ${room.root}`,
     `Room id:     ${room.id}`,

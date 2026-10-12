@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { initHarnesses } from '../src/cli/setup.ts';
-import { Board, NoRoomError, ancestors, boardExcludePattern, isGitDir, resolveRoom, worktreeOf } from '../src/core/index.ts';
+import { Board, NoRoomError, ancestors, boardExcludePattern, boardInGitDir, isGitDir, resolveRoom, worktreeOf } from '../src/core/index.ts';
 import { tempDir } from './helpers.ts';
 
 function git(cwd: string, ...args: string[]) {
@@ -103,6 +103,31 @@ describe('resolveRoom', () => {
     expect(readFileSync(join(repo, '.git', 'info', 'exclude'), 'utf8')).toContain('/sub/.board/');
     const status = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: repo, encoding: 'utf8' });
     expect(status).toBe('');
+  });
+
+  it("keeps a board out of git in a linked worktree or a separate git dir's worktree too (sol's doctor review #1)", () => {
+    const status = (dir: string) => execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: dir, encoding: 'utf8' });
+    // A fresh repo whose main board was never opened, and a linked worktree beside it.
+    const base = tempDir();
+    const repo = join(base, 'repo');
+    const wt = join(base, 'wt');
+    execFileSync('git', ['init', '-q', repo]);
+    git(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    git(repo, 'worktree', 'add', '-q', wt, '-b', 'feature');
+    // And a repo whose git dir lives elsewhere.
+    const sep = join(base, 'sep');
+    execFileSync('git', ['init', '-q', '--separate-git-dir', join(base, 'sep.git'), sep]);
+    for (const dir of [wt, sep]) {
+      const room = resolveRoom(dir, { BOARD_ROOM_DIR: dir });
+      Board.open(room).close();
+      expect(boardExcludePattern(room), dir).toBe('/.board/');
+      expect(status(dir), dir).toBe('');
+      expect(boardInGitDir(room)).toBe(false);
+    }
+    // A bare repo's board really is inside git's dir.
+    execFileSync('git', ['init', '-q', '--bare', join(base, 'b.git')]);
+    const bare = resolveRoom(join(base, 'b.git'), {});
+    expect([boardExcludePattern(bare), boardInGitDir(bare)]).toEqual([null, true]);
   });
 
   it('BOARD_ROOM_DIR overrides', () => {

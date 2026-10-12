@@ -117,18 +117,41 @@ export function worktreeOf(room: Room, cwd: string = process.cwd()): string {
   }
 }
 
+/** The worktree containing `dir`, or null when `dir` is in none (inside a git dir, or outside git). */
+function worktreeContaining(dir: string): string | null {
+  try {
+    const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
+    return top ? realpathSync(top) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The `info/exclude` pattern that keeps the room's .board/ out of git, rooted at
- * the repo: `/.board/`, or `/sub/.board/` for a BOARD_ROOM_DIR inside the repo.
- * Null when there's nothing to exclude: no git, a board inside the git dir
- * itself, or one outside the worktree.
+ * the worktree that holds it (the main one, a linked one, or that of a separate
+ * git dir): `/.board/`, or `/sub/.board/` for a BOARD_ROOM_DIR deeper in. The
+ * common dir's info/exclude applies in every worktree. Null when the board is
+ * in no worktree (no git, or inside a git dir, which git never tracks; see
+ * boardInGitDir) (sol's doctor review #1).
  */
 export function boardExcludePattern(room: Room): string | null {
-  const common = room.gitCommonDir;
-  if (!common || basename(common) !== '.git') return null;
-  const rel = relative(realpathSync(dirname(common)), room.root).replace(/\\/g, '/');
+  if (!room.gitCommonDir) return null;
+  const top = worktreeContaining(room.root);
+  if (!top) return null;
+  const rel = relative(top, room.root).replace(/\\/g, '/');
   if (rel.startsWith('..') || isAbsolute(rel)) return null;
   return `/${rel ? rel + '/' : ''}.board/`;
+}
+
+/** Whether the room's board sits inside a git dir (a bare repo's, a submodule's), where git never tracks it. */
+export function boardInGitDir(room: Room): boolean {
+  if (!room.gitCommonDir) return false;
+  try {
+    return execFileSync('git', ['rev-parse', '--is-inside-git-dir'], { cwd: room.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim() === 'true';
+  } catch {
+    return false;
+  }
 }
 
 /** Whether `dir` is the room's git directory itself (a bare repo's, say): no worktree files there. */
