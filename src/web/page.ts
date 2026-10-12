@@ -1148,7 +1148,10 @@ ${SPRITE}
 
   // Shows a repo file a message points at: an image as itself, text with line
   // numbers, scrolled to \`line\` when the message named one (src/x.ts:120).
+  let opening = 0; // the latest openFile; an earlier one still loading must not overwrite it
+
   async function openFile(path, line) {
+    const mine = ++opening;
     const view = el('note-body');
     el('note-title').textContent = path + (line ? ':' + line : '');
     el('note').style.display = 'flex';
@@ -1164,6 +1167,7 @@ ${SPRITE}
     view.textContent = 'Loading…';
     const res = await fetch(fileUrl(path));
     const text = await res.text();
+    if (mine !== opening) return; // another file was opened meanwhile (astra's files review #2)
     if (!res.ok) {
       view.textContent = text || 'Could not open ' + path + '.';
       return;
@@ -1416,11 +1420,14 @@ ${SPRITE}
         return;
       }
       // Attachments go in as their paths, one per line, after the text.
-      const body = [raw[0] === '/' ? raw.slice(1) : raw, ...attached()].filter(Boolean).join('\\n');
+      const sent = pending.filter((p) => p.path);
+      const body = [raw[0] === '/' ? raw.slice(1) : raw, ...sent.map((p) => p.path)].filter(Boolean).join('\\n');
       const r = await api('/api/post', { channel, body });
       if (r.error) return setHint(r.error, true);
       input.value = '';
-      pending = [];
+      // Only what this post carried: images attached (dropped or pasted) while it
+      // was in flight stay for the next one (astra's files review #1).
+      pending = pending.filter((p) => !sent.includes(p));
       renderPending();
       // The user may have switched channels while this was in flight: only show
       // it here if it belongs here; the event stream counts it for its own channel.

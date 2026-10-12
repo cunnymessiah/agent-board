@@ -355,6 +355,8 @@ describe('board web files and attachments', () => {
     expect((await file('../outside.txt')).status).toBe(404);
     expect((await file(join(root, '..'))).status).toBe(403);
     expect((await file('.git/config')).status).toBe(403);
+    // Any case (Windows paths ignore it; elsewhere .GIT simply doesn't exist).
+    for (const p of ['.GIT/config', '.Git/CONFIG']) expect((await file(p)).status, p).not.toBe(200);
     expect((await file('blob.dat')).status).toBe(415);
     expect((await file('src/missing.ts')).status).toBe(404);
     expect((await file('src/a.ts', 'wrong-token')).status).toBe(403);

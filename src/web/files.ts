@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, openSync, readSync, closeSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 
 /**
  * Files the web view can show: anything inside the repo a message points at
@@ -37,12 +37,15 @@ export function resolveRepoFile(root: string, path: string): string {
   if (!p || p.includes('\0')) throw new FileError(400, 'Bad path.');
   const full = isAbsolute(p) || /^[A-Za-z]:\//.test(p) ? resolve(p) : resolve(root, p);
   if (!existsSync(full)) throw new FileError(404, `No file ${path}.`);
-  const real = realpathSync(full);
-  const base = realpathSync(root);
+  // The OS's own spelling of both paths: on Windows that fixes case, 8.3 short
+  // names and trailing dots, so .GIT or GIT~1 can't pass for something else.
+  const real = realpathSync.native(full);
+  const base = realpathSync.native(root);
   const rel = relative(base, real);
-  // Inside the repo (symlinks resolved), and not git's internals.
+  // Inside the repo (symlinks resolved), and not git's internals, in any case
+  // (astra's files review #3: .GIT/config was served on Windows).
   if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw new FileError(403, `${path} is outside the repo.`);
-  if (rel.split(sep).includes('.git')) throw new FileError(403, 'Git internals are not shown.');
+  if (rel.split(/[\\/]/).some((part) => part.toLowerCase() === '.git')) throw new FileError(403, 'Git internals are not shown.');
   if (!statSync(real).isFile()) throw new FileError(400, `${path} is not a file.`);
   return real;
 }

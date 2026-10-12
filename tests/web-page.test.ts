@@ -58,7 +58,11 @@ class El {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 /** Runs the page script against fake DOM, fetch and EventSource; `/api/post` answers only when released. */
-async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean; state?: Record<string, unknown>; receipts?: Record<string, string[]> } = {}) {
+async function loadPage(
+  history: unknown[] = [],
+  opts: { holdEdits?: boolean; holdFiles?: boolean; state?: Record<string, unknown>; receipts?: Record<string, string[]> } = {},
+) {
+  const heldFiles: (() => void)[] = [];
   const byId = new Map<string, El>();
   const document = {
     hidden: false,
@@ -93,7 +97,9 @@ async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean; st
     if (url === '/api/state') return json(state);
     if (url.startsWith('/api/file?')) {
       const text = 'line one\nline two\nline three';
-      return Promise.resolve({ ok: true, status: 200, text: async () => text });
+      const answer = { ok: true, status: 200, text: async () => text };
+      if (!opts.holdFiles) return Promise.resolve(answer);
+      return new Promise((resolve) => heldFiles.push(() => resolve(answer)));
     }
     if (url === '/api/upload') {
       uploads.push({ headers: init!.headers, body: init!.body });
@@ -135,7 +141,7 @@ async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean; st
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
   const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
-  return { byId, document, posts, commands, edits, held, uploads, shownIds, channelButton, emit, streams };
+  return { byId, document, posts, commands, edits, held, heldFiles, uploads, shownIds, channelButton, emit, streams };
 }
 
 describe('web page messages', () => {
@@ -308,6 +314,32 @@ describe('web page messages', () => {
     byId.get('input')!.value = 'look at this';
     byId.get('input')!.fire('keydown', { key: 'Enter' });
     expect(posts[0].body).toEqual({ channel: 'general', body: 'look at this\n.board/attachments/20261013-031500-ab12-shot.png' });
+  });
+
+  it('keeps the newest file open when an older one finishes loading late (astra files review #2)', async () => {
+    const { byId, heldFiles } = await loadPage([msg(1, 'opus', 'compare src/a.ts with docs/ui.png')], { holdFiles: true });
+    const links = byId.get('log')!.elements().filter((e) => e.className.startsWith('file'));
+    links[0].fire('click'); // text: still loading
+    links[1].fire('click'); // then the image
+    heldFiles[0](); // the text arrives last
+    for (let i = 0; i < 5; i++) await flush();
+    expect(byId.get('note-title')!.textContent).toBe('docs/ui.png');
+    expect(byId.get('note-body')!.className).toBe('image');
+  });
+
+  it('keeps images attached while a send was in flight (astra files review #1)', async () => {
+    const { byId, posts } = await loadPage();
+    const attach = (name: string) => byId.get('file')!.fire('change', { target: { files: [{ name, type: 'image/png' }], value: 'x' } });
+    attach('first.png');
+    for (let i = 0; i < 5; i++) await flush();
+    byId.get('input')!.value = 'with the first';
+    byId.get('input')!.fire('keydown', { key: 'Enter' }); // held until released
+    attach('second.png'); // dropped while sending
+    for (let i = 0; i < 5; i++) await flush();
+    posts[0].release({ id: 9, ts: 0, channel: 'general', author: 'user', kind: 'chat', viaSubagent: false, body: 'x', mentions: [] });
+    for (let i = 0; i < 5; i++) await flush();
+    expect(byId.get('pending')!.textContent).toContain('second.png');
+    expect(byId.get('pending')!.textContent).not.toContain('first.png');
   });
 
   it('badges the tab icon with unread messages, counting the open channel while the tab is hidden', async () => {
