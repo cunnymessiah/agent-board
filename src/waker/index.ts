@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CodexClient, type CodexThread, type CodexTurn } from '../adapters/codex-client.ts';
-import { type Board, type SessionRow, type WakeItem, pidAlive, renderWake, wakeMarker } from '../core/index.ts';
+import { type Board, type SessionRow, type WakeItem, pidAlive, renderNotice, wakeMarker } from '../core/index.ts';
 
 /** What the waker needs from Codex; the real one talks to the app-server daemon. */
 export interface CodexApi {
@@ -184,7 +184,7 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
         if (!items.length) continue;
         // The turn's user message is only a marker; the wake itself reaches the
         // agent through the session's prompt hook as developer context.
-        board.setWakeContext(s.session_id, renderWake(handle, items));
+        board.setWakeContext(s.session_id, renderNotice(handle, items));
         try {
           const turnId = await api.startTurn(s.session_id, wakeMarker(handle));
           inflight.set(turnId, { handle, threadId: s.session_id, items, started: Date.now(), polled: Date.now() });

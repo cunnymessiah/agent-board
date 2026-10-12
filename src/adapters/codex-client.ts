@@ -183,6 +183,8 @@ export interface CodexThread {
   cwd: string;
   status: { type: 'notLoaded' | 'idle' | 'active' | 'systemError'; activeFlags?: string[] };
   parentThreadId: string | null;
+  /** The thread's rollout file (JSON lines), where Codex records everything that happens in it. */
+  path?: string | null;
 }
 
 export interface CodexTurn {

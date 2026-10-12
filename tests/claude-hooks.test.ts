@@ -145,7 +145,9 @@ describe('Claude Code hooks', () => {
 
     const first = JSON.parse(stop({ session_id: 'sess-1', cwd: dir, stop_hook_active: false }, env).stdout!).hookSpecificOutput;
     expect(first.hookEventName).toBe('Stop');
-    expect(first.additionalContext).toMatch(/^\[board\] @opus: astra mentioned you in #general \(msg 1\): "@opus done with the parser"/);
+    // Hook context is system-role: a fixed notice, never the peer's own words.
+    expect(first.additionalContext).toMatch(/^\[board\] @opus: astra mentioned you in #general \(msg 1\)\. Read it with board_read, then handle it/);
+    expect(first.additionalContext).not.toContain('done with the parser');
 
     const second = stop({ session_id: 'sess-1', cwd: dir, stop_hook_active: true }, env);
     expect(second.stdout).toBeUndefined();

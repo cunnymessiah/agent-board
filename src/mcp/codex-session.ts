@@ -1,9 +1,38 @@
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import type { CodexThread } from '../adapters/codex-client.ts';
 import { type Board, type SessionRow, pidAlive } from '../core/index.ts';
 
 export interface ThreadSource {
   listLoaded(): Promise<string[]>;
   readThread(threadId: string): Promise<CodexThread>;
+}
+
+/**
+ * When a thread was last resumed, from its rollout file: resuming writes a
+ * `thread_settings_applied` event straight away, with no turn (verified live:
+ * same second as the new board MCP server). A turn writes one too, but then
+ * goes on to record the turn, so the event is the file's last record only
+ * after a resume, until the next turn. Null otherwise or if unreadable.
+ */
+export function rolloutResumedAt(path: string | null | undefined): number | null {
+  if (!path) return null;
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, 'r');
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, 65_536);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    const last = buf.toString('utf8').trimEnd().split('\n').at(-1);
+    const rec = last ? (JSON.parse(last) as { timestamp?: string; type?: string; payload?: { type?: string } }) : null;
+    if (rec?.type !== 'event_msg' || rec.payload?.type !== 'thread_settings_applied' || !rec.timestamp) return null;
+    const t = Date.parse(rec.timestamp);
+    return Number.isFinite(t) ? t : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
 }
 
 /** Codex thread ids are UUIDv7: the first 48 bits are the creation time in unix ms. */
@@ -31,12 +60,14 @@ export function claimedElsewhere(board: Board, threadId: string, mcpPid: number)
 
 /**
  * Finds the thread this Codex board MCP server belongs to, failing closed.
- * Codex starts one board MCP server per thread as the thread is created, but
- * runs SessionStart only at the first prompt. Nothing at startup names the
- * thread, so this adopts one only when exactly one loaded, top-level, unclaimed
- * thread in this directory was created within `windowMs` before our start.
- * Anything else (a resumed old thread, two new threads, a stale unclaimed one)
- * returns null and identity waits for hook or tool-call metadata (review #1).
+ * Codex starts one board MCP server per session window, but runs SessionStart
+ * only at the first prompt. Nothing at startup names the thread, so this adopts
+ * one only when exactly one loaded, top-level, unclaimed thread is in this
+ * directory and it either was created within `windowMs` before our start (a
+ * fresh launch) or was resumed within `resumeWindowMs` of it (its rollout ends
+ * in the resume record; see rolloutResumedAt). Anything else (two candidates, a
+ * thread left loaded after /new, a stale unclaimed one) returns null and
+ * identity waits for hook or tool-call metadata (review #1).
  */
 export async function discoverThread(
   src: ThreadSource,
@@ -44,6 +75,8 @@ export async function discoverThread(
   startedAt: number,
   isClaimed: (threadId: string) => boolean = () => false,
   windowMs = 2 * 60_000,
+  resumedAt: (thread: CodexThread) => number | null = (t) => rolloutResumedAt(t.path),
+  resumeWindowMs = 15_000,
 ): Promise<CodexThread | null> {
   const candidates: CodexThread[] = [];
   let unclaimedInDir = 0;
@@ -53,7 +86,9 @@ export async function discoverThread(
     if (thread.parentThreadId || !samePath(thread.cwd, cwd) || thread.status.type === 'notLoaded') continue;
     unclaimedInDir++;
     const created = threadCreatedMs(id);
-    if (created !== null && created <= startedAt + 5000 && startedAt - created <= windowMs) candidates.push(thread);
+    const fresh = created !== null && created <= startedAt + 5000 && startedAt - created <= windowMs;
+    const resumed = fresh ? null : resumedAt(thread);
+    if (fresh || (resumed !== null && Math.abs(resumed - startedAt) <= resumeWindowMs)) candidates.push(thread);
   }
   return candidates.length === 1 && unclaimedInDir === 1 ? candidates[0] : null;
 }

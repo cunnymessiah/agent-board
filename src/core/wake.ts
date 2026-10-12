@@ -37,6 +37,26 @@ export function renderWake(handle: string, items: WakeItem[]): string {
   return (head + tail).slice(0, WAKE_MAX);
 }
 
+/**
+ * A wake for privileged channels (Codex hook context is developer-role; Claude
+ * Code's hook context is system-role): a fixed event notice with no peer
+ * wording, which would otherwise carry more authority than the user's own
+ * messages. The agent gets the message itself from board_read, as a tool
+ * result, and acts on it at once:
+ *
+ *   [board] @astra: opus mentioned you in #auth (msg 42). Read it with board_read, then handle it: …
+ */
+export function renderNotice(handle: string, items: WakeItem[]): string {
+  if (!items.length) throw new Error('renderNotice needs at least one item');
+  const who = (m: WakeItem['message']) => (m.kind === 'system' ? 'the board' : m.author === 'user' ? 'the user' : m.author);
+  const fromPeer = items.some((i) => i.message.author !== 'user' && i.message.kind !== 'system');
+  const head =
+    items.length === 1
+      ? `[board] @${handle}: ${who(items[0].message)} mentioned you in #${items[0].message.channel} (msg ${items[0].message.id}).`
+      : `[board] @${handle}: ${items.length} new mentions (${[...new Set(items.map((i) => `${who(i.message)} in #${i.message.channel}`))].join(', ')}).`;
+  return `${head} ${ACTION}${fromPeer ? ' ' + PEER_NOTE : ''}`.slice(0, WAKE_MAX);
+}
+
 const NOTICE_LABEL = '[AGENT BOARD NOTIFICATION - NOT TYPED BY THE USER]';
 
 /**

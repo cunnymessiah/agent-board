@@ -7,7 +7,7 @@ import type { CodexThread, CodexTurn } from '../src/adapters/codex-client.ts';
 import { INSTRUCTION_BLOCK, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
 import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
-import { claimedElsewhere, discoverThread, registerThread, threadCreatedMs } from '../src/mcp/codex-session.ts';
+import { claimedElsewhere, discoverThread, registerThread, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
 import { type CodexApi, DaemonCodexApi, runWaker } from '../src/waker/index.ts';
 import { tempDir } from './helpers.ts';
 
@@ -338,6 +338,41 @@ describe('Codex thread discovery (MCP server startup)', () => {
     const resumedOwner = thread(uuidAt(t0 - 24 * 3600_000));
     const unrelatedNew = thread(uuidAt(t0 - 10_000, '7000-8000-000000000001'));
     expect(await discoverThread(source([resumedOwner, unrelatedNew]), 'F:/repo', t0)).toBeNull();
+  });
+
+  it('reads a resume from the rollout: the settings record with no turn after it', () => {
+    const dir = tempDir();
+    const line = (timestamp: string, type: string, payloadType: string) => JSON.stringify({ timestamp, type, payload: { type: payloadType } });
+    const write = (name: string, lines: string[]) => {
+      writeFileSync(join(dir, name), lines.join('\n') + '\n');
+      return join(dir, name);
+    };
+    const resumed = write('resumed.jsonl', [line('2026-10-12T08:10:00.000Z', 'event_msg', 'task_complete'), line('2026-10-12T08:37:58.357Z', 'event_msg', 'thread_settings_applied')]);
+    const turnRan = write('turn.jsonl', [line('2026-10-12T09:10:01.597Z', 'event_msg', 'thread_settings_applied'), line('2026-10-12T09:10:01.612Z', 'event_msg', 'task_started')]);
+    expect(rolloutResumedAt(resumed)).toBe(Date.parse('2026-10-12T08:37:58.357Z'));
+    expect(rolloutResumedAt(turnRan)).toBeNull();
+    expect(rolloutResumedAt(join(dir, 'missing.jsonl'))).toBeNull();
+    expect(rolloutResumedAt(null)).toBeNull();
+  });
+
+  it('adopts the one thread resumed as this server started', async () => {
+    const owner = thread(uuidAt(t0 - 24 * 3600_000));
+    const resumedNow = () => t0 + 300;
+    expect((await discoverThread(source([owner]), 'F:/repo', t0, undefined, undefined, resumedNow))?.id).toBe(owner.id);
+  });
+
+  it('fails closed on a resume that is ambiguous, stale, or a thread left loaded after /new', async () => {
+    const owner = thread(uuidAt(t0 - 24 * 3600_000));
+    const other = thread(uuidAt(t0 - 3600_000, '7000-8000-000000000003'));
+    const unrelatedNew = thread(uuidAt(t0 - 10_000, '7000-8000-000000000001'));
+    const at = (map: Record<string, number>) => (t: CodexThread) => map[t.id] ?? null;
+    // Resumed next to an unrelated new thread, or next to another resumed one.
+    expect(await discoverThread(source([owner, unrelatedNew]), 'F:/repo', t0, undefined, undefined, at({ [owner.id]: t0 }))).toBeNull();
+    expect(await discoverThread(source([owner, other]), 'F:/repo', t0, undefined, undefined, at({ [owner.id]: t0, [other.id]: t0 + 1000 }))).toBeNull();
+    // Resumed a minute before this server started: some other window's.
+    expect(await discoverThread(source([owner]), 'F:/repo', t0, undefined, undefined, at({ [owner.id]: t0 - 60_000 }))).toBeNull();
+    // Left loaded after /new: its rollout ends with a turn, not a resume.
+    expect(await discoverThread(source([owner]), 'F:/repo', t0, undefined, undefined, () => null)).toBeNull();
   });
 
   it('fails closed when two new threads, or a stale unclaimed one, share the directory', async () => {
