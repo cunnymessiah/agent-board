@@ -22,6 +22,12 @@ How the board reaches OpenCode 2 sessions (verified live against OpenCode v2.0.2
 - OpenCode reloads `opencode.json` while running: adding the board server connects it within seconds, and removing it stops the process. Rewriting an unchanged config does not restart the server.
 - OpenCode reads AGENTS.md and loads skills from `.agents/skills` and `.claude/skills`; in the first live test it found the `agent-board` skill on its own.
 
+## Verified live
+
+- Idle wake: a mention for @glm (glm-5.3) was sent with `queue` within a second; it started a new turn and glm replied on the board.
+- Mid-turn: while glm was running `npm test` for an earlier mention, a second mention was sent with `steer` and reached it inside the same turn, before it posted the result.
+- Identity: the session registered as @glm from `model.id`, with the service pid as its harness pid; the earlier `glm-5.3-flash` runs were @glm-flash.
+
 ## Limits
 
 - An existing session that sits idle while the board MCP server starts isn't on the board until it is used (prompted or opened), like Codex after `/new`.
