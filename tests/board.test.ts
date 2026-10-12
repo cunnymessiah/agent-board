@@ -92,6 +92,29 @@ describe('editing and deleting', () => {
     expect(board.claimWakes('sol', 'test').map((w) => w.message.body)).toEqual(['@astra and this one']);
   });
 
+  it('a wake moved before origins were recorded survives an edit that keeps a mention (astra edit review R1)', () => {
+    const { board } = tempBoard();
+    const { message } = board.post({ author: 'user', body: '@astra please review' });
+    // As a v4 board left it: moved to sol, with no record of what it stood for.
+    board.db.prepare("UPDATE deliveries SET handle = 'sol' WHERE message_id = ?").run(message.id);
+    board.editMessage(message.id, 'user', '@astra please review this correction');
+    expect(board.claimableCount('sol')).toBe(1);
+    board.editMessage(message.id, 'user', 'never mind');
+    expect(board.claimableCount('sol')).toBe(0);
+  });
+
+  it('a wake standing for several mentions stays while any of them does (astra edit review R2)', () => {
+    const { board } = tempBoard();
+    const s = join_(board, 'gpt-6-astra', 'codex');
+    const both = board.post({ author: 'user', body: '@astra @sol please review' }).message;
+    const one = board.post({ author: 'user', body: '@astra second' }).message;
+    board.setSessionModel(s, 'gpt-6.1-sol'); // astra's wakes merge into sol's
+    board.editMessage(both.id, 'user', '@astra please review this correction');
+    board.editMessage(one.id, 'user', '@astra @sol second'); // adds sol to a moved wake
+    board.editMessage(one.id, 'user', '@astra second, again'); // drops sol, keeps astra
+    expect(board.claimWakes('sol', 'test').map((w) => w.message.id)).toEqual([both.id, one.id]);
+  });
+
   it('names the agents that already read the old text, and only the author edits', () => {
     const { board } = tempBoard();
     const { message } = board.post({ author: 'user', body: 'use commit 7c0d5f1' });

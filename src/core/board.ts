@@ -130,6 +130,13 @@ export function pidAlive(pid: number | null | undefined): boolean {
   }
 }
 
+/**
+ * The origin of a delivery `d` with no recorded origins: its own handle when the
+ * message mentions it, else unknown ('*'): it was moved before origins were kept.
+ */
+const IMPLICIT_ORIGIN = `CASE WHEN EXISTS (SELECT 1 FROM messages m, json_each(m.mentions) j WHERE m.id = d.message_id AND j.value = d.handle)
+  THEN d.handle ELSE '*' END`;
+
 export function normalizeChannel(name: string): string {
   return name.trim().replace(/^#/, '').toLowerCase();
 }
@@ -529,14 +536,34 @@ export class Board {
    * mention even behind the cursor, so taking the newer cursor strands nothing.
    */
   private moveInbox(from: string, to: string): void {
+    const unread = "status IN ('pending', 'sent', 'suppressed')";
+    const moving = `SELECT message_id FROM deliveries WHERE handle = $from AND ${unread}`;
+    // Which mentions each wake stands for travels with it, so an edit that drops
+    // one cancels the wake only once none is left (astra's edit review R2). Make
+    // both sides' origins explicit before the rows merge, then carry them over.
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO deliveries (message_id, handle, status, via, attempts, updated, mentioned)
-         SELECT message_id, ?, status, via, attempts, ?, COALESCE(mentioned, handle) FROM deliveries
-         WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')`,
+        `INSERT OR IGNORE INTO delivery_origins (message_id, handle, mentioned)
+         SELECT d.message_id, d.handle, ${IMPLICIT_ORIGIN} FROM deliveries d
+         WHERE d.handle IN ($from, $to) AND d.message_id IN (${moving})
+           AND NOT EXISTS (SELECT 1 FROM delivery_origins o WHERE o.message_id = d.message_id AND o.handle = d.handle)`,
+      )
+      .run({ $from: from, $to: to });
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO delivery_origins (message_id, handle, mentioned)
+         SELECT message_id, $to, mentioned FROM delivery_origins WHERE handle = $from AND message_id IN (${moving})`,
+      )
+      .run({ $from: from, $to: to });
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO deliveries (message_id, handle, status, via, attempts, updated)
+         SELECT message_id, ?, status, via, attempts, ? FROM deliveries
+         WHERE handle = ? AND ${unread}`,
       )
       .run(to, this.now(), from);
-    this.db.prepare("DELETE FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')").run(from);
+    this.db.prepare(`DELETE FROM delivery_origins WHERE handle = $from AND message_id IN (${moving})`).run({ $from: from });
+    this.db.prepare(`DELETE FROM deliveries WHERE handle = ? AND ${unread}`).run(from);
     this.db
       .prepare(
         `INSERT INTO cursors (handle, channel, last_read_id)
@@ -966,20 +993,42 @@ export class Board {
         )
         .all(m.author, m.channel, id, id) as { handle: string }[];
 
-      // Cancel unread wakes for mentions the edit drops, by the handle the message
-      // mentioned: a model switch may have moved the wake to another handle
-      // (astra's edit review #3).
-      const unread = this.db
-        .prepare("SELECT handle, COALESCE(mentioned, handle) AS mentioned FROM deliveries WHERE message_id = ? AND status IN ('pending', 'sent', 'suppressed')")
-        .all(id) as { handle: string; mentioned: string }[];
-      const cancel = this.db.prepare('DELETE FROM deliveries WHERE message_id = ? AND handle = ?');
-      for (const d of unread) if (!targets.includes(d.mentioned)) cancel.run(id, d.handle);
+      // Cancel an unread wake once none of the mentions it stands for is left. A
+      // model switch may have moved it to another handle and merged several into
+      // it (astra's edit review #3, R2); one moved before origins were recorded
+      // stands for any of the old mentions, so it goes only when they all do (R1).
+      const originsOf = (handle: string): string[] => {
+        const rows = this.db.prepare('SELECT mentioned FROM delivery_origins WHERE message_id = ? AND handle = ?').all(id, handle) as { mentioned: string }[];
+        return rows.length ? rows.map((r) => r.mentioned) : [before.includes(handle) ? handle : '*'];
+      };
+      const stillMentioned = (o: string) => (o === '*' ? before.some((h) => targets.includes(h)) : targets.includes(o));
+      const unread = this.db.prepare("SELECT handle FROM deliveries WHERE message_id = ? AND status IN ('pending', 'sent', 'suppressed')").all(id) as { handle: string }[];
+      for (const { handle } of unread) {
+        const origins = originsOf(handle);
+        if (!origins.some(stillMentioned)) {
+          this.db.prepare('DELETE FROM deliveries WHERE message_id = ? AND handle = ?').run(id, handle);
+          this.db.prepare('DELETE FROM delivery_origins WHERE message_id = ? AND handle = ?').run(id, handle);
+        } else {
+          for (const o of origins.filter((x) => !stillMentioned(x))) {
+            this.db.prepare('DELETE FROM delivery_origins WHERE message_id = ? AND handle = ? AND mentioned = ?').run(id, handle, o);
+          }
+        }
+      }
+
       const joined = added.filter((h) => this.joinChannel(h, m.channel));
+      const addOrigin = this.db.prepare('INSERT OR IGNORE INTO delivery_origins (message_id, handle, mentioned) VALUES (?, ?, ?)');
       const wake = this.db.prepare(
         `INSERT INTO deliveries (message_id, handle, status, updated) VALUES (?, ?, 'pending', ?)
-         ON CONFLICT(message_id, handle) DO UPDATE SET status = 'pending', attempts = 0, updated = excluded.updated, mentioned = NULL`,
+         ON CONFLICT(message_id, handle) DO UPDATE SET status = 'pending', attempts = 0, updated = excluded.updated`,
       );
-      for (const h of added) wake.run(id, h, this.now());
+      for (const h of added) {
+        // A wake already here (moved in) keeps what it stood for, plus this mention.
+        if (this.db.prepare('SELECT 1 FROM deliveries WHERE message_id = ? AND handle = ?').get(id, h)) {
+          for (const o of originsOf(h)) addOrigin.run(id, h, o);
+        }
+        addOrigin.run(id, h, h);
+        wake.run(id, h, this.now());
+      }
       this.db
         .prepare('UPDATE messages SET body = ?, mentions = ?, edited = ?, rev = ? WHERE id = ?')
         .run(body, JSON.stringify(targets), this.now(), this.nextRev(), id);
@@ -1005,6 +1054,7 @@ export class Board {
       const m = this.message(id);
       if (!m || m.deleted) throw new BoardError(`No message #${id}.`);
       this.db.prepare("DELETE FROM deliveries WHERE message_id = ? AND status IN ('pending', 'sent', 'suppressed')").run(id);
+      this.db.prepare('DELETE FROM delivery_origins WHERE message_id = ?').run(id);
       this.db.prepare("UPDATE messages SET deleted = 1, body = '', rev = ? WHERE id = ?").run(this.nextRev(), id);
       return this.message(id)!;
     });

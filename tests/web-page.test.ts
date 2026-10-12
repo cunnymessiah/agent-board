@@ -58,7 +58,7 @@ class El {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 /** Runs the page script against fake DOM, fetch and EventSource; `/api/post` answers only when released. */
-async function loadPage(history: unknown[] = []) {
+async function loadPage(history: unknown[] = [], opts: { holdEdits?: boolean } = {}) {
   const byId = new Map<string, El>();
   const document = {
     getElementById: (id: string) => byId.get(id) ?? byId.set(id, new El('div')).get(id)!,
@@ -83,6 +83,7 @@ async function loadPage(history: unknown[] = []) {
   const posts: { body: any; release: (message: unknown) => void }[] = [];
   const commands: any[] = [];
   const edits: any[] = [];
+  const held: (() => void)[] = [];
   const json = (body: unknown) => Promise.resolve({ ok: true, status: 200, json: async () => body });
   const fetch = (url: string, init?: { body?: string }) => {
     if (url === '/api/state') return json(state);
@@ -92,7 +93,10 @@ async function loadPage(history: unknown[] = []) {
       edits.push({ url, ...req });
       const m = history.find((x: any) => x.id === req.id) as any;
       const rev = edits.length;
-      return json({ message: url === '/api/edit' ? { ...m, body: req.body, edited: 5, rev } : { ...m, body: '', deleted: true, rev }, notice: 'Already read by @astra.' });
+      const answer = () =>
+        json({ message: url === '/api/edit' ? { ...m, body: req.body, edited: 5, rev } : { ...m, body: '', deleted: true, rev }, notice: 'Already read by @astra.' });
+      if (!opts.holdEdits) return answer();
+      return new Promise((resolve) => held.push(() => resolve(answer())));
     }
     if (url === '/api/command') {
       commands.push(JSON.parse(init!.body!));
@@ -118,7 +122,7 @@ async function loadPage(history: unknown[] = []) {
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
   const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
-  return { byId, posts, commands, edits, shownIds, channelButton, emit, streams };
+  return { byId, posts, commands, edits, held, shownIds, channelButton, emit, streams };
 }
 
 describe('web page messages', () => {
@@ -206,6 +210,25 @@ describe('web page messages', () => {
     expect(body()).toBe('v2(edited)');
     emit('change', { ...msg(1, 'user', ''), rev: 10, deleted: true });
     expect(byId.get('log')!.querySelector('[data-id="1"]')).toBeNull();
+  });
+
+  it('a save closes the editor whether the stream or the answer arrives first (astra edit review R3)', async () => {
+    for (const streamFirst of [true, false]) {
+      const { byId, emit, held } = await loadPage([msg(1, 'user', 'v0')], { holdEdits: true });
+      const row = () => byId.get('log')!.querySelector('[data-id="1"]')!;
+      row().elements().find((e) => e.title === 'Edit')!.fire('click');
+      const ta = row().querySelector('.edit-box')!.elements().find((e) => e.tag === 'textarea')!;
+      ta.value = 'v1';
+      ta.fire('input');
+      ta.fire('keydown', { key: 'Enter' });
+      const saved = { ...msg(1, 'user', 'v1'), edited: 5, rev: 1 };
+      if (streamFirst) emit('change', saved);
+      held[0]();
+      for (let i = 0; i < 5; i++) await flush();
+      if (!streamFirst) emit('change', saved);
+      expect(row().querySelector('.edit-box')).toBeNull();
+      expect(row().querySelector('.body')!.textContent).toBe('v1(edited)');
+    }
   });
 
   it('groups consecutive posts by one author under one header', async () => {

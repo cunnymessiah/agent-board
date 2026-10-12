@@ -591,8 +591,10 @@ ${SPRITE}
       if (!text) return setHint('An edit can’t be empty: delete the message instead.', true);
       const r = await api('/api/edit', { id: m.id, body: text });
       if (r.error) return setHint(r.error, true);
+      // Saved: close the editor even if the stream already brought this version
+      // and applyChange has nothing left to apply (astra's edit review R3).
       drafts.delete(m.id);
-      applyChange(r.message);
+      if (!applyChange(r.message)) rerender();
       setHint(r.notice || '');
     };
     ta.addEventListener('input', () => {
@@ -626,14 +628,16 @@ ${SPRITE}
   // A history snapshot, brought up to date with any change seen after it was taken.
   const current = (list) => list.map((m) => (newer(latest.get(m.id), m) ? latest.get(m.id) : m)).filter((m) => !m.deleted);
 
-  // An edit or delete (from here or another tab) redraws the channel, keeping the scroll position.
+  // An edit or delete (from here or another tab) redraws the channel, keeping the
+  // scroll position. Returns whether it changed anything.
   function applyChange(m) {
     noteChange(m);
     const i = msgs.findIndex((x) => x.id === m.id);
-    if (i < 0 || !newer(m, msgs[i])) return;
+    if (i < 0 || !newer(m, msgs[i])) return false;
     if (m.deleted) msgs.splice(i, 1);
     else msgs[i] = m;
     rerender();
+    return true;
   }
 
   function restoreDrafts() {

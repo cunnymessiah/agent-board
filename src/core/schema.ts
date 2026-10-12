@@ -83,4 +83,19 @@ export const MIGRATIONS: string[] = [
   // moved the delivery to another handle (NULL: the delivery's own handle).
   // An edit that drops the mention must cancel the moved wake too.
   `ALTER TABLE deliveries ADD COLUMN mentioned TEXT;`,
+  // v6: one delivery can stand for several mentions once model switches merge
+  // them, so origins get their own table: a row per mentioned handle a delivery
+  // carries. No rows: the delivery's own handle if the message mentions it,
+  // else unknown (moved before origins were recorded). '*' marks unknown too.
+  `
+  CREATE TABLE delivery_origins (
+    message_id  INTEGER NOT NULL,
+    handle      TEXT NOT NULL,
+    mentioned   TEXT NOT NULL,
+    PRIMARY KEY (message_id, handle, mentioned)
+  );
+  INSERT OR IGNORE INTO delivery_origins (message_id, handle, mentioned)
+    SELECT message_id, handle, mentioned FROM deliveries WHERE mentioned IS NOT NULL;
+  ALTER TABLE deliveries DROP COLUMN mentioned;
+  `,
 ];
