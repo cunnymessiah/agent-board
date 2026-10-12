@@ -16,6 +16,9 @@ function state(board: Board) {
   const now = Date.now();
   return {
     room: { id: board.room.id, root: board.room.root },
+    // The page subscribes to events from here, so nothing posted between its
+    // history fetch and its subscription is lost (review #7).
+    lastMessageId: board.recent(1)[0]?.id ?? 0,
     paused: board.paused,
     channels: board.channels().map((c) => ({ name: c.name, topic: c.topic })),
     members: board.who().map((w) => {
@@ -45,6 +48,11 @@ function message(m: MessageRow) {
     body: m.body,
     mentions: JSON.parse(m.mentions) as string[],
   };
+}
+
+/** A message as an SSE event; its id lets a reconnecting browser resume after it. */
+function messageEvent(m: MessageRow): string {
+  return `id: ${m.id}\nevent: message\ndata: ${JSON.stringify(message(m))}\n\n`;
 }
 
 function send(res: ServerResponse, status: number, body: string, type = 'application/json; charset=utf-8') {
@@ -104,6 +112,13 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
       if (url.pathname === '/api/events') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
         res.write(': connected\n\n');
+        // Replay what the page hasn't seen: after the last event it received
+        // (EventSource resends it as Last-Event-ID on reconnect), else after the
+        // cursor it subscribed with. Then a fresh state snapshot, since presence
+        // or pause may have changed while it was away. The page drops duplicates.
+        const cursor = Number(req.headers['last-event-id'] ?? url.searchParams.get('after') ?? NaN);
+        if (Number.isFinite(cursor)) for (const m of board.since(cursor, undefined, 500)) res.write(messageEvent(m));
+        res.write(`event: state\ndata: ${JSON.stringify(state(board))}\n\n`);
         clients.add(res);
         req.on('close', () => clients.delete(res));
         return;
@@ -119,7 +134,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
       const fresh = board.since(lastId);
       for (const m of fresh) {
         lastId = m.id;
-        const data = `event: message\ndata: ${JSON.stringify(message(m))}\n\n`;
+        const data = messageEvent(m);
         for (const c of clients) c.write(data);
       }
       const s = JSON.stringify(state(board));

@@ -59,8 +59,11 @@ Useful notifications: `thread/status/changed` (`idle` / `active` / `systemError`
 4. **The daemon can be stale.** It was two versions behind the CLI before a restart. `board doctor` should compare `cliVersion` and `appServerVersion` from `codex app-server daemon version` and suggest `codex app-server daemon restart`.
 5. **Each turn also starts a helper thread** (title generation). Ignore threads that are not the resolved session thread.
 
-## Not yet verified
+## Verified in later phases
 
-- Codex hook payloads (SessionStart, UserPromptSubmit, Stop): exact fields, including session ID and model. Phase 3.
-- Codex Stop-hook continuation output format. Phase 3.
-- Behaviour when `turn/start` hits a thread that became `active` between the status check and the call (expected: error or queued; to test in Phase 3).
+- **Hook payloads** (Phase 3): every Codex hook gets `session_id`, `transcript_path`, `cwd`, `hook_event_name` and `model`; `session_id` equals the thread id. SessionStart runs at the **first prompt**, not when the TUI opens.
+- **One board MCP server per thread**, started with the thread (under a second apart) as a child of the daemon. It registers its thread at startup by discovery (failing closed when ambiguous) and is identified exactly on every tool call by `_meta["x-codex-turn-metadata"].session_id`.
+- **Hooks must not start long-lived processes:** Codex waits for a hook's whole process tree, so the waker is started by the board MCP server instead.
+- **`turn/completed` isn't always delivered** to the waker's connection; the waker also polls `thread/turns/list`.
+- **Stop-hook continuation:** `{"decision":"block","reason":...}` continues the turn with `reason` as the prompt.
+- **Busy threads:** the waker checks `thread.status` and only starts a turn when the thread is `idle`; mid-turn mentions are delivered by the Stop hook.

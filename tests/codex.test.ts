@@ -1,12 +1,13 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { CodexThread, CodexTurn } from '../src/adapters/codex-client.ts';
 import { INSTRUCTION_BLOCK, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
-import { Board, resolveRoom } from '../src/core/index.ts';
+import { Board, pidAlive, resolveRoom } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
 import { claimedElsewhere, discoverThread, registerThread, threadCreatedMs } from '../src/mcp/codex-session.ts';
-import { type CodexApi, runWaker } from '../src/waker/index.ts';
+import { type CodexApi, DaemonCodexApi, runWaker } from '../src/waker/index.ts';
 import { tempDir } from './helpers.ts';
 
 /** A scripted Codex daemon: thread statuses we control, turns we complete by hand. */
@@ -467,4 +468,27 @@ describe('prompt hooks and the loop breaker', () => {
     expect(after.getMeta('human_prompt_after')).toBe('1');
     after.close();
   });
+});
+
+describe('Codex client cleanup (review #8)', () => {
+  it('kills the proxy when initialization fails, so retries do not leak processes', async () => {
+    const dir = tempDir();
+    const pidFile = join(dir, 'proxy.pid');
+    const fake = fileURLToPath(new URL('./fixtures/fake-codex-proxy.mjs', import.meta.url));
+    const prev = { bin: process.env.BOARD_CODEX_BIN, pid: process.env.FAKE_PROXY_PIDFILE };
+    process.env.BOARD_CODEX_BIN = `"${process.execPath}" "${fake}"`;
+    process.env.FAKE_PROXY_PIDFILE = pidFile;
+    const api = new DaemonCodexApi();
+    try {
+      await expect(api.readThread('t')).rejects.toThrow(/daemon rejected initialize/);
+      const pid = Number(readFileSync(pidFile, 'utf8'));
+      await until(() => !pidAlive(pid), 5000);
+    } finally {
+      api.close();
+      process.env.BOARD_CODEX_BIN = prev.bin;
+      process.env.FAKE_PROXY_PIDFILE = prev.pid;
+      if (prev.bin === undefined) delete process.env.BOARD_CODEX_BIN;
+      if (prev.pid === undefined) delete process.env.FAKE_PROXY_PIDFILE;
+    }
+  }, 20_000);
 });

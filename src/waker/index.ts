@@ -26,7 +26,14 @@ export class DaemonCodexApi implements CodexApi {
     c.on('notification', (method: string, params: any) => {
       if (method === 'turn/completed') for (const l of this.listeners) l(params.threadId, params.turn);
     });
-    await c.connect('agent-board-waker');
+    try {
+      await c.connect('agent-board-waker');
+    } catch (e) {
+      // Kill the proxy now: nothing else holds this client, so every failed
+      // retry would otherwise leave a process behind (review #8).
+      c.close();
+      throw e;
+    }
     this.client = c;
     return c;
   }

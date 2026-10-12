@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
@@ -64,11 +64,22 @@ export class CodexClient extends EventEmitter {
     this.send({ jsonrpc: '2.0', method, params });
   }
 
+  /**
+   * Stops the proxy process, even after a failed connect (which already marked
+   * the client closed). The proxy runs under a shell, so on Windows the whole
+   * process tree is killed; killing just the shell would orphan codex.exe.
+   */
   close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.proc?.kill();
-    this.fail(new Error('codex client closed'));
+    const proc = this.proc;
+    this.proc = null;
+    if (proc && proc.exitCode === null && proc.pid) {
+      if (process.platform === 'win32') {
+        spawnSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      } else {
+        proc.kill();
+      }
+    }
+    if (!this.closed) this.fail(new Error('codex client closed'));
   }
 
   private fail(e: Error): void {
@@ -82,7 +93,7 @@ export class CodexClient extends EventEmitter {
   }
 
   private send(obj: unknown): void {
-    this.proc!.stdin.write(encodeFrame(0x1, Buffer.from(JSON.stringify(obj))));
+    this.proc?.stdin.write(encodeFrame(0x1, Buffer.from(JSON.stringify(obj))));
   }
 
   private onData(chunk: Buffer): void {
@@ -117,7 +128,7 @@ export class CodexClient extends EventEmitter {
       if (this.buf.length < off + len) return;
       const payload = Buffer.from(this.buf.subarray(off, off + len));
       this.buf = this.buf.subarray(off + len);
-      if (opcode === 0x9) this.proc!.stdin.write(encodeFrame(0xa, payload));
+      if (opcode === 0x9) this.proc?.stdin.write(encodeFrame(0xa, payload));
       else if (opcode === 0x8) this.fail(new Error('codex app-server closed the connection'));
       else if (opcode === 0x1 || opcode === 0x0) {
         this.fragments.push(payload);

@@ -82,6 +82,10 @@ export const PAGE = /* html */ `<!doctype html>
   let channel = location.hash.slice(1) || 'general';
   let state = null;
   const unseen = new Map();
+  // Message ids already shown in the current channel, and already counted as
+  // unseen elsewhere: replays after a reconnect overlap with what we have.
+  let shown = new Set();
+  const counted = new Set();
   const TOKEN = /(@[a-z][a-z0-9_-]{0,31})|(\\.board\\/notes\\/[A-Za-z0-9][A-Za-z0-9._-]*\\.md)/gi;
 
   function node(tag, cls, text) {
@@ -133,6 +137,8 @@ export const PAGE = /* html */ `<!doctype html>
   }
 
   function append(m) {
+    if (shown.has(m.id)) return;
+    shown.add(m.id);
     const log = el('log');
     el('empty').style.display = 'none';
     const stick = atBottom();
@@ -148,6 +154,7 @@ export const PAGE = /* html */ `<!doctype html>
     const log = el('log');
     log.replaceChildren(el('empty'));
     el('empty').style.display = '';
+    shown = new Set();
     if (res.ok) for (const m of await res.json()) append(m);
     log.scrollTop = log.scrollHeight;
     renderState();
@@ -194,12 +201,19 @@ export const PAGE = /* html */ `<!doctype html>
   async function start() {
     state = await (await fetch('/api/state')).json();
     if (!state.channels.some((c) => c.name === channel)) channel = 'general';
+    // Subscribe from the snapshot's cursor, so a post between the history fetch
+    // and the subscription is replayed; reconnects resume via Last-Event-ID.
+    const after = state.lastMessageId;
     await loadChannel(channel);
-    const events = new EventSource('/api/events');
+    const events = new EventSource('/api/events?after=' + after);
     events.addEventListener('message', (e) => {
       const m = JSON.parse(e.data);
       if (m.channel === channel) append(m);
-      else { unseen.set(m.channel, (unseen.get(m.channel) || 0) + 1); renderState(); }
+      else if (!counted.has(m.id)) {
+        counted.add(m.id);
+        unseen.set(m.channel, (unseen.get(m.channel) || 0) + 1);
+        renderState();
+      }
     });
     events.addEventListener('state', (e) => { state = JSON.parse(e.data); renderState(); });
   }

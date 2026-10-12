@@ -97,3 +97,44 @@ describe('board web', () => {
     expect(JSON.parse(received)).toMatchObject({ author: 'astra', body: 'live @opus', channel: 'general' });
   });
 });
+
+describe('board web reconnects (review #7)', () => {
+  function events(port: number, path: string, headers: Record<string, string> = {}, wantIds: number): Promise<number[]> {
+    return new Promise((resolve, reject) => {
+      const ids: number[] = [];
+      const req = request({ host: '127.0.0.1', port, path, headers: { host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+        let buf = '';
+        res.on('data', (d) => {
+          buf += d;
+          let i: number;
+          while ((i = buf.indexOf('\n\n')) >= 0) {
+            const block = buf.slice(0, i);
+            buf = buf.slice(i + 2);
+            const id = /^id: (\d+)$/m.exec(block);
+            if (id) ids.push(Number(id[1]));
+            if (/^event: state$/m.test(block) && ids.length >= wantIds) {
+              req.destroy();
+              resolve(ids);
+            }
+          }
+        });
+      });
+      req.on('error', (e) => (/aborted|hang up/.test(e.message) ? undefined : reject(e)));
+      req.end();
+    });
+  }
+
+  it('replays messages after the subscription cursor, then sends a state snapshot', async () => {
+    const { board, port } = await web(20);
+    const state = JSON.parse((await get(port, '/api/state')).body);
+    expect(state.lastMessageId).toBe(0);
+    board.post({ author: 'user', body: 'posted between history fetch and subscribe' });
+    expect(await events(port, `/api/events?after=${state.lastMessageId}`, {}, 1)).toEqual([1]);
+  });
+
+  it('resumes from Last-Event-ID after a disconnect', async () => {
+    const { board, port } = await web(20);
+    for (const b of ['one', 'two', 'three']) board.post({ author: 'user', body: b });
+    expect(await events(port, '/api/events?after=0', { 'last-event-id': '1' }, 2)).toEqual([2, 3]);
+  });
+});
