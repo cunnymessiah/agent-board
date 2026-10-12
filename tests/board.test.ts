@@ -449,6 +449,23 @@ describe('numbered handles are temporary', () => {
     }
   });
 
+  it('a wake keeps its claim time through successive handoffs (sol project review R4)', () => {
+    const { board, clock } = tempBoard();
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.post({ author: 'user', body: '@astra @sol two handoffs' });
+    const older = board.claimWakes('astra', 'waker');
+    clock.t += 1000;
+    const newer = board.claimWakes('sol', 'waker');
+    clock.t += 1000;
+    board.setSessionModel('a', 'kimi-k3'); // astra → kimi: no row there yet
+    clock.t += 1000;
+    board.setSessionModel('a', 'gpt-6.1-sol'); // kimi → sol: merges into sol's newer claim
+    board.releaseWakes('x', older);
+    expect(board.claimableCount('sol')).toBe(0); // sol's claim is still out
+    board.releaseWakes('x', newer);
+    expect(board.claimableCount('sol')).toBe(1);
+  });
+
   it('an earlier claim failing late never undoes the resend that took over', () => {
     const { board, clock } = tempBoard();
     board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });

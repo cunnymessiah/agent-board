@@ -571,7 +571,9 @@ export class Board {
     // A wake in flight that merges into the destination's row for the same message
     // takes it over, unless the destination's own wake was claimed later: the
     // newest attempt is the one whose failure gives the mention back (sol's
-    // project review R1). An older claim's late failure then finds nothing.
+    // project review R1). An older claim's late failure then finds nothing. A sent
+    // wake keeps its claim time through every move, so that comparison holds
+    // across successive handoffs (R4).
     this.db
       .prepare(
         `UPDATE deliveries AS d SET status = 'sent', via = s.via, attempts = MAX(d.attempts, s.attempts), claim = s.claim, updated = s.updated
@@ -583,7 +585,7 @@ export class Board {
     this.db
       .prepare(
         `INSERT OR IGNORE INTO deliveries (message_id, handle, status, via, attempts, claim, updated)
-         SELECT message_id, ?, status, via, attempts, claim, ? FROM deliveries
+         SELECT message_id, ?, status, via, attempts, claim, CASE WHEN status = 'sent' THEN updated ELSE ? END FROM deliveries
          WHERE handle = ? AND ${unread}`,
       )
       .run(to, this.now(), from);
