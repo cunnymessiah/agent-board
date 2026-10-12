@@ -71,4 +71,12 @@ export const MIGRATIONS: string[] = [
     SELECT c.name, h.handle, CAST(strftime('%s', 'now') AS INTEGER) * 1000 FROM channels c, handles h
     WHERE c.name != 'general' AND h.kind = 'agent';
   `,
+  // v4: edits and deletes from the web view. rev orders changes to existing
+  // messages (from the meta counter message_rev) so the web view can stream them.
+  `
+  ALTER TABLE messages ADD COLUMN edited INTEGER;
+  ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE messages ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX messages_rev ON messages(rev) WHERE rev > 0;
+  `,
 ];

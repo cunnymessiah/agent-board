@@ -11,6 +11,13 @@ export interface WebOptions {
   pollMs?: number;
 }
 
+const POST_ROUTES: Record<string, 'post' | 'command' | 'edit' | 'delete'> = {
+  '/api/post': 'post',
+  '/api/command': 'command',
+  '/api/edit': 'edit',
+  '/api/delete': 'delete',
+};
+
 const NOTE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.md$/;
 
 /** What the page shows about each handle: model, presence, unread count. */
@@ -55,6 +62,8 @@ function message(m: MessageRow) {
     viaSubagent: !!m.via_subagent,
     body: m.body,
     mentions: JSON.parse(m.mentions) as string[],
+    edited: m.edited ?? null,
+    deleted: !!m.deleted,
   };
 }
 
@@ -117,14 +126,25 @@ function readBody(req: IncomingMessage, max = 16_384): Promise<string> {
 }
 
 /**
- * Handles a JSON POST from the page's composer: `{channel, body}` to post as
- * @user, or `{channel, command}` for a slash command (see commands.ts).
+ * Handles a JSON POST from the page: `{channel, body}` to post as @user,
+ * `{channel, command}` for a slash command (see commands.ts), `{id, body}` to
+ * edit one of @user's messages, `{id}` to delete any message.
  */
-async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse, kind: 'post' | 'command') {
+async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse, kind: 'post' | 'command' | 'edit' | 'delete') {
   try {
     if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) return send(res, 415, JSON.stringify({ error: 'Expected JSON.' }));
-    const input = JSON.parse(await readBody(req)) as { channel?: unknown; body?: unknown; command?: unknown };
+    const input = JSON.parse(await readBody(req)) as { channel?: unknown; body?: unknown; command?: unknown; id?: unknown };
     const channel = typeof input.channel === 'string' ? input.channel : 'general';
+    if (kind === 'edit' || kind === 'delete') {
+      if (!Number.isInteger(input.id)) return send(res, 400, JSON.stringify({ error: 'Missing message id.' }));
+      if (kind === 'delete') return send(res, 200, JSON.stringify({ message: message(board.deleteMessage(input.id as number)) }));
+      if (typeof input.body !== 'string') return send(res, 400, JSON.stringify({ error: 'Missing body.' }));
+      // The web view posts as @user, so it edits only @user's messages.
+      const r = board.editMessage(input.id as number, 'user', input.body);
+      const notice = formatPost(r).split('\n').slice(1);
+      if (r.alreadyRead.length) notice.push(`Already read by ${r.alreadyRead.map((h) => '@' + h).join(', ')}: they won't see the edit unless you mention them.`);
+      return send(res, 200, JSON.stringify({ message: message(r.message), notice: notice.join(' ') }));
+    }
     if (kind === 'command') {
       if (typeof input.command !== 'string') return send(res, 400, JSON.stringify({ error: 'Missing command.' }));
       return send(res, 200, JSON.stringify(runCommand(board, input.command, channel)));
@@ -149,6 +169,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
   const clients = new Set<ServerResponse>();
   let lastId = board.recent(1)[0]?.id ?? 0;
   let lastState = JSON.stringify(state(board));
+  let lastRev = board.lastRev();
   let port = 0;
   const token = randomBytes(24).toString('hex');
   const page = PAGE.replace('__BOARD_TOKEN__', token);
@@ -157,9 +178,10 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
     try {
       if (!hostAllowed(req, port)) return send(res, 403, 'forbidden host', 'text/plain');
       const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
-      if (req.method === 'POST' && (url.pathname === '/api/post' || url.pathname === '/api/command')) {
+      const action = req.method === 'POST' ? POST_ROUTES[url.pathname] : undefined;
+      if (action) {
         if (!postAllowed(req, port, Buffer.from(token))) return send(res, 403, JSON.stringify({ error: 'forbidden' }));
-        void fromPage(board, req, res, url.pathname === '/api/post' ? 'post' : 'command');
+        void fromPage(board, req, res, action);
         return;
       }
       if (req.method !== 'GET') return send(res, 405, 'method not allowed', 'text/plain');
@@ -217,6 +239,12 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
       for (const m of fresh) {
         lastId = m.id;
         const data = messageEvent(m);
+        for (const c of clients) c.write(data);
+      }
+      // Edits and deletes of messages already sent: the page updates them in place.
+      for (const m of board.changedSince(lastRev)) {
+        lastRev = m.rev ?? lastRev;
+        const data = `event: change\ndata: ${JSON.stringify(message(m))}\n\n`;
         for (const c of clients) c.write(data);
       }
       const s = JSON.stringify(state(board));

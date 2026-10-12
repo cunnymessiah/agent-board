@@ -45,6 +45,11 @@ class El {
     for (const fn of this.listeners[type] ?? []) fn({ preventDefault() {}, ...e });
   }
   focus() {}
+  /** Only the selectors the page uses: `.class` and `[data-id="n"]`. */
+  querySelector(sel: string): El | null {
+    const id = /^\[data-id="(.+)"\]$/.exec(sel);
+    return this.elements().find((e) => (id ? String(e.dataset.id) === id[1] : e.className.split(' ').includes(sel.slice(1)))) ?? null;
+  }
   elements(): El[] {
     return this.children.flatMap((c) => (typeof c === 'string' ? [] : [c, ...c.elements()]));
   }
@@ -76,10 +81,17 @@ async function loadPage(history: unknown[] = []) {
   };
   const posts: { body: any; release: (message: unknown) => void }[] = [];
   const commands: any[] = [];
+  const edits: any[] = [];
   const json = (body: unknown) => Promise.resolve({ ok: true, status: 200, json: async () => body });
   const fetch = (url: string, init?: { body?: string }) => {
     if (url === '/api/state') return json(state);
     if (url.startsWith('/api/messages')) return json(history);
+    if (url === '/api/edit' || url === '/api/delete') {
+      const req = JSON.parse(init!.body!);
+      edits.push({ url, ...req });
+      const m = history.find((x: any) => x.id === req.id) as any;
+      return json({ message: url === '/api/edit' ? { ...m, body: req.body, edited: 5 } : { ...m, body: '', deleted: true }, notice: 'Already read by @astra.' });
+    }
     if (url === '/api/command') {
       commands.push(JSON.parse(init!.body!));
       return json({ text: 'Created #parser.', channel: 'parser' });
@@ -95,7 +107,7 @@ async function loadPage(history: unknown[] = []) {
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
   const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
-  return { byId, posts, commands, shownIds, channelButton };
+  return { byId, posts, commands, edits, shownIds, channelButton };
 }
 
 describe('web page messages', () => {
@@ -133,6 +145,33 @@ describe('web page messages', () => {
     ]);
     const gutters = byId.get('log')!.elements().filter((e) => e.className.startsWith('gutter'));
     expect(gutters.map((g) => g.className)).toEqual(['gutter join', 'gutter leave', 'gutter topic', 'gutter info']);
+  });
+
+  it('edits your own message in place and deletes after a second click', async () => {
+    const { byId, edits, shownIds } = await loadPage([msg(1, 'user', 'use 7c0d5f1'), msg(2, 'astra', 'noise', 1_010_000)]);
+    const row = (id: number) => byId.get('log')!.querySelector(`[data-id="${id}"]`)!;
+    const button = (r: El, title: string) => r.elements().find((e) => e.title === title)!;
+    expect(button(row(2), 'Edit')).toBeUndefined(); // only your own posts
+    expect(button(row(2), 'Reply (mention @astra)')).toBeDefined();
+
+    button(row(1), 'Edit').fire('click');
+    const ta = row(1).querySelector('.edit-box')!.elements().find((e) => e.tag === 'textarea')!;
+    expect(ta.value).toBe('use 7c0d5f1');
+    ta.value = 'use b0271fa';
+    ta.fire('keydown', { key: 'Enter' });
+    for (let i = 0; i < 5; i++) await flush();
+    expect(edits[0]).toMatchObject({ url: '/api/edit', id: 1, body: 'use b0271fa' });
+    expect(row(1).querySelector('.body')!.textContent).toBe('use b0271fa(edited)');
+    expect(byId.get('hint')!.textContent).toBe('Already read by @astra.');
+
+    const del = button(row(2), 'Delete');
+    del.fire('click');
+    expect(edits).toHaveLength(1); // the first click only arms it
+    expect(del.textContent).toBe('Delete?');
+    del.fire('click');
+    for (let i = 0; i < 5; i++) await flush();
+    expect(edits[1]).toMatchObject({ url: '/api/delete', id: 2 });
+    expect(shownIds()).toEqual(['1']);
   });
 
   it('groups consecutive posts by one author under one header', async () => {

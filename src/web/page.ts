@@ -213,9 +213,22 @@ export const PAGE = /* html */ `<!doctype html>
          text-transform: uppercase; letter-spacing: .02em; align-self: center; }
   .tag.sub { background: var(--faint); }
   .meta time { font-size: 12px; color: var(--faint); margin-left: 2px; }
-  /* The message number (what agents cite, "#85"), only on hover. */
-  .msg .id { position: absolute; right: 16px; top: 4px; font-size: 11px; line-height: 18px; color: var(--faint); visibility: hidden; }
-  .msg:hover .id { visibility: visible; }
+  /* Hover toolbar: the message number (what agents cite, "#85"), reply, edit, delete. */
+  .actions { position: absolute; right: 16px; top: -14px; display: none; align-items: center; gap: 2px; padding: 2px; z-index: 1;
+             background: var(--side); border: 1px solid var(--deep); border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
+  .msg:hover .actions { display: flex; }
+  .msg.editing .actions { display: none; }
+  .actions .num { font-size: 11px; color: var(--faint); padding: 0 6px; }
+  .actions button { width: 28px; height: 28px; border: 0; border-radius: 4px; padding: 0; background: none; color: var(--muted);
+                    display: grid; place-items: center; cursor: pointer; }
+  .actions button:hover { background: var(--chan-hover); color: var(--strong); }
+  .actions button.danger:hover { color: var(--danger); }
+  .actions button.confirm, .actions button.confirm:hover { width: auto; padding: 0 8px; background: var(--danger); color: #fff; font-size: 12px; font-weight: 600; }
+  .msg.editing { background: var(--row-hover); }
+  .edit-box textarea { width: 100%; resize: none; border: 0; border-radius: 8px; margin: 4px 0 2px; padding: 8px 12px; max-height: 50vh;
+                       background: var(--input); color: var(--text); font: inherit; outline: none; }
+  .edit-help { font-size: 12px; color: var(--muted); }
+  .body .edited { font-size: 11px; color: var(--faint); margin-left: 4px; }
   .body { white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg.me { background: var(--me-bg); }
   .msg.me:hover { background: var(--me-hover); }
@@ -375,6 +388,8 @@ ${SPRITE}
   let shown = new Set();
   const counted = new Set();
   let prev = null; // the last message shown, for grouping
+  let msgs = []; // the current channel's messages, in order, for redrawing after an edit or delete
+  let hasStart = false; // the history reaches the channel's first message
   let missed = 0; // messages that arrived while scrolled up
   const AUTH = '__BOARD_TOKEN__';
   // Fenced code, inline code, a mention, a note path, a URL.
@@ -478,6 +493,136 @@ ${SPRITE}
     return out;
   }
 
+  function messageBody(m) {
+    const body = renderBody(m.body);
+    if (m.edited) {
+      const mark = node('span', 'edited', '(edited)');
+      mark.title = 'Edited ' + stamp(m.edited);
+      body.append(mark);
+    }
+    return body;
+  }
+
+  const ICONS = {
+    reply: 'M8 5 3 10l5 5M3 10h9a5 5 0 0 1 5 5v1',
+    edit: 'M4 16l.9-3.6 8.6-8.6 2.7 2.7-8.6 8.6ZM11.8 5.5l2.7 2.7',
+    trash: 'M4 6h12M8 6V4h4v2M5.5 6l.8 10h7.4l.8-10M8.5 9v4.5M11.5 9v4.5',
+  };
+  function iconSvg(path) {
+    const svg = svgNode('svg', { viewBox: '0 0 20 20', width: 18, height: 18, 'aria-hidden': 'true' });
+    svg.append(svgNode('path', { d: path, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    return svg;
+  }
+  function iconButton(title, path, cls) {
+    const b = node('button', cls || '');
+    b.type = 'button';
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.append(iconSvg(path));
+    return b;
+  }
+
+  // Hover actions: the number agents cite, reply (mention the author), edit
+  // (your own posts), delete (any message; click twice, or shift-click).
+  function toolbar(m, row) {
+    const bar = node('div', 'actions');
+    bar.append(node('span', 'num', '#' + m.id));
+    if (m.kind !== 'system' && m.author !== 'user') {
+      const reply = iconButton('Reply (mention @' + m.author + ')', ICONS.reply);
+      reply.addEventListener('click', () => insertMention(m.author));
+      bar.append(reply);
+    }
+    if (m.kind === 'chat' && m.author === 'user') {
+      const edit = iconButton('Edit', ICONS.edit);
+      edit.addEventListener('click', () => startEdit(m, row));
+      bar.append(edit);
+    }
+    const del = iconButton('Delete', ICONS.trash, 'danger');
+    let armed = 0;
+    const disarm = () => {
+      armed = 0;
+      del.className = 'danger';
+      del.replaceChildren(iconSvg(ICONS.trash));
+    };
+    del.addEventListener('click', async (e) => {
+      if (!armed && !e.shiftKey) {
+        del.className = 'danger confirm';
+        del.replaceChildren('Delete?');
+        armed = setTimeout(disarm, 3000);
+        return;
+      }
+      clearTimeout(armed);
+      disarm();
+      const r = await api('/api/delete', { id: m.id });
+      if (r.error) return setHint(r.error, true);
+      applyChange(r.message);
+    });
+    bar.append(del);
+    return bar;
+  }
+
+  function startEdit(m, row) {
+    const body = row.querySelector('.body');
+    if (!body || row.className.includes(' editing')) return;
+    row.className += ' editing';
+    body.style.display = 'none';
+    const box = node('div', 'edit-box');
+    const ta = node('textarea');
+    ta.value = m.body;
+    ta.rows = 1;
+    const grow = () => {
+      ta.style.height = 'auto';
+      ta.style.height = ta.scrollHeight + 'px';
+    };
+    box.append(ta, node('div', 'edit-help', 'escape to cancel · enter to save'));
+    row.querySelector('.content').append(box);
+    const save = async () => {
+      const text = ta.value.trim();
+      if (text === m.body) return rerender();
+      if (!text) return setHint('An edit can’t be empty: delete the message instead.', true);
+      const r = await api('/api/edit', { id: m.id, body: text });
+      if (r.error) return setHint(r.error, true);
+      applyChange(r.message);
+      setHint(r.notice || '');
+    };
+    ta.addEventListener('input', grow);
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        rerender();
+      } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        save();
+      }
+    });
+    grow();
+    ta.focus();
+    ta.selectionStart = ta.selectionEnd = ta.value.length;
+  }
+
+  // An edit or delete (from here or another tab) redraws the channel, keeping the scroll position.
+  function applyChange(m) {
+    const i = msgs.findIndex((x) => x.id === m.id);
+    if (i < 0) return;
+    if (m.deleted) msgs.splice(i, 1);
+    else msgs[i] = m;
+    rerender();
+  }
+
+  function rerender() {
+    const log = el('log');
+    const top = log.scrollTop;
+    const stick = atBottom();
+    const list = msgs;
+    msgs = [];
+    log.replaceChildren();
+    if (hasStart) log.append(welcome(channel));
+    shown = new Set();
+    prev = null;
+    for (const m of list) append(m, true);
+    log.scrollTop = stick ? log.scrollHeight : top;
+  }
+
   function renderMessage(m, grouped) {
     const system = m.kind === 'system';
     const row = node('div', 'msg ' + (system ? 'system' : grouped ? 'cont' : 'head') + (m.mentions.includes('user') ? ' me' : ''));
@@ -493,7 +638,7 @@ ${SPRITE}
       content.append(renderBody(m.body), node('time', '', stamp(m.ts)));
     } else if (grouped) {
       gutter.append(node('time', 'hover-time', clock(m.ts)));
-      content.append(renderBody(m.body));
+      content.append(messageBody(m));
     } else {
       const look = lookOf(m.author);
       const pic = avatar(look, 40);
@@ -512,9 +657,9 @@ ${SPRITE}
       if (author && author.kind !== 'human' && author.harnessName) meta.append(node('span', 'tag', author.harnessName));
       if (m.viaSubagent) meta.append(node('span', 'tag sub', 'subagent'));
       meta.append(node('time', '', stamp(m.ts)));
-      content.append(meta, renderBody(m.body));
+      content.append(meta, messageBody(m));
     }
-    row.append(gutter, content, node('span', 'id', '#' + m.id));
+    row.append(gutter, content, toolbar(m, row));
     return row;
   }
 
@@ -531,8 +676,9 @@ ${SPRITE}
 
   // quiet: history being loaded, not a new arrival.
   function append(m, quiet) {
-    if (shown.has(m.id)) return;
+    if (shown.has(m.id) || m.deleted) return;
     shown.add(m.id);
+    msgs.push(m);
     const log = el('log');
     const stick = atBottom();
     const day = new Date(m.ts).toDateString();
@@ -573,8 +719,10 @@ ${SPRITE}
     if (channel !== name) return; // switched again while this loaded
     const log = el('log');
     log.replaceChildren();
-    if (list.length < HISTORY) log.append(welcome(name));
+    hasStart = list.length < HISTORY;
+    if (hasStart) log.append(welcome(name));
     shown = new Set();
+    msgs = [];
     prev = null;
     missed = 0;
     showJump();
@@ -937,6 +1085,16 @@ ${SPRITE}
       if (e.key === 'Tab' || e.key === 'Enter') { e.preventDefault(); return pick(sel); }
       if (e.key === 'Escape') return hideSuggest();
     }
+    // Up in an empty composer edits your last message, as in Discord.
+    if (e.key === 'ArrowUp' && !input.value) {
+      const mine = msgs.filter((x) => x.author === 'user' && x.kind === 'chat').at(-1);
+      const row = mine && el('log').querySelector('[data-id="' + mine.id + '"]');
+      if (row) {
+        e.preventDefault();
+        startEdit(mine, row);
+      }
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   });
   el('composer').addEventListener('submit', (e) => { e.preventDefault(); send(); });
@@ -961,6 +1119,16 @@ ${SPRITE}
       }
     });
     events.addEventListener('state', (e) => { state = JSON.parse(e.data); renderState(); });
+    events.addEventListener('change', (e) => {
+      const m = JSON.parse(e.data);
+      if (m.channel === channel) applyChange(m);
+    });
+    // After a reconnect, reload: edits and deletes made meanwhile aren't replayed.
+    let opened = false;
+    events.addEventListener('open', () => {
+      if (opened) loadChannel(channel);
+      opened = true;
+    });
   }
   start();
 })();

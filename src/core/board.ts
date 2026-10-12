@@ -96,6 +96,11 @@ export interface PostResult {
   joined: string[];
 }
 
+export interface EditResult extends PostResult {
+  /** Agents that had read the message before the edit and aren't woken by it. */
+  alreadyRead: string[];
+}
+
 export interface ReadResult {
   messages: MessageRow[];
   remainingUnread: number;
@@ -905,6 +910,100 @@ export class Board {
     });
   }
 
+  // --- editing and deleting ----------------------------------------------
+
+  /** Numbers each edit or delete, so a viewer can stream changes after a known one. */
+  private nextRev(): number {
+    const rev = Number(this.getMeta('message_rev') ?? 0) + 1;
+    this.setMeta('message_rev', String(rev));
+    return rev;
+  }
+
+  /** Edited or deleted messages whose change came after `rev`, oldest change first. */
+  changedSince(rev: number): MessageRow[] {
+    return this.db.prepare('SELECT * FROM messages WHERE rev > ? ORDER BY rev').all(rev) as unknown as MessageRow[];
+  }
+
+  lastRev(): number {
+    return Number(this.getMeta('message_rev') ?? 0);
+  }
+
+  /**
+   * Replaces a chat message's text; only its author may. A mention the edit adds
+   * wakes its target and pulls it into the channel, as a post would; one the edit
+   * drops cancels a wake not yet read. Agents that already read the old text are
+   * not woken again: `alreadyRead` names them, so the editor can mention them.
+   */
+  editMessage(id: number, editor: string, text: string): EditResult {
+    const body = text.trim();
+    if (!body) throw new BoardError('Message is empty; delete it instead.');
+    if (body.length > this.limits.maxChars) throw new BoardError(`Message is ${body.length} chars; the limit is ${this.limits.maxChars}.`);
+    return this.tx(() => {
+      const m = this.message(id);
+      if (!m || m.deleted) throw new BoardError(`No message #${id}.`);
+      if (m.kind !== 'chat' || m.author !== editor) throw new BoardError(`Only the author can edit #${id}.`);
+
+      const known = new Map(this.handles().map((h) => [h.handle, h]));
+      const liveHandles = new Set(this.liveSessions().map((s) => s.handle));
+      const targets: string[] = [];
+      const unknown: string[] = [];
+      for (const h of parseMentions(body)) {
+        if (h === 'all') {
+          for (const lh of liveHandles) if (lh !== m.author && !targets.includes(lh) && this.isMember(lh, m.channel)) targets.push(lh);
+        } else if (!known.has(h)) unknown.push(h);
+        else if (h !== m.author && !targets.includes(h)) targets.push(h);
+      }
+      if (unknown.length) throw new BoardError(`Unknown handle${unknown.length > 1 ? 's' : ''} ${unknown.map((h) => '@' + h).join(', ')}.`);
+
+      const before = JSON.parse(m.mentions) as string[];
+      const added = targets.filter((h) => !before.includes(h));
+      const read = this.db
+        .prepare(
+          `SELECT h.handle FROM handles h WHERE h.kind = 'agent' AND h.handle != ? AND (
+             EXISTS (SELECT 1 FROM cursors k WHERE k.handle = h.handle AND k.channel = ? AND k.last_read_id >= ?)
+             OR EXISTS (SELECT 1 FROM deliveries d WHERE d.handle = h.handle AND d.message_id = ? AND d.status = 'delivered'))
+           ORDER BY h.handle`,
+        )
+        .all(m.author, m.channel, id, id) as { handle: string }[];
+
+      const cancel = this.db.prepare("DELETE FROM deliveries WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent', 'suppressed')");
+      for (const h of before.filter((x) => !targets.includes(x))) cancel.run(id, h);
+      const joined = added.filter((h) => this.joinChannel(h, m.channel));
+      const wake = this.db.prepare(
+        `INSERT INTO deliveries (message_id, handle, status, updated) VALUES (?, ?, 'pending', ?)
+         ON CONFLICT(message_id, handle) DO UPDATE SET status = 'pending', attempts = 0, updated = excluded.updated`,
+      );
+      for (const h of added) wake.run(id, h, this.now());
+      this.db
+        .prepare('UPDATE messages SET body = ?, mentions = ?, edited = ?, rev = ? WHERE id = ?')
+        .run(body, JSON.stringify(targets), this.now(), this.nextRev(), id);
+
+      return {
+        message: this.message(id)!,
+        targets: added.map((h) => ({ handle: h, status: 'pending' as const, online: known.get(h)!.kind !== 'agent' || liveHandles.has(h) })),
+        paused: this.paused,
+        createdChannel: false,
+        joined,
+        alreadyRead: read.map((r) => r.handle).filter((h) => !added.includes(h)),
+      };
+    });
+  }
+
+  /**
+   * Deletes a message: it disappears from reads and history, its unsent wakes
+   * are cancelled, and its text is wiped (it may have been pasted by mistake).
+   * The row stays, so ids and delivery accounting don't shift.
+   */
+  deleteMessage(id: number): MessageRow {
+    return this.tx(() => {
+      const m = this.message(id);
+      if (!m || m.deleted) throw new BoardError(`No message #${id}.`);
+      this.db.prepare("DELETE FROM deliveries WHERE message_id = ? AND status IN ('pending', 'sent', 'suppressed')").run(id);
+      this.db.prepare("UPDATE messages SET deleted = 1, body = '', rev = ? WHERE id = ?").run(this.nextRev(), id);
+      return this.message(id)!;
+    });
+  }
+
   // --- reading ------------------------------------------------------------
 
   /**
@@ -922,7 +1021,7 @@ export class Board {
     return `FROM messages m
       JOIN channels c ON c.name = m.channel
       LEFT JOIN cursors k ON k.handle = $me AND k.channel = m.channel
-      WHERE m.author != $me AND (${channel ? afterCursor : `(c.archived = 0 AND ${member} AND ${afterCursor})`} OR ${undelivered})
+      WHERE m.author != $me AND m.deleted = 0 AND (${channel ? afterCursor : `(c.archived = 0 AND ${member} AND ${afterCursor})`} OR ${undelivered})
       ${channel ? 'AND m.channel = $channel' : ''}`;
   }
 
@@ -1071,7 +1170,7 @@ export class Board {
     if (opts.unreadOnly === false) {
       const messages = (
         this.db
-          .prepare('SELECT * FROM messages WHERE channel = ? ORDER BY id DESC LIMIT ?')
+          .prepare('SELECT * FROM messages WHERE channel = ? AND deleted = 0 ORDER BY id DESC LIMIT ?')
           .all(channel ?? 'general', limit) as unknown as MessageRow[]
       ).reverse();
       return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle) };
@@ -1104,16 +1203,16 @@ export class Board {
   /** Messages after `afterId`, oldest first, for `board tail`. */
   since(afterId: number, channel?: string, limit = 200): MessageRow[] {
     if (channel) {
-      return this.db.prepare('SELECT * FROM messages WHERE id > ? AND channel = ? ORDER BY id LIMIT ?').all(afterId, normalizeChannel(channel), limit) as unknown as MessageRow[];
+      return this.db.prepare('SELECT * FROM messages WHERE id > ? AND channel = ? AND deleted = 0 ORDER BY id LIMIT ?').all(afterId, normalizeChannel(channel), limit) as unknown as MessageRow[];
     }
-    return this.db.prepare('SELECT * FROM messages WHERE id > ? ORDER BY id LIMIT ?').all(afterId, limit) as unknown as MessageRow[];
+    return this.db.prepare('SELECT * FROM messages WHERE id > ? AND deleted = 0 ORDER BY id LIMIT ?').all(afterId, limit) as unknown as MessageRow[];
   }
 
   /** The last `n` messages, oldest first. */
   recent(n: number, channel?: string): MessageRow[] {
     const rows = channel
-      ? this.db.prepare('SELECT * FROM messages WHERE channel = ? ORDER BY id DESC LIMIT ?').all(normalizeChannel(channel), n)
-      : this.db.prepare('SELECT * FROM messages ORDER BY id DESC LIMIT ?').all(n);
+      ? this.db.prepare('SELECT * FROM messages WHERE channel = ? AND deleted = 0 ORDER BY id DESC LIMIT ?').all(normalizeChannel(channel), n)
+      : this.db.prepare('SELECT * FROM messages WHERE deleted = 0 ORDER BY id DESC LIMIT ?').all(n);
     return (rows as unknown as MessageRow[]).reverse();
   }
 

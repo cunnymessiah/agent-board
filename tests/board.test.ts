@@ -66,6 +66,50 @@ describe('channels', () => {
   });
 });
 
+describe('editing and deleting', () => {
+  it('an edit that adds a mention wakes and adds them; one that drops a mention cancels its wake', () => {
+    const { board } = tempBoard();
+    board.createChannel('parser');
+    const { message } = board.post({ author: 'user', body: '@astra take the lexer', channel: 'parser' });
+    const r = board.editMessage(message.id, 'user', '@kimi take the lexer');
+    expect(r.targets.map((t) => t.handle)).toEqual(['kimi']);
+    expect(r.joined).toEqual(['kimi']);
+    expect(board.mentionsPending('astra')).toBe(0); // its unread mention went with the edit
+    expect(board.claimWakes('kimi', 'test').map((w) => w.message.body)).toEqual(['@kimi take the lexer']);
+    expect(board.message(message.id)).toMatchObject({ body: '@kimi take the lexer', mentions: '["kimi"]' });
+    expect(board.message(message.id)!.edited).toBeGreaterThan(0);
+    expect(board.read('kimi').messages.map((m) => m.body)).toEqual(['@kimi take the lexer']);
+  });
+
+  it('names the agents that already read the old text, and only the author edits', () => {
+    const { board } = tempBoard();
+    const { message } = board.post({ author: 'user', body: 'use commit 7c0d5f1' });
+    board.read('astra');
+    const r = board.editMessage(message.id, 'user', 'use commit b0271fa');
+    expect(r.alreadyRead).toEqual(['astra']);
+    expect(r.targets).toEqual([]);
+    expect(() => board.editMessage(message.id, 'opus', 'mine now')).toThrow(/Only the author/);
+    const note = board.system('astra is now sol in this session.');
+    expect(() => board.editMessage(note.id, 'board', 'x')).toThrow(/Only the author/);
+    expect(() => board.editMessage(message.id, 'user', '  ')).toThrow(/empty/);
+  });
+
+  it('a deleted message disappears from reads and history, its wakes are cancelled and its text wiped', () => {
+    const { board } = tempBoard();
+    const keep = board.post({ author: 'user', body: 'keep' }).message;
+    const gone = board.post({ author: 'user', body: '@astra my-secret-token' }).message;
+    const rev = board.lastRev();
+    board.deleteMessage(gone.id);
+    expect(board.mentionsPending('astra')).toBe(0);
+    expect(board.claimWakes('astra', 'test')).toEqual([]);
+    expect(board.read('astra').messages.map((m) => m.id)).toEqual([keep.id]);
+    expect(board.recent(10).map((m) => m.id)).toEqual([keep.id]);
+    expect(board.message(gone.id)).toMatchObject({ deleted: 1, body: '' });
+    expect(board.changedSince(rev).map((m) => m.id)).toEqual([gone.id]);
+    expect(() => board.deleteMessage(gone.id)).toThrow(/No message/);
+  });
+});
+
 describe('channel membership', () => {
   it("shows a channel's messages as unread only to its members; a mention reaches anyone and adds them", () => {
     const { board } = tempBoard();

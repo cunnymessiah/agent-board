@@ -143,6 +143,45 @@ describe('board web composer', () => {
     expect(state.commands.map((c: any) => c.name)).toContain('invite');
   });
 
+  it("edits @user's own messages, deletes any, and streams both as change events", async () => {
+    const { board, port, json } = await withToken();
+    const mine = board.post({ author: 'user', body: 'use 7c0d5f1' }).message;
+    const theirs = board.post({ author: 'astra', body: 'noise' }).message;
+    board.read('astra'); // astra has read #1 (cursor past it)
+    const changes = new Promise<string[]>((resolve, reject) => {
+      const seen: string[] = [];
+      const req = request({ host: '127.0.0.1', port, path: '/api/events', headers: { host: `127.0.0.1:${port}` } }, (res) => {
+        let buf = '';
+        res.on('data', (d) => {
+          buf += d;
+          for (const m of buf.matchAll(/event: change\ndata: (.*)\n\n/g)) if (!seen.includes(m[1])) seen.push(m[1]);
+          if (seen.length === 2) {
+            req.destroy();
+            resolve(seen);
+          }
+        });
+      });
+      req.on('error', (e) => (e.message.includes('aborted') || e.message.includes('socket hang up') ? undefined : reject(e)));
+      req.end();
+    });
+    await new Promise((r) => setTimeout(r, 50));
+
+    const call = (path: string, payload: unknown, headers = json) => post(port, JSON.stringify(payload), headers, path);
+    expect((await call('/api/edit', { id: mine.id, body: 'x' }, { ...json, 'x-board-token': 'nope' })).status).toBe(403);
+    expect((await call('/api/edit', { id: theirs.id, body: 'mine now' })).body.error).toMatch(/Only the author/);
+    const edit = await call('/api/edit', { id: mine.id, body: 'use b0271fa @opus' });
+    expect(edit.body.message).toMatchObject({ body: 'use b0271fa @opus', mentions: ['opus'] });
+    expect(edit.body.notice).toMatch(/Offline.*@opus.*Already read by @astra: they won't see the edit unless you mention them\./);
+    expect((await call('/api/delete', { id: theirs.id })).body.message).toMatchObject({ id: theirs.id, deleted: true, body: '' });
+
+    const [edited, deleted] = (await changes).map((s) => JSON.parse(s));
+    expect(edited).toMatchObject({ id: mine.id, body: 'use b0271fa @opus' });
+    expect(edited.edited).toBeGreaterThan(0);
+    expect(deleted).toMatchObject({ id: theirs.id, deleted: true });
+    const history = JSON.parse((await get(port, '/api/messages?channel=general')).body);
+    expect(history.map((m: any) => m.id)).toEqual([mine.id]);
+  });
+
   it('posts as @user and reports what happens to the mentions', async () => {
     const { board, port, json } = await withToken();
     join_(board, 'claude-opus-5-5');
