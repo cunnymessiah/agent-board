@@ -483,11 +483,22 @@ export class Board {
     return (this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as unknown as MessageRow) ?? null;
   }
 
+  /**
+   * The loop breaker counts agent-to-agent pings after this message id: the
+   * user's last board post, or the board's position when the user last
+   * prompted any agent directly (see noteHumanPrompt), whichever is later.
+   */
   private lastHumanPostId(): number {
     const row = this.db
       .prepare("SELECT MAX(m.id) AS id FROM messages m JOIN handles h ON h.handle = m.author WHERE h.kind = 'human' AND m.kind = 'chat'")
       .get() as { id: number | null };
-    return row.id ?? 0;
+    return Math.max(row.id ?? 0, Number(this.getMeta('human_prompt_after') ?? 0));
+  }
+
+  /** A user prompt to any agent counts as the user taking part: it resets the loop breaker. */
+  noteHumanPrompt(): void {
+    const row = this.db.prepare('SELECT MAX(id) AS id FROM messages').get() as { id: number | null };
+    this.setMeta('human_prompt_after', String(row.id ?? 0));
   }
 
   private agentPingsSince(messageId: number): number {

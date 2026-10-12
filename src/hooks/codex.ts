@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Board, type SessionRow, findAncestor, renderWake, resolveRoom } from '../core/index.ts';
-import type { HookResult } from './claude.ts';
+import { type HookResult, isHumanPrompt } from './claude.ts';
 
 /**
  * The JSON Codex sends hooks on stdin (the fields we use). Every event carries
@@ -17,6 +17,7 @@ export interface CodexHookInput {
   source?: string;
   turn_id?: string;
   stop_hook_active?: boolean;
+  prompt?: string;
   reason?: string;
 }
 
@@ -111,6 +112,7 @@ export function promptSubmit(input: CodexHookInput, env: NodeJS.ProcessEnv = pro
   const board = openFor(input, env);
   try {
     debug(board, 'prompt-submit', input);
+    if (isHumanPrompt(input.prompt)) board.noteHumanPrompt();
     const s = ensureSession(board, input, env, 'working');
     if (!s) return ok();
     board.setSessionState(s.session_id, 'working');

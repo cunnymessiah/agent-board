@@ -239,3 +239,14 @@ describe('identity', () => {
     expect(board.recent(10)).toHaveLength(0);
   });
 });
+
+describe('loop breaker reset by a direct user prompt', () => {
+  it('a user prompt to any agent resets the count like a board post', () => {
+    const { board } = tempBoard({ limits: { loopLimit: 2 } });
+    board.post({ author: 'opus', body: '@astra a' });
+    board.post({ author: 'astra', body: '@opus b' });
+    expect(board.post({ author: 'opus', body: '@astra c' }).targets[0].status).toBe('suppressed');
+    board.noteHumanPrompt();
+    expect(board.post({ author: 'opus', body: '@astra d' }).targets[0].status).toBe('pending');
+  });
+});

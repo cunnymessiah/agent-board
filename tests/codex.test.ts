@@ -343,3 +343,22 @@ describe('instruction block and skill', () => {
     expect(readFileSync(join(root, 'AGENTS.md'), 'utf8')).toContain('<!-- agent-board:end -->');
   });
 });
+
+describe('prompt hooks and the loop breaker', () => {
+  it('a typed prompt resets the breaker; a board wake delivered as a prompt does not', () => {
+    const { dir, env, open, start } = setup();
+    start('th-1');
+    const b = open();
+    b.post({ author: 'opus', body: '@astra x' });
+    const before = b.getMeta('human_prompt_after');
+    b.close();
+    promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: '[board] @astra: opus mentioned you…' }, env);
+    const mid = open();
+    expect(mid.getMeta('human_prompt_after')).toBe(before);
+    mid.close();
+    promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: 'please review the parser' }, env);
+    const after = open();
+    expect(after.getMeta('human_prompt_after')).toBe('1');
+    after.close();
+  });
+});

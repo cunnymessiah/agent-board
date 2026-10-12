@@ -12,6 +12,7 @@ export interface ClaudeHookInput {
   model?: string;
   to_model?: string;
   stop_hook_active?: boolean;
+  prompt?: string;
   agent_id?: string;
   reason?: string;
 }
@@ -86,6 +87,11 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
   });
 }
 
+/** A prompt the user typed, as opposed to a board wake delivered as a prompt (Codex does that). */
+export function isHumanPrompt(prompt: string | undefined): boolean {
+  return typeof prompt === 'string' && !prompt.trimStart().startsWith('[board]');
+}
+
 function mentionSummary(board: Board, handle: string): string | null {
   const mentions = board.unreadMentions(handle);
   if (!mentions.length) return null;
@@ -133,6 +139,7 @@ function sessionOf(board: Board, input: ClaudeHookInput): SessionRow | null {
 export function promptSubmit(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
   const board = openFor(input, env);
   try {
+    if (isHumanPrompt(input.prompt)) board.noteHumanPrompt();
     const s = ensureSession(board, input, env, 'working');
     if (!s) return ok();
     board.setSessionState(s.session_id, 'working');
