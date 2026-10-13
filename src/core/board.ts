@@ -352,9 +352,22 @@ export class Board {
         .prepare('UPDATE sessions SET harness_pid = ?, mcp_pid = CASE WHEN ? THEN mcp_pid END, started = ?, updated = ? WHERE session_id = ?')
         .run(harnessPid, pidAlive(this.session(sessionId)?.mcp_pid) ? 1 : 0, now, now, sessionId);
       const s = this.session(sessionId);
-      if (s?.harness === 'codex') this.supersedeLocked(sessionId, 'codex', s.handle, s.cwd);
-      this.reassignHandle(sessionId);
+      if (s?.harness === 'codex') {
+        this.supersedeLocked(sessionId, 'codex', s.handle, s.cwd);
+        if (s.model) this.supersedeLocked(sessionId, 'codex', this.handleMap.handleFor(s.model), s.cwd);
+      }
+      this.comeBack(sessionId);
     });
+  }
+
+  /**
+   * A session back in use after a break: a free handle if another took its own,
+   * and its model's own handle again if it held a numbered one that is now free
+   * (sol's review of b10b59c, R2). Handles don't change while a session runs.
+   */
+  private comeBack(sessionId: string): void {
+    this.reassignHandle(sessionId);
+    this.reclaimHandle(sessionId);
   }
 
   // --- standby: a harness that is open but has no session yet ---------------
@@ -452,9 +465,10 @@ export class Board {
 
   /**
    * Moves a session holding a numbered handle (glm-2) to its model's own handle
-   * once no other live session holds that, with its unread mentions. OpenCode
-   * calls it for the session in use, after retiring a quiet one that ran beside
-   * it, which would otherwise keep the handle for good (argon's review #3).
+   * once no other live session holds that, with its unread mentions: on a resume
+   * (comeBack), and in OpenCode for the session in use, after retiring a quiet
+   * one that ran beside it, which would otherwise keep the handle for good
+   * (argon's review #3).
    */
   reclaimHandle(sessionId: string): string {
     return this.tx(() => {
@@ -503,7 +517,7 @@ export class Board {
   }): SessionRow {
     return this.tx(() => {
       const existing = this.session(input.sessionId);
-      // A resumed session whose handle another session took meanwhile (argon's review #2).
+      // A resumed session: its handle may have been taken, or a base one freed (argon's review #2).
       const returning = !!existing && !this.isLive(existing);
       if (existing && input.model && !input.handle) {
         this.setSessionModel(input.sessionId, input.model);
@@ -553,7 +567,7 @@ export class Board {
           t,
           input.provider ?? null,
         );
-      if (returning) this.reassignHandle(input.sessionId);
+      if (returning) this.comeBack(input.sessionId);
       return this.session(input.sessionId)!;
     });
   }

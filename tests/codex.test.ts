@@ -188,6 +188,25 @@ describe('Codex hooks', () => {
     }
   });
 
+  it("a resumed numbered thread takes its model's handle back once free (sol's review of b10b59c, R2)", () => {
+    const { dir, env, open, start } = setup();
+    start('th-1');
+    const b = open();
+    try {
+      b.linkMcp('th-1', process.pid); // a real concurrent peer
+      start('th-2');
+      expect(b.session('th-2')!.handle).toBe('astra-2');
+      b.post({ author: 'user', body: '@astra-2 left for you' });
+      sessionEnd({ session_id: 'th-1', cwd: dir }, env);
+      sessionEnd({ session_id: 'th-2', cwd: dir }, env);
+      promptSubmit({ session_id: 'th-2', cwd: dir, model: 'gpt-6-astra', prompt: 'back' }, env);
+      expect(b.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['th-2', 'astra']]);
+      expect(b.mentionsPending('astra')).toBe(1); // its inbox came along
+    } finally {
+      b.close();
+    }
+  });
+
   it("a thread switching models takes the handle from an abandoned thread rather than a numbered one (argon's review #3)", () => {
     const { dir, env, open, start } = setup();
     start('th-sol', 'gpt-6.1-sol'); // left loaded after its window closed: no board server
@@ -208,7 +227,8 @@ describe('Codex hooks', () => {
     start('th-1');
     const b = open();
     try {
-      expect(b.session('th-1')!.harness_pid).toBeNull(); // no codex.exe above the test runner
+      // As when no codex.exe was found above the hook (the suite itself may run under Codex).
+      b.db.prepare("UPDATE sessions SET harness_pid = NULL WHERE session_id = 'th-1'").run();
       const started = b.session('th-1')!.started;
       await new Promise((r) => setTimeout(r, 20));
       promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: 'hi' }, env);

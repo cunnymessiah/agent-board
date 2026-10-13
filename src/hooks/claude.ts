@@ -66,17 +66,26 @@ export function modelFromTranscript(path: string | undefined, tailBytes = 512 * 
   }
 }
 
+/** Where hooks note a session's state while it can't be registered yet (no model known). */
+function unregisteredKey(sessionId: string): string {
+  return `unregistered-state:${sessionId}`;
+}
+
 /**
  * Returns the session, registering it first if no hook has yet (SessionStart
  * without a model after --resume, or hooks installed mid-session). Null when the
  * model can't be determined yet.
  */
-function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.ProcessEnv, state: string): SessionRow | null {
+function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.ProcessEnv, state: string | null): SessionRow | null {
   if (!input.session_id) return null;
   const existing = board.session(input.session_id);
   if (existing) return existing;
   const model = input.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
   if (!model && !env.BOARD_AGENT) return null;
+  // The watcher (state null) registers in the state the last hook saw: it can
+  // learn the model after Stop has already run (sol's review of b10b59c, R1).
+  state ??= board.getMeta(unregisteredKey(input.session_id)) ?? 'idle';
+  board.setMeta(unregisteredKey(input.session_id), null);
   // Finding Claude's pid can take a second (PowerShell on Windows), and the
   // watcher runs alongside SessionStart: if that registered the session
   // meanwhile, its state stands (an idle session left 'working' is never
@@ -187,7 +196,10 @@ export function promptSubmit(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
     debugHook(board, 'prompt-submit', input, { human });
     if (human) board.noteHumanPrompt();
     const s = ensureSession(board, input, env, 'working');
-    if (!s) return ok();
+    if (!s) {
+      if (input.session_id) board.setMeta(unregisteredKey(input.session_id), 'working');
+      return ok();
+    }
     board.setSessionState(s.session_id, 'working');
     // A wake turn already carries the mentions; repeating them adds noise.
     const wake = typeof input.prompt === 'string' && !human;
@@ -207,7 +219,10 @@ export function stop(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.en
   const board = openFor(input, env);
   try {
     const s = ensureSession(board, input, env, 'working');
-    if (!s) return ok();
+    if (!s) {
+      if (input.session_id) board.setMeta(unregisteredKey(input.session_id), 'idle');
+      return ok();
+    }
     // Already continuing because of a Stop hook: don't chain another
     // continuation. Anything new waits for the idle wake (kimi review #2).
     const items = input.stop_hook_active ? [] : board.claimWakes(s.handle, 'stop-hook');
@@ -300,7 +315,7 @@ export async function watch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
       const registerBy = Date.now() + (opts.registerMs ?? 15_000);
       while (Date.now() < deadline && !opts.signal?.aborted) {
         if (board.getMeta(lockKey) !== mine) return ok();
-        const s = ensureSession(board, input, env, 'working');
+        const s = ensureSession(board, input, env, null);
         if ((!s || s.state === 'offline' || !board.isLive(s)) && Date.now() < registerBy) {
           await sleep(Math.min(pollMs, 250));
           continue;

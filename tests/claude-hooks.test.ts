@@ -195,6 +195,15 @@ describe('Claude Code hooks', () => {
         ['s2', 'opus'],
       ]),
     );
+    // Both end; s1 resumed alone takes @opus back, with its unread mentions (sol's review of b10b59c, R2).
+    withBoard(board, (b) => b.post({ author: 'user', body: '@opus-2 for s1' }));
+    sessionEnd({ session_id: 's1', cwd: dir }, env);
+    sessionEnd({ session_id: 's2', cwd: dir }, env);
+    start('s1');
+    withBoard(board, (b) => {
+      expect(b.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['s1', 'opus']]);
+      expect(b.mentionsPending('opus')).toBe(1);
+    });
   });
 });
 
@@ -281,6 +290,34 @@ describe('watcher (asyncRewake)', () => {
     withBoard(board, (b) => b.post({ author: 'user', body: '@opus are you there?' }));
     expect((await running).exitCode).toBe(2);
     expect(raced).toBe(true);
+  });
+
+  it("registers idle when it learns the model only after Stop ran (sol's review of b10b59c, R1)", async () => {
+    const { dir, env, board } = setup();
+    const transcript = join(dir, 't.jsonl');
+    const input = { session_id: 'late', cwd: dir, transcript_path: transcript };
+    sessionStart({ ...input, source: 'startup' }, env); // no model yet: deferred
+    const running = watch(input, env, { pollMs: 20, maxMs: 3000 });
+    promptSubmit({ ...input, prompt: 'hi' }, env);
+    stop(input, env); // the transcript still has no model
+    withBoard(board, (b) => expect(b.session('late')).toBeNull());
+    writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n');
+    withBoard(board, (b) => b.post({ author: 'user', body: '@opus still there?' }));
+    expect((await running).exitCode).toBe(2);
+  });
+
+  it('registers working when it learns the model mid-turn', async () => {
+    const { dir, env, board } = setup();
+    const transcript = join(dir, 't.jsonl');
+    const input = { session_id: 'mid', cwd: dir, transcript_path: transcript };
+    const ac = new AbortController();
+    const running = watch(input, env, { pollMs: 20, maxMs: 3000, signal: ac.signal });
+    promptSubmit({ ...input, prompt: 'hi' }, env);
+    writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n');
+    for (let i = 0; i < 100 && !withBoard(board, (b) => b.session('mid')); i++) await new Promise((r) => setTimeout(r, 20));
+    withBoard(board, (b) => expect(b.session('mid')!.state).toBe('working'));
+    ac.abort();
+    await running;
   });
 
   it('waits for SessionStart to register the session', async () => {
