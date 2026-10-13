@@ -163,6 +163,61 @@ describe('Codex hooks', () => {
     expect(b.liveSessions()).toHaveLength(0);
     b.close();
   });
+
+  it("a resumed thread whose handle a live thread took gets a free one; an abandoned one gives it back (argon's review #2)", () => {
+    const { dir, env, open, start } = setup();
+    start('th-a');
+    sessionEnd({ session_id: 'th-a', cwd: dir }, env);
+    start('th-b');
+    const b = open();
+    try {
+      b.linkMcp('th-b', process.pid); // th-b's board server runs
+      promptSubmit({ session_id: 'th-a', cwd: dir, model: 'gpt-6-astra', prompt: 'carry on' }, env);
+      expect(b.liveSessions().map((s) => [s.session_id, s.handle]).sort()).toEqual([
+        ['th-a', 'astra-2'],
+        ['th-b', 'astra'],
+      ]);
+      // Without a board server, th-b can't be told from a thread left loaded after its window closed.
+      sessionEnd({ session_id: 'th-a', cwd: dir }, env);
+      b.db.prepare("UPDATE sessions SET mcp_pid = NULL, handle = 'astra' WHERE session_id = 'th-a'").run();
+      b.db.prepare("UPDATE sessions SET mcp_pid = NULL WHERE session_id = 'th-b'").run();
+      promptSubmit({ session_id: 'th-a', cwd: dir, model: 'gpt-6-astra', prompt: 'and again' }, env);
+      expect(b.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['th-a', 'astra']]);
+    } finally {
+      b.close();
+    }
+  });
+
+  it("a thread switching models takes the handle from an abandoned thread rather than a numbered one (argon's review #3)", () => {
+    const { dir, env, open, start } = setup();
+    start('th-sol', 'gpt-6.1-sol'); // left loaded after its window closed: no board server
+    start('th-1');
+    const b = open();
+    try {
+      b.linkMcp('th-1', process.pid);
+      promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6.1-sol', prompt: 'hi' }, env);
+      expect(b.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['th-1', 'sol']]);
+      expect(b.session('th-sol')!.state).toBe('offline');
+    } finally {
+      b.close();
+    }
+  });
+
+  it("doesn't restart a live session on every hook when its Codex process wasn't found (argon's review #9)", async () => {
+    const { dir, env, open, start } = setup();
+    start('th-1');
+    const b = open();
+    try {
+      expect(b.session('th-1')!.harness_pid).toBeNull(); // no codex.exe above the test runner
+      const started = b.session('th-1')!.started;
+      await new Promise((r) => setTimeout(r, 20));
+      promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: 'hi' }, env);
+      stop({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', stop_hook_active: false }, env);
+      expect(b.session('th-1')!.started).toBe(started);
+    } finally {
+      b.close();
+    }
+  });
 });
 
 describe('waker', () => {
@@ -259,6 +314,9 @@ describe('waker', () => {
       board.post({ author: 'opus', body: '@astra hi' });
       await until(() => log.some((l) => l.includes('timed out; mentions released')));
       expect(board.db.prepare("SELECT status FROM deliveries WHERE handle = 'astra'").get()).toMatchObject({ status: expect.stringMatching(/pending|sent/) });
+      ac.abort(); // no new wake to set it again
+      await running;
+      expect(board.getMeta('wake-context:th-1')).toBeNull();
     } finally {
       ac.abort();
       await running;
@@ -290,9 +348,12 @@ describe('waker', () => {
       board.post({ author: 'opus', body: '@astra hi' });
       await until(() => codex.started.length === 1);
       board.setPaused(true); // stop the retry so we can inspect the state
+      expect(board.getMeta('wake-context:th-1')).not.toBeNull();
       codex.complete('turn-1', 'failed', 'Your account is not active');
       await until(() => log.some((l) => l.includes('failed: Your account is not active')));
       expect(board.db.prepare("SELECT status FROM deliveries WHERE handle = 'astra'").get()).toMatchObject({ status: 'pending' });
+      // The wake text the prompt hook never took isn't left for a later turn (argon's review #5).
+      expect(board.getMeta('wake-context:th-1')).toBeNull();
       expect(board.claimableCount('astra')).toBe(0); // nothing is claimable while paused
       board.setPaused(false);
       expect(board.claimableCount('astra')).toBe(1);

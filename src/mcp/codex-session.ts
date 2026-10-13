@@ -100,13 +100,16 @@ export async function discoverThread(
 export function registerThread(board: Board, thread: CodexThread, mcpPid: number, harnessPid: number | null = null): SessionRow | null {
   const existing = board.session(thread.id);
   if (existing) {
-    if (existing.mcp_pid !== mcpPid) board.linkMcp(thread.id, mcpPid);
-    if (existing.state === 'offline') {
-      board.restartSession(thread.id, harnessPid ?? existing.harness_pid);
-      board.setSessionState(thread.id, 'idle');
-    }
-    if (thread.model) board.setSessionModel(thread.id, thread.model);
-    return board.session(thread.id);
+    // Offline, or its board MCP server died: it comes back, and may find its
+    // handle taken meanwhile (argon's review #2).
+    const back = existing.state === 'offline' || !board.isLive(existing);
+    return board.tx(() => {
+      if (existing.mcp_pid !== mcpPid) board.linkMcp(thread.id, mcpPid);
+      if (thread.model) board.setSessionModel(thread.id, thread.model);
+      if (back) board.restartSession(thread.id, harnessPid ?? existing.harness_pid);
+      if (existing.state === 'offline') board.setSessionState(thread.id, 'idle');
+      return board.session(thread.id);
+    });
   }
   if (!thread.model) return null;
   return board.tx(() => {

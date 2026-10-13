@@ -133,6 +133,8 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
     const f = inflight.get(turn.id);
     if (!f || turn.status === 'inProgress') return;
     inflight.delete(turn.id);
+    // Not left for a later turn when this one never reached the prompt hook (argon's review #5).
+    board.setWakeContext(f.threadId, null);
     if (turn.status === 'failed') {
       board.releaseWakes(f.handle, f.items);
       log(`wake turn ${turn.id} for @${f.handle} failed: ${turn.error?.message ?? 'unknown error'}`);
@@ -151,6 +153,7 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
           // Give the mentions back (pending, or failed after 3 attempts) rather
           // than leave them claimed with no turn watching them (kimi review #3).
           inflight.delete(turnId);
+          board.setWakeContext(f.threadId, null);
           board.releaseWakes(f.handle, f.items);
           log(`wake turn ${turnId} for @${f.handle} timed out; mentions released`);
           continue;

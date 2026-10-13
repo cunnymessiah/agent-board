@@ -77,15 +77,24 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
   if (existing) return existing;
   const model = input.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
   if (!model && !env.BOARD_AGENT) return null;
-  return board.registerSession({
-    sessionId: input.session_id,
-    harness: HARNESS,
-    model,
-    handle: env.BOARD_AGENT || null,
-    cwd: input.cwd ?? null,
-    harnessPid: claudePid(env),
-    state,
-  });
+  // Finding Claude's pid can take a second (PowerShell on Windows), and the
+  // watcher runs alongside SessionStart: if that registered the session
+  // meanwhile, its state stands (an idle session left 'working' is never
+  // woken; argon's review #1).
+  const harnessPid = claudePid(env);
+  return board.tx(
+    () =>
+      board.session(input.session_id!) ??
+      board.registerSession({
+        sessionId: input.session_id!,
+        harness: HARNESS,
+        model,
+        handle: env.BOARD_AGENT || null,
+        cwd: input.cwd ?? null,
+        harnessPid,
+        state,
+      }),
+  );
 }
 
 /**

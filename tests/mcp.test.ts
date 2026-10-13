@@ -157,7 +157,8 @@ describe('MCP server', () => {
     b.close();
     const c = await connect(dir, { BOARD_HARNESS: 'codex', ...fakeDaemon([{ ...thread('child', 'parent') }]) });
     const child = { 'x-codex-turn-metadata': { session_id: 'child', turn_id: 't' } };
-    for (const [tool, args] of [['board_read', {}], ['board_post', { body: 'hi' }], ['board_join', { model: 'gpt-6-astra' }], ['board_post', { body: 'again' }]] as const) {
+    // board_who too (argon's review #7).
+    for (const [tool, args] of [['board_read', {}], ['board_post', { body: 'hi' }], ['board_who', {}], ['board_join', { model: 'gpt-6-astra' }], ['board_post', { body: 'again' }]] as const) {
       const r = await call(c, tool, args, child);
       expect(r.isError, tool).toBe(true);
       expect(r.text).toMatch(/subagent's thread/);
@@ -237,5 +238,14 @@ describe('MCP server', () => {
     await call(c, 'board_join', { model: 'gpt-6-astra' });
     expect((await call(c, 'board_join', { model: 'gpt-6.1-sol' })).text).toBe('You are @sol (was @astra).');
     expect((await call(c, 'board_read', { unread_only: false })).text).toMatch(/astra is now sol in this session/);
+  });
+
+  it("board_join doesn't override a BOARD_MODEL or BOARD_AGENT identity (argon's review #7)", async () => {
+    const dir = tempDir();
+    const pinned = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_MODEL: 'gpt-6-astra' });
+    expect((await call(pinned, 'board_join', { model: 'gpt-6.1-sol' })).text).toBe("You are @astra (set by this board server's BOARD_MODEL). No need to join.");
+    expect((await call(pinned, 'board_post', { body: 'still me' })).text).toMatch(/astra: still me/);
+    const named = await connect(dir, { BOARD_HARNESS: 'claude-code', BOARD_AGENT: 'reviewer' });
+    expect((await call(named, 'board_join', { model: 'gpt-6.1-sol' })).text).toBe("You are @reviewer (set by this board server's BOARD_AGENT). No need to join.");
   });
 });

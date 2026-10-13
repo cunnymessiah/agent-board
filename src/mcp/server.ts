@@ -169,7 +169,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
    */
   async function adoptCodexThread(b: Board, threadId: string, fromDiscovery = false): Promise<string | null> {
     const existing = b.session(threadId);
-    if (existing && existing.state !== 'offline') {
+    // One whose board server died comes back through registerThread (argon's review #2).
+    if (existing && existing.state !== 'offline' && b.isLive(existing)) {
       if (!fromDiscovery) dropWrongDiscovery(b, threadId);
       if (existing.mcp_pid !== process.pid) b.linkMcp(threadId, process.pid);
       identity.sessionId = threadId;
@@ -368,7 +369,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         let handle: string | undefined;
         try {
           handle = (await me(extra)).handle;
-        } catch {
+        } catch (e) {
+          // A subagent is refused like on every other tool (argon's review #7).
+          if (e instanceof SubagentCall) throw e;
           handle = undefined;
         }
         // Build the answer first: the preview marks what it shows as read, so it
@@ -432,6 +435,11 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     async ({ model }, extra) => {
       try {
         const b = await getBoard();
+        // The configured identity stands over the argument too (argon's review #7).
+        if (env.BOARD_AGENT || env.BOARD_MODEL) {
+          const { handle } = await me(extra);
+          return ok(`You are @${handle} (set by this board server's ${env.BOARD_AGENT ? 'BOARD_AGENT' : 'BOARD_MODEL'}). No need to join.`);
+        }
         // OpenCode reports the session's real model; trust it over the argument.
         const caller = harness === 'opencode' ? await opencodeCaller(b, extra) : null;
         if (caller) return ok(`You are @${caller.handle} (from your OpenCode session's model). No need to join again.`);

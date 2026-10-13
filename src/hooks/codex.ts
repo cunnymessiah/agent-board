@@ -54,16 +54,19 @@ function ensureSession(board: Board, input: CodexHookInput, env: NodeJS.ProcessE
   if (!input.session_id) return null;
   const existing = board.session(input.session_id);
   if (existing) {
-    if (input.model) board.setSessionModel(existing.session_id, input.model);
     // Coming back (a resume, a thread reopened after SessionEnd, or one whose MCP
     // server died without SessionEnd): record the Codex process it now runs
     // under and restart it, so the board MCP server waiting in standby can find
-    // it (see Board.sessionJoinedFor).
-    if (existing.state === 'offline' || !board.isLive(existing) || !pidAlive(existing.harness_pid)) {
-      board.restartSession(existing.session_id, findAncestor(CODEX_EXE)?.pid ?? null);
-    }
-    if (existing.state === 'offline') board.setSessionState(existing.session_id, state);
-    return board.session(existing.session_id);
+    // it (see Board.sessionJoinedFor). A session whose Codex process was never
+    // found isn't looked up again on every hook (argon's review #9).
+    const back = existing.state === 'offline' || !board.isLive(existing) || (existing.harness_pid !== null && !pidAlive(existing.harness_pid));
+    const harnessPid = back ? (findAncestor(CODEX_EXE)?.pid ?? null) : null;
+    return board.tx(() => {
+      if (input.model) board.setSessionModel(existing.session_id, input.model);
+      if (back) board.restartSession(existing.session_id, harnessPid);
+      if (existing.state === 'offline') board.setSessionState(existing.session_id, state);
+      return board.session(existing.session_id);
+    });
   }
   const model = input.model ?? env.BOARD_MODEL ?? null;
   if (!model && !env.BOARD_AGENT) return null;

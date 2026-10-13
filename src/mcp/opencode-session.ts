@@ -67,17 +67,21 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
   return board.tx(() => {
     const existing = board.session(s.id);
     if (existing) {
-      const { handle } = board.setSessionModel(s.id, model);
+      // Its model's handle goes to it from older, inactive sessions first, whether
+      // it joins again, switched to that model, or was left numbered (glm-2) while
+      // a peer ran beside it and has since gone quiet (argon's review #3).
+      retirePeers(board, s.id, board.handleMap.handleFor(model), existing.cwd, o.keep);
+      board.setSessionModel(s.id, model);
       if (!board.isLive(existing) || existing.harness_pid !== o.servicePid) {
-        // Joining again (used after being replaced, or under a new board connection).
-        retirePeers(board, s.id, handle, existing.cwd, o.keep);
+        // Joining again (used after being replaced, or under a new board
+        // connection); restartSession gives it a free handle.
         board.restartSession(s.id, o.servicePid);
         if (existing.state === 'offline') board.setSessionState(s.id, o.state);
         board.linkMcp(s.id, o.mcpPid);
-        board.reassignHandle(s.id);
       } else if (existing.mcp_pid !== o.mcpPid) {
         board.linkMcp(s.id, o.mcpPid);
       }
+      board.reclaimHandle(s.id);
       if (board.session(s.id)!.state !== o.state) board.setSessionState(s.id, o.state);
       if (existing.provider !== provider) board.setSessionProvider(s.id, provider);
       return board.session(s.id);

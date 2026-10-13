@@ -182,6 +182,20 @@ describe('Claude Code hooks', () => {
     sessionEnd({ session_id: 'sess-1', cwd: dir, reason: 'other' }, env);
     withBoard(board, (b) => expect(b.liveSessions()).toHaveLength(0));
   });
+
+  it("a resumed session whose handle another window took meanwhile gets a free one (argon's review #2)", () => {
+    const { dir, env, board, start } = setup();
+    start('s1');
+    sessionEnd({ session_id: 's1', cwd: dir }, env);
+    start('s2'); // a new window takes @opus
+    start('s1'); // s1 resumed
+    withBoard(board, (b) =>
+      expect(b.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([
+        ['s1', 'opus-2'],
+        ['s2', 'opus'],
+      ]),
+    );
+  });
 });
 
 describe('watcher (asyncRewake)', () => {
@@ -247,6 +261,26 @@ describe('watcher (asyncRewake)', () => {
     start(); // the resumed session's SessionStart, slower than its watcher
     withBoard(board, (b) => b.post({ author: 'user', body: '@opus welcome back' }));
     expect((await running).exitCode).toBe(2);
+  });
+
+  it("doesn't overwrite the idle state SessionStart set while the watcher looked up Claude's pid (argon's review #1)", async () => {
+    const { dir, env, board, start } = setup();
+    // Finding the pid takes a second without CLAUDE_PID; SessionStart registers meanwhile.
+    let raced = false;
+    const slow = {
+      BOARD_ROOM_DIR: dir,
+      get CLAUDE_PID() {
+        if (!raced) {
+          raced = true;
+          start();
+        }
+        return String(process.pid);
+      },
+    } as NodeJS.ProcessEnv;
+    const running = watch({ session_id: 'sess-1', cwd: dir, model: 'claude-opus-5-5' }, slow, { pollMs: 20, maxMs: 3000 });
+    withBoard(board, (b) => b.post({ author: 'user', body: '@opus are you there?' }));
+    expect((await running).exitCode).toBe(2);
+    expect(raced).toBe(true);
   });
 
   it('waits for SessionStart to register the session', async () => {

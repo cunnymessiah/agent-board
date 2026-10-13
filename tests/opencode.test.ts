@@ -261,6 +261,37 @@ describe('OpenCode sync', () => {
     expect(board.session('ses_older')!.state).toBe('offline');
   });
 
+  it("the session left numbered while a peer ran takes the handle once that one goes quiet (argon's review #3)", async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_a', 'glm-5.3');
+    oc.session('ses_b', 'glm-5.3');
+    oc.use('ses_a', 'task a');
+    oc.use('ses_b', 'task b');
+    oc.running.add('ses_a').add('ses_b');
+    await sync.tick();
+    expect(board.liveSessions().map((s) => s.handle)).toEqual(['glm', 'glm-2']);
+    board.post({ author: 'user', body: '@glm-2 one more thing' });
+    oc.running.delete('ses_a'); // a finishes and sits there; the user keeps working in b
+    await sync.tick();
+    expect(board.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['ses_b', 'glm']]);
+    expect(board.session('ses_a')!.state).toBe('offline');
+    expect(board.unreadMentions('glm').map((m) => m.body)).toEqual(['@glm-2 one more thing']); // its mention came along
+  });
+
+  it("a session switching models takes the handle from an older, quiet session of that model (argon's review #3)", async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_g', 'glm-5.3');
+    oc.session('ses_k', 'kimi-k3');
+    oc.use('ses_g', 'hi');
+    oc.use('ses_k', 'hi');
+    await sync.tick();
+    expect(board.liveSessions().map((s) => s.handle).sort()).toEqual(['glm', 'kimi']);
+    oc.switchModel('ses_k', 'glm-5.3');
+    await sync.tick();
+    expect(board.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['ses_k', 'glm']]);
+    expect(board.session('ses_g')!.state).toBe('offline');
+  });
+
   it('marks a deleted session offline', async () => {
     const { board, oc, sync } = setup();
     oc.session('ses_1', 'glm-5.3');

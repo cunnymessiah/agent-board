@@ -341,12 +341,20 @@ export class Board {
    * A session coming back (resumed, or reopened after going offline): its harness
    * process and start time. A dead MCP link is cleared: for Codex it would keep the
    * session non-live, so the server now serving it could never find it (web review #2).
+   * Its handle may have been taken meanwhile: a Codex thread takes it back from
+   * abandoned threads, as a new one would, and otherwise the session gets a free
+   * one, so two live sessions never share an inbox (argon's review #2).
    */
   restartSession(sessionId: string, harnessPid: number | null): void {
-    const now = this.now();
-    this.db
-      .prepare('UPDATE sessions SET harness_pid = ?, mcp_pid = CASE WHEN ? THEN mcp_pid END, started = ?, updated = ? WHERE session_id = ?')
-      .run(harnessPid, pidAlive(this.session(sessionId)?.mcp_pid) ? 1 : 0, now, now, sessionId);
+    this.tx(() => {
+      const now = this.now();
+      this.db
+        .prepare('UPDATE sessions SET harness_pid = ?, mcp_pid = CASE WHEN ? THEN mcp_pid END, started = ?, updated = ? WHERE session_id = ?')
+        .run(harnessPid, pidAlive(this.session(sessionId)?.mcp_pid) ? 1 : 0, now, now, sessionId);
+      const s = this.session(sessionId);
+      if (s?.harness === 'codex') this.supersedeLocked(sessionId, 'codex', s.handle, s.cwd);
+      this.reassignHandle(sessionId);
+    });
   }
 
   // --- standby: a harness that is open but has no session yet ---------------
@@ -422,6 +430,11 @@ export class Board {
     return this.liveSessions().some((s) => s.handle === handle && s.session_id !== sessionId);
   }
 
+  /** Whether a session's handle is its model's (or a numbered one of it), not one set with BOARD_AGENT. */
+  private modelHandled(s: SessionRow): s is SessionRow & { model: string } {
+    return !!s.model && s.handle.replace(/-\d+$/, '') === this.handleMap.handleFor(s.model);
+  }
+
   /**
    * Gives a session coming back into use a handle no other live session holds:
    * its model's handle if free again, else a numbered one. Returns the handle.
@@ -429,11 +442,32 @@ export class Board {
   reassignHandle(sessionId: string): string {
     return this.tx(() => {
       const s = this.session(sessionId);
-      if (!s?.model || !this.heldByOther(s.handle, sessionId)) return s?.handle ?? '';
+      if (!s || !this.modelHandled(s) || !this.heldByOther(s.handle, sessionId)) return s?.handle ?? '';
       const next = this.handleForModel(s.model, sessionId);
       this.startInbox(next);
       this.db.prepare('UPDATE sessions SET handle = ?, updated = ? WHERE session_id = ?').run(next, this.now(), sessionId);
       return next;
+    });
+  }
+
+  /**
+   * Moves a session holding a numbered handle (glm-2) to its model's own handle
+   * once no other live session holds that, with its unread mentions. OpenCode
+   * calls it for the session in use, after retiring a quiet one that ran beside
+   * it, which would otherwise keep the handle for good (argon's review #3).
+   */
+  reclaimHandle(sessionId: string): string {
+    return this.tx(() => {
+      const s = this.session(sessionId);
+      if (!s || !this.modelHandled(s) || !this.isNumberedHandle(s.handle)) return s?.handle ?? '';
+      const base = this.handleMap.handleFor(s.model);
+      if (this.heldByOther(base, sessionId)) return s.handle;
+      const moving = !this.heldByOther(s.handle, sessionId);
+      if (!moving) this.startInbox(base);
+      this.db.prepare('UPDATE sessions SET handle = ?, updated = ? WHERE session_id = ?').run(base, this.now(), sessionId);
+      if (moving) this.moveInbox(s.handle, base);
+      this.system(`${s.handle} is now ${base} in this session.`);
+      return base;
     });
   }
 
@@ -469,6 +503,8 @@ export class Board {
   }): SessionRow {
     return this.tx(() => {
       const existing = this.session(input.sessionId);
+      // A resumed session whose handle another session took meanwhile (argon's review #2).
+      const returning = !!existing && !this.isLive(existing);
       if (existing && input.model && !input.handle) {
         this.setSessionModel(input.sessionId, input.model);
       }
@@ -517,6 +553,7 @@ export class Board {
           t,
           input.provider ?? null,
         );
+      if (returning) this.reassignHandle(input.sessionId);
       return this.session(input.sessionId)!;
     });
   }
@@ -634,6 +671,9 @@ export class Board {
       const mapped = this.handleMap.handleFor(id);
       // Same model under its mapped handle (or a numbered variant like astra-2): nothing to do.
       if (s.model === id && s.handle.replace(/-\d+$/, '') === mapped) return { handle: s.handle, previous: null };
+      // A Codex thread switching models takes the new handle from abandoned
+      // threads first, as a new thread does, rather than end up numbered (argon's review #3).
+      if (s.harness === 'codex') this.supersedeLocked(sessionId, 'codex', mapped, s.cwd);
       const next = this.handleForModel(id, sessionId);
       const moving = next !== s.handle && !this.heldByOther(s.handle, sessionId);
       // A new handle whose inbox doesn't come from this one starts at the latest
