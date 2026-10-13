@@ -306,6 +306,29 @@ describe('watcher (asyncRewake)', () => {
     expect((await running).exitCode).toBe(2);
   });
 
+  it("Stop's idle reaches a row the watcher registered between its check and its note (sol's review of b10b59c, R4)", () => {
+    const { dir, env, board } = setup();
+    const input = { session_id: 'race', cwd: dir };
+    promptSubmit({ ...input, prompt: 'hi' }, env); // no model: notes working
+    let raced = false;
+    const racing = {
+      ...env,
+      // Read by Stop right after it finds no row: the watcher registers then, as working.
+      get BOARD_MODEL() {
+        if (!raced) {
+          raced = true;
+          withBoard(board, (b) =>
+            b.registerSession({ sessionId: 'race', harness: 'claude-code', model: 'claude-opus-5-5', harnessPid: process.pid, state: b.getMeta('unregistered-state:race')! }),
+          );
+        }
+        return undefined;
+      },
+    } as NodeJS.ProcessEnv;
+    stop(input, racing);
+    expect(raced).toBe(true);
+    withBoard(board, (b) => expect(b.session('race')!.state).toBe('idle'));
+  });
+
   it('registers working when it learns the model mid-turn', async () => {
     const { dir, env, board } = setup();
     const transcript = join(dir, 't.jsonl');

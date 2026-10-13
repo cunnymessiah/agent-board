@@ -82,28 +82,41 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
   if (existing) return existing;
   const model = input.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
   if (!model && !env.BOARD_AGENT) return null;
-  // The watcher (state null) registers in the state the last hook saw: it can
-  // learn the model after Stop has already run (sol's review of b10b59c, R1).
-  state ??= board.getMeta(unregisteredKey(input.session_id)) ?? 'idle';
-  board.setMeta(unregisteredKey(input.session_id), null);
   // Finding Claude's pid can take a second (PowerShell on Windows), and the
   // watcher runs alongside SessionStart: if that registered the session
   // meanwhile, its state stands (an idle session left 'working' is never
   // woken; argon's review #1).
   const harnessPid = claudePid(env);
-  return board.tx(
-    () =>
-      board.session(input.session_id!) ??
-      board.registerSession({
-        sessionId: input.session_id!,
-        harness: HARNESS,
-        model,
-        handle: env.BOARD_AGENT || null,
-        cwd: input.cwd ?? null,
-        harnessPid,
-        state,
-      }),
-  );
+  const key = unregisteredKey(input.session_id);
+  return board.tx(() => {
+    const now = board.session(input.session_id!);
+    if (now) return now;
+    // The watcher (state null) registers in the state the last hook saw: it can
+    // learn the model after Stop has already run (sol's review of b10b59c, R1).
+    const initial = state ?? board.getMeta(key) ?? 'idle';
+    board.setMeta(key, null);
+    return board.registerSession({
+      sessionId: input.session_id!,
+      harness: HARNESS,
+      model,
+      handle: env.BOARD_AGENT || null,
+      cwd: input.cwd ?? null,
+      harnessPid,
+      state: initial,
+    });
+  });
+}
+
+/**
+ * A hook's state change for a session it couldn't register (no model known
+ * yet): noted for whichever hook registers it, or applied to the row if one
+ * registered it meanwhile, in one transaction with that check (sol's R4).
+ */
+function deferState(board: Board, sessionId: string, state: string): void {
+  board.tx(() => {
+    if (board.session(sessionId)) board.setSessionState(sessionId, state);
+    else board.setMeta(unregisteredKey(sessionId), state);
+  });
 }
 
 /**
@@ -197,7 +210,7 @@ export function promptSubmit(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
     if (human) board.noteHumanPrompt();
     const s = ensureSession(board, input, env, 'working');
     if (!s) {
-      if (input.session_id) board.setMeta(unregisteredKey(input.session_id), 'working');
+      if (input.session_id) deferState(board, input.session_id, 'working');
       return ok();
     }
     board.setSessionState(s.session_id, 'working');
@@ -220,7 +233,8 @@ export function stop(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.en
   try {
     const s = ensureSession(board, input, env, 'working');
     if (!s) {
-      if (input.session_id) board.setMeta(unregisteredKey(input.session_id), 'idle');
+      // A watcher that registers it meanwhile is left an idle row to wake.
+      if (input.session_id) deferState(board, input.session_id, 'idle');
       return ok();
     }
     // Already continuing because of a Stop hook: don't chain another
