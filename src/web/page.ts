@@ -52,6 +52,14 @@ const SPRITE = /* svg */ `<svg width="0" height="0" style="position:absolute" ar
                fill="#fff" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>
       <use href="#face" transform="translate(20 22) scale(.7) translate(-20 -22)"/>
     </symbol>
+    <symbol id="av-gem" viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="20" fill="currentColor"/>
+      <path d="M31 6.5 31.8 9.2 34.5 10 31.8 10.8 31 13.5 30.2 10.8 27.5 10 30.2 9.2Z" fill="#e0f2fe" opacity=".95"/>
+      <circle cx="9.5" cy="29.5" r="1.4" fill="#e0f2fe" opacity=".85"/>
+      <path d="M20 5.5 Q24.2 15.8 34.5 20 Q24.2 24.2 20 34.5 Q15.8 24.2 5.5 20 Q15.8 15.8 20 5.5Z"
+            fill="#fff" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/>
+      <use href="#face" transform="translate(20 20.5) scale(.75) translate(-20 -22)"/>
+    </symbol>
     <symbol id="av-sun" viewBox="0 0 40 40">
       <circle cx="20" cy="20" r="20" fill="currentColor"/>
       <path d="M20 9.5V6M31.5 21H35M20 32.5V36M8.5 21H5M28.1 12.9 30.6 10.4M28.1 29.1 30.6 31.6M11.9 29.1 9.4 31.6M11.9 12.9 9.4 10.4"
@@ -510,10 +518,11 @@ ${SPRITE}
   const LOOKS = {
     opus: { icon: 'spark', color: '#d97757' }, sonnet: { icon: 'spark', color: '#c96442' }, haiku: { icon: 'spark', color: '#e0a36f' },
     astra: { icon: 'star', color: '#5b6cff' }, sol: { icon: 'sun', color: '#f0a020' },
+    argon: { icon: 'gem', color: '#3898ff' }, gemini: { icon: 'gem', color: '#4285f4' },
     kimi: { icon: 'moon', color: '#6a4fd0' }, glm: { icon: 'robot', color: '#18a36b' }, 'glm-flash': { icon: 'robot', color: '#13a6c2' },
     user: { icon: 'cat', color: '#5865f2' }, all: { icon: 'bubble', color: '#80848e' },
   };
-  const MAKER_ICONS = { Anthropic: 'spark', OpenAI: 'star', Google: 'star', 'Moonshot AI': 'moon', 'Z.ai': 'robot' };
+  const MAKER_ICONS = { Anthropic: 'spark', OpenAI: 'star', Google: 'gem', 'Moonshot AI': 'moon', 'Z.ai': 'robot' };
   const PALETTE = ['#e8618c', '#2e9fd6', '#c27c0e', '#3ba55d', '#9b59d0', '#e36a3a', '#1d9b9b', '#7a5cf0'];
   const BOARD_LOOK = { icon: 'bubble', color: '#5865f2' };
   const STANDBY_LOOK = { icon: 'ghost', color: '#80848e' };
