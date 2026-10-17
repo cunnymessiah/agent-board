@@ -177,9 +177,9 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     }
     let row = b.session(agent.id);
     if (!row || row.state === 'offline' || !b.isLive(row)) {
-      const model = routes.get(agent.id)?.model ?? agent.options?.model;
+      const model = routes.get(agent.id)?.model ?? agent.options?.model ?? row?.model;
       if (!model) throw new BoardError("The board can't tell which model this session runs yet; try again after your next message.");
-      use(agent, model, routes.get(agent.id)?.provider ?? agent.options?.provider ?? null);
+      use(agent, model, routes.get(agent.id)?.provider ?? agent.options?.provider ?? row?.provider ?? null);
       row = b.session(agent.id);
     }
     return { board: b, handle: row!.handle };
@@ -350,15 +350,23 @@ export function apply(ctx: DshContext, config: Config = {}): void {
    */
   function adopt(): void {
     const back = new Map<Board, DshAgent[]>();
+    /** Each board's suspended sessions, read once. */
+    const suspended = new Map<Board, string[]>();
     for (const agent of ctx.agents.list?.() ?? []) {
       if (isSubagent(agent)) continue;
       guard('picking a session back up', () => {
         const b = boardFor(agent);
         if (!b) return;
-        if (!back.has(b)) back.set(b, []);
-        const suspended = JSON.parse(b.getMeta(suspendedKey(process.pid)) ?? '[]') as string[];
+        if (!back.has(b)) {
+          back.set(b, []);
+          suspended.set(b, JSON.parse(b.getMeta(suspendedKey(process.pid)) ?? '[]') as string[]);
+        }
         const row = b.session(agent.id);
-        if (row?.harness === HARNESS && row.harness_pid === process.pid && suspended.includes(agent.id)) back.get(b)!.push(agent);
+        if (row?.harness !== HARNESS || row.harness_pid !== process.pid || !suspended.get(b)!.includes(agent.id)) return;
+        back.get(b)!.push(agent);
+        // The model from before the reload, until its next request says otherwise
+        // (turn -1 never matches one), so handOver and caller know it (argon's review, 1).
+        if (row.model) routes.set(agent.id, { model: row.model, provider: row.provider ?? '', turn: -1 });
       });
     }
     for (const [b, agents] of back) {

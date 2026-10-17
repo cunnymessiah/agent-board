@@ -289,6 +289,28 @@ describe('dsh plugin', () => {
     }
   });
 
+  it('after a reload, a running numbered session still takes over when its peer goes quiet, before its next request', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    let h = host();
+    try {
+      const a = h.agent('ses_a', dir);
+      const b = h.agent('ses_b', dir);
+      a.status = 'running';
+      await h.request(a);
+      b.status = 'running';
+      await h.request(b);
+      h.dispose();
+      h = host(10, h.agents);
+      a.status = 'idle';
+      h.emit('agent/status', { agent: a, status: 'idle' });
+      expect(board.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['ses_b', 'deepseek']]);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
   it('follows a model switch at the next request, and goes offline when dsh disposes the session', async () => {
     await withHost(async ({ dir, board, h }) => {
       const a = h.agent('ses_1', dir);

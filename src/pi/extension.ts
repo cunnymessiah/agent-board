@@ -100,6 +100,12 @@ export function createExtension(config: Config = {}) {
      * mentions are given back (sol's review, R2).
      */
     let unadmitted: { wake: string; handle: string; items: WakeItem[]; at: number }[] = [];
+    /**
+     * The user stopped the last run (Escape), which also clears Pi's queue,
+     * board wakes included. Wakes wait for the session's next run rather than
+     * start one straight after (argon's review, 2).
+     */
+    let stopped = false;
 
     /** Problems go to Pi's notifications: writing to the console would break into its terminal UI. */
     function warn(message: string): void {
@@ -161,7 +167,7 @@ export function createExtension(config: Config = {}) {
       if (!current) return;
       const { board: b, id } = current;
       recover(b, id);
-      if (b.paused) return;
+      if (b.paused || stopped) return;
       const row = b.session(id);
       if (!row || !b.isLive(row) || !b.claimableCount(row.handle)) return;
       const items = b.claimWakes(row.handle, HARNESS);
@@ -200,6 +206,7 @@ export function createExtension(config: Config = {}) {
     pi.on('session_start', (_event: { reason: string }, ctx: PiContext) => {
       leave();
       ui = ctx;
+      stopped = false;
       if (!interactive(ctx)) return;
       guard('joining the board', () => {
         let board: Board;
@@ -249,18 +256,31 @@ export function createExtension(config: Config = {}) {
       unadmitted = unadmitted.filter((u) => u.wake !== m.details!.wake);
     });
 
-    pi.on('model_select', (event: { model: PiModel }) => {
-      guard('following a model switch', () => join(event.model));
+    pi.on('model_select', (event: { model: PiModel }, ctx: PiContext) => {
+      ui = ctx;
+      // A first join (the session started with no model) may come mid-run (argon's review, 3).
+      guard('following a model switch', () => join(event.model, ctx.isIdle?.() === false ? 'working' : undefined));
     });
 
     pi.on('agent_start', (_event: unknown, ctx: PiContext) => {
+      ui = ctx;
+      stopped = false;
       guard('following the session', () => ctx.model && join(ctx.model, 'working'));
     });
 
     // Settled: no retry, compaction or queued input will continue the run.
-    pi.on('agent_settled', () => {
+    pi.on('agent_settled', (event: { aborted?: boolean }, ctx: PiContext) => {
+      ui = ctx;
       guard('following the session', () => {
-        if (current?.board.session(current.id)) current.board.setSessionState(current.id, 'idle');
+        if (!current) return;
+        const { board: b, id } = current;
+        if (event.aborted) {
+          // Stopping cleared any wake still queued: give it back quietly, for the next run.
+          stopped = true;
+          for (const u of unadmitted) b.releaseWakes(u.handle, u.items);
+          unadmitted = [];
+        }
+        if (b.session(id)) b.setSessionState(id, 'idle');
       });
     });
 

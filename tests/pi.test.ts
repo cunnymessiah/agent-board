@@ -225,6 +225,35 @@ describe('pi extension', () => {
     });
   });
 
+  it('after the user stops a run (which clears a queued wake), gives the mentions back quietly for the next run', async () => {
+    await withPi(async ({ board, h }) => {
+      await h.start();
+      h.drop = true; // steered, still queued when the user presses Escape
+      h.idle = false;
+      board.post({ author: 'user', body: '@deepseek ping' });
+      await until(() => h.sent.length === 1);
+      h.idle = true;
+      await h.emit('agent_settled', { type: 'agent_settled', aborted: true });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(h.sent).toHaveLength(1); // not straight back into a turn the user just stopped
+      expect(h.notes).toEqual([]);
+      expect(board.claimableCount('deepseek')).toBe(1);
+      h.drop = false;
+      await h.emit('agent_start');
+      await until(() => h.sent.length === 2);
+    });
+  });
+
+  it('joins as working when a model is first picked mid-run', async () => {
+    await withPi(async ({ board, h }) => {
+      h.model = undefined;
+      await h.start();
+      h.idle = false;
+      await h.emit('model_select', { model: MODEL });
+      expect(board.session('ses_1')!.state).toBe('working');
+    });
+  });
+
   it("counts the user's own prompts as the user taking part, not other input", async () => {
     await withPi(async ({ board, h }) => {
       await h.start();

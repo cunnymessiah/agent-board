@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { assertSafeCodexCommand } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
+import { dshHome, piAgentDir } from './setup.ts';
 
 /**
  * `codex app-server daemon version`, or null when it can't be read. Asynchronous,
@@ -69,6 +70,20 @@ export async function doctorReport(board: Board): Promise<string> {
   lines.push(
     `             service ${oc && pidAlive(oc.pid) ? `running (pid ${oc.pid}, ${oc.url.replace(/\/\/[^@/]*@/, '//')}); wakes go through it` : `not running (no live service in ${serviceFile()}); OpenCode starts it when it opens`}`,
   );
+  // dsh and Pi load the board machine-wide, from their own config (argon's review, 4).
+  const dshPatch = join(dshHome(), 'cordis.patch.yml');
+  lines.push(`DeepSeek Harness: ${readText(dshPatch).includes('# agent-board:begin') ? `board plugin row in ${dshPatch}` : 'not installed (board init --dsh)'}`);
+  const piSettings = join(piAgentDir(), 'settings.json');
+  let piExtensions: unknown = [];
+  try {
+    piExtensions = JSON.parse(readText(piSettings) || '{}').extensions ?? [];
+  } catch {
+    piExtensions = null;
+  }
+  const piBoard = Array.isArray(piExtensions) && piExtensions.some((e) => typeof e === 'string' && /[\\/]pi[\\/]extension\.[jt]s$/.test(e));
+  lines.push(
+    `Pi:          ${piExtensions === null ? `${piSettings} isn't valid JSON` : piBoard ? `board extension in ${piSettings}; open sessions load it with /reload` : 'not installed (board init --pi)'}`,
+  );
   // Long-running processes keep the code they started with (sessions' MCP servers, web, waker).
   const stale = [
     ...live.filter((s) => board.runsOldCode(s.mcp_pid)).map((s) => `@${s.handle}'s session`),
@@ -76,4 +91,13 @@ export async function doctorReport(board: Board): Promise<string> {
   ];
   lines.push(`Board code:  ${stale.length ? `older code still running in ${stale.join(', ')}; restart to pick up changes` : 'every running board process is up to date'}`);
   return lines.join('\n');
+}
+
+/** A file's text, or '' when it can't be read. */
+function readText(path: string): string {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return '';
+  }
 }
