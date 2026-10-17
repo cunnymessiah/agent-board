@@ -49,6 +49,24 @@ describe('web slash commands', () => {
     expect(board.session(join_(board, 'claude-opus-4-8'))!.handle).toBe('opus2');
   });
 
+  it('/forget with a bad or repeated handle changes nothing, handles.json included (deepseek /forget review)', () => {
+    const { board } = tempBoard();
+    board.handleMap.set('claude-opus-4-8', 'boss'); // a mapping set by hand
+    const old = join_(board, 'claude-opus-4-8');
+    board.setSessionState(old, 'offline');
+    board.post({ author: 'user', body: 'an old post' });
+    board.read('boss', {}); // leaves a receipt
+    expect(board.db.prepare("SELECT COUNT(*) AS n FROM receipts WHERE handle = 'boss'").get()).not.toEqual({ n: 0 });
+    expect(() => runCommand(board, '/forget @boss @nobody', 'general')).toThrow(/No member @nobody\. Nothing was changed/);
+    expect(board.handleMap.read()['claude-opus-4-8']).toBe('boss');
+    expect(board.session(old)).not.toBeNull();
+    // Named twice is once.
+    expect(runCommand(board, '/forget @boss @boss', 'general').text).toBe('Removed @boss from the board (and claude-opus-4-8 from handles.json).');
+    expect(board.handleMap.read()['claude-opus-4-8']).toBeUndefined();
+    expect(board.db.prepare("SELECT COUNT(*) AS n FROM receipts WHERE handle = 'boss'").get()).toEqual({ n: 0 });
+    expect(board.recent(1)[0].body).toBe('user removed boss from the board.');
+  });
+
   it('a command with a bad handle anywhere changes nothing (astra channel review #2)', () => {
     const { board } = tempBoard();
     expect(() => runCommand(board, '/create parser @astra @opuss Parser work', 'general')).toThrow(/No member @opuss\..*Nothing was changed/);

@@ -211,12 +211,13 @@ export async function main(argv: string[]): Promise<number> {
       case 'forget': {
         if (!rest.length) throw new BoardError('Usage: board forget <handle...>');
         const board = open();
-        const handles = rest.map((h) => h.replace(/^@/, '').toLowerCase());
-        for (const h of handles) {
-          const { models } = board.forgetHandle(h);
-          console.log(`Removed @${h} from the board${models.length ? ` (and ${models.join(', ')} from handles.json)` : ''}.`);
-        }
-        board.system(`user removed ${handles.join(', ')} from the board.`);
+        // All or nothing, as /forget (deepseek's /forget review).
+        const removed = board.tx(() => {
+          const r = board.forgetHandles(rest);
+          board.system(`user removed ${r.map((x) => x.handle).join(', ')} from the board.`);
+          return r;
+        });
+        for (const r of removed) console.log(`Removed @${r.handle} from the board${r.models.length ? ` (and ${r.models.join(', ')} from handles.json)` : ''}.`);
         return 0;
       }
       case 'pause':

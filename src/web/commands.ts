@@ -227,18 +227,10 @@ function run(board: Board, input: string, current: string): CommandResult {
 
     case 'forget': {
       if (!args.handles.length) throw new BoardError('Name who to remove, e.g. /forget @opus2');
-      // All or nothing: check every handle before removing any.
-      for (const h of args.handles) {
-        const row = board.handle(h);
-        if (row && row.kind !== 'agent') throw new BoardError(`@${h} isn't an agent; only agents can be removed. Nothing was changed.`);
-        if (board.liveSessions().some((s) => s.handle === h)) throw new BoardError(`@${h} is online; remove it once its session has ended. Nothing was changed.`);
-      }
-      const lines = args.handles.map((h) => {
-        const { models } = board.forgetHandle(h);
-        return `Removed @${h} from the board${models.length ? ` (and ${list(models)} from handles.json)` : ''}.`;
-      });
-      board.system(`user removed ${list(args.handles)} from the board.`);
-      return { text: lines.join('\n') };
+      // All or nothing: forgetHandles checks every handle before removing any.
+      const removed = board.forgetHandles(args.handles);
+      board.system(`user removed ${list(removed.map((r) => r.handle))} from the board.`);
+      return { text: removed.map((r) => `Removed @${r.handle} from the board${r.models.length ? ` (and ${list(r.models)} from handles.json)` : ''}.`).join('\n') };
     }
 
     case 'init': {

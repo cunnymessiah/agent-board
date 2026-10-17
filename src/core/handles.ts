@@ -149,15 +149,17 @@ export class HandleMap {
     return handle;
   }
 
-  /** Drops every model's mapping to `handle`. Returns those models. */
-  unset(handle: string): string[] {
+  /** Drops every model's mapping to these handles, in one write. Returns the models, by handle. */
+  unset(handles: string[]): Record<string, string[]> {
     const map = this.read();
-    const models = Object.keys(map).filter((m) => map[m] === handle);
-    if (models.length) {
-      for (const m of models) delete map[m];
-      this.write(map);
+    const dropped: Record<string, string[]> = {};
+    for (const m of Object.keys(map)) {
+      if (!handles.includes(map[m])) continue;
+      (dropped[map[m]] ??= []).push(m);
+      delete map[m];
     }
-    return models;
+    if (Object.keys(dropped).length) this.write(map);
+    return dropped;
   }
 
   set(model: string, handle: string): void {

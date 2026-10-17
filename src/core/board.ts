@@ -772,24 +772,35 @@ export class Board {
    * Takes a stale agent off the board: its roster entry, old sessions, inbox and
    * channels, and its models' mappings in handles.json, so it comes back only if
    * one of those models joins again. Its messages stay. Not for a handle a live
-   * session holds, nor the human's.
+   * session holds, nor the human's. All or nothing: every handle is checked
+   * first, and handles.json, which a rollback can't undo, is written once, last
+   * (deepseek's /forget review).
    */
-  forgetHandle(handle: string): { models: string[] } {
-    const h = handle.replace(/^@/, '').toLowerCase();
+  forgetHandles(handles: string[]): { handle: string; models: string[] }[] {
+    const names = [...new Set(handles.map((h) => h.replace(/^@/, '').toLowerCase()))];
     return this.tx(() => {
-      const row = this.handle(h);
-      if (row && row.kind !== 'agent') throw new BoardError(`@${h} isn't an agent; only agents can be removed.`);
-      const sessions = this.sessions().filter((s) => s.handle === h);
-      if (!row && !sessions.length && !Object.values(this.handleMap.read()).includes(h)) throw new BoardError(`No member @${h}.`);
-      if (sessions.some((s) => this.isLive(s))) throw new BoardError(`@${h} is online; remove it once its session has ended.`);
-      for (const s of sessions) this.deleteSession(s.session_id);
-      this.db.prepare('DELETE FROM cursors WHERE handle = ?').run(h);
-      this.db.prepare('DELETE FROM channel_members WHERE handle = ?').run(h);
-      // Mentions still waiting would wake nobody; delivered ones stay as history.
-      this.db.prepare("DELETE FROM delivery_origins WHERE handle = ? AND message_id IN (SELECT message_id FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed'))").run(h, h);
-      this.db.prepare("DELETE FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')").run(h);
-      this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(h);
-      return { models: this.handleMap.unset(h) };
+      const mapped = new Set(Object.values(this.handleMap.read()));
+      const found = names.map((h) => {
+        const row = this.handle(h);
+        if (row && row.kind !== 'agent') throw new BoardError(`@${h} isn't an agent; only agents can be removed. Nothing was changed.`);
+        const sessions = this.sessions().filter((s) => s.handle === h);
+        if (!row && !sessions.length && !mapped.has(h)) throw new BoardError(`No member @${h}. Nothing was changed.`);
+        if (sessions.some((s) => this.isLive(s))) throw new BoardError(`@${h} is online; remove it once its session has ended. Nothing was changed.`);
+        return { h, sessions };
+      });
+      for (const { h, sessions } of found) {
+        for (const s of sessions) this.deleteSession(s.session_id);
+        // Read state goes with it, so one joining again starts fresh.
+        this.db.prepare('DELETE FROM cursors WHERE handle = ?').run(h);
+        this.db.prepare('DELETE FROM receipts WHERE handle = ?').run(h);
+        this.db.prepare('DELETE FROM channel_members WHERE handle = ?').run(h);
+        // Mentions still waiting would wake nobody; delivered ones stay as history.
+        this.db.prepare("DELETE FROM delivery_origins WHERE handle = ? AND message_id IN (SELECT message_id FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed'))").run(h, h);
+        this.db.prepare("DELETE FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')").run(h);
+        this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(h);
+      }
+      const models = this.handleMap.unset(names);
+      return names.map((handle) => ({ handle, models: models[handle] ?? [] }));
     });
   }
 
