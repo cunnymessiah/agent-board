@@ -336,6 +336,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       }
       rooms.delete(agent.id);
       routes.delete(agent.id);
+      shelved.delete(agent.id);
     });
   });
 
@@ -357,6 +358,23 @@ export function apply(ctx: DshContext, config: Config = {}): void {
   const waking = new Set<string>();
   /** Set once the plugin unloads, so a load finishing late does nothing. */
   let unloaded = false;
+  /** Sessions taken off the board for being archived, with their model, to bring back when unarchived. */
+  const shelved = new Map<string, { model: string | null; provider: string | null }>();
+
+  /** An unarchived session is open again: it rejoins, so mentions held meanwhile wake it without a prompt. */
+  function unshelve(): void {
+    for (const [id, { model, provider }] of shelved) {
+      if (archived(id)) continue;
+      shelved.delete(id);
+      const agent = ctx.agents.get(id);
+      const m = routes.get(id)?.model ?? model;
+      if (!agent || !m) continue;
+      guard('rejoining an unarchived session', () => {
+        use(agent, m, routes.get(id)?.provider ?? provider);
+        if (agent.status !== 'running') boardFor(agent)?.setSessionState(id, 'idle');
+      });
+    }
+  }
 
   /**
    * Whether the user archived the session (closing it in the window does that):
@@ -453,6 +471,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
 
   /** Mentions for this host's sessions: a follow-up turn when idle, steering into a running one. */
   function deliver(): void {
+    unshelve();
     for (const b of boards.values()) {
       if (b.paused) continue;
       guard('waking a closed session', () => wakeCold(b));
@@ -468,6 +487,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         // Archived: dsh would block the wake's turn, using up the mention (argon's review, R2).
         if (!agent || archived(r.session_id)) {
           b.setSessionState(r.session_id, 'offline');
+          if (agent) shelved.set(r.session_id, { model: r.model, provider: r.provider });
           continue;
         }
         if (!b.claimableCount(r.handle)) continue;

@@ -567,6 +567,11 @@ describe('dsh plugin', () => {
       await until(() => board.session('ses_b')!.state === 'offline');
       expect(b.followups).toEqual([]);
       expect(board.claimableCount('deepseek')).toBe(2);
+      // Unarchived: back on the board and woken with what was held, no prompt needed.
+      archived.length = 0;
+      await until(() => b.followups.length === 1);
+      expect(board.claimableCount('deepseek')).toBe(0);
+      expect(board.session('ses_b')).toMatchObject({ handle: 'deepseek', state: 'working' });
     } finally {
       h.dispose();
       board.close();
