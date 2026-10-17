@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -410,11 +410,14 @@ describe('dsh plugin', () => {
     let h = host(10, undefined, { roomsFile });
     try {
       await h.request(h.agent('ses_a', dir));
+      await h.request(h.agent('ses_k', dir), 'kimi-k3');
       h.dispose();
       hostExited(board, DEAD_PID);
       h = host(10, new Map(), { roomsFile }); // no session controller to load it the way the window does
-      board.post({ author: 'user', body: '@deepseek ping' });
-      await new Promise((r) => setTimeout(r, 80));
+      const k = h.agent('ses_k', dir); // kimi's is open in the window, deepseek's isn't
+      board.post({ author: 'user', body: '@deepseek ping @kimi' });
+      await until(() => k.followups.length === 1); // not held up by deepseek's (deepseek's review)
+      await new Promise((r) => setTimeout(r, 60));
       expect(h.resumed).toEqual([]);
       expect(board.claimableCount('deepseek')).toBe(1); // waits for the user to open it
     } finally {
@@ -438,6 +441,82 @@ describe('dsh plugin', () => {
       board.post({ author: 'user', body: '@deepseek ping' });
       await until(() => a.followups.length === 1);
       expect(h.resumed).toEqual([]);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
+  it('a host that died without unloading leaves its sessions live, so they are loaded too', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    let h = host(10, undefined, { roomsFile });
+    try {
+      await h.request(h.agent('ses_a', dir));
+      h.dispose();
+      hostExited(board, DEAD_PID);
+      // As a killed host leaves it (how dsh's quits have looked so far): still idle, no note.
+      board.setSessionState('ses_a', 'idle');
+      board.setMeta(`dsh-suspended:${DEAD_PID}`, null);
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir]]) });
+      board.post({ author: 'user', body: '@deepseek ping' });
+      await until(() => h.agents.get('ses_a')?.followups.length === 1);
+      expect(h.resumed).toEqual(['ses_a']);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
+  it('a session reopened after a restart and closed unused is not loaded at a later restart (deepseek review, P2)', async () => {
+    for (const crashed of [false, true]) {
+      const dir = tempDir();
+      const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+      const roomsFile = join(tempDir(), 'rooms.json');
+      let h = host(10, undefined, { roomsFile });
+      try {
+        await h.request(h.agent('ses_a', dir));
+        h.dispose();
+        hostExited(board, DEAD_PID);
+        if (crashed) {
+          board.setSessionState('ses_a', 'idle');
+          board.setMeta(`dsh-suspended:${DEAD_PID}`, null);
+        }
+        h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir]]) });
+        const a = h.agent('ses_a', dir); // the window reopens it
+        h.emit('agent/disposed', { agent: a }); // and the user closes it without a message
+        h.agents.delete('ses_a');
+        h.dispose();
+        h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir]]) });
+        board.post({ author: 'user', body: '@deepseek ping' });
+        await new Promise((r) => setTimeout(r, 80));
+        expect(h.resumed, crashed ? 'crashed host' : 'unloaded host').toEqual([]);
+        expect(board.claimableCount('deepseek')).toBe(1);
+      } finally {
+        h.dispose();
+        board.close();
+      }
+    }
+  });
+
+  it('lists the board again after a failed write, and warns once about a rooms file it cannot read', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    mkdirSync(roomsFile); // in the way of the write
+    let h = host(10, undefined, { roomsFile });
+    try {
+      const a = h.agent('ses_a', dir);
+      await h.request(a, 'deepseek-v4', 1);
+      expect(h.logs.some((l) => l.startsWith('WARN agent-board: listing the board failed'))).toBe(true);
+      rmSync(roomsFile, { recursive: true });
+      await h.request(a, 'deepseek-v4', 2);
+      expect(JSON.parse(readFileSync(roomsFile, 'utf8'))).toEqual([board.room.root]);
+      h.dispose();
+      writeFileSync(roomsFile, '{ not json');
+      h = host(10, undefined, { roomsFile });
+      expect(h.logs.filter((l) => l.includes("can't read")).length).toBe(1);
     } finally {
       h.dispose();
       board.close();

@@ -100,15 +100,19 @@ function defaultRoomsFile(): string {
   return join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'agent-board-rooms.json');
 }
 
-function readRooms(file: string): string[] {
+/** The listed boards; none when there is no file yet, and none, after `onBad`, when it can't be read (the next listing rewrites it). */
+function readRooms(file: string, onBad?: (e: Error) => void): string[] {
   try {
     const v: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
+    if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string');
+    throw new Error('not a list');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') onBad?.(e as Error);
     return [];
   }
 }
 
+/** Read, add and rename: a cache, so two hosts adding at once may drop one, listed again at its next use. */
 function addRoom(file: string, root: string): void {
   const rooms = readRooms(file);
   if (rooms.includes(root)) return;
@@ -200,8 +204,11 @@ export function apply(ctx: DshContext, config: Config = {}): void {
   const listed = new Set<string>();
   function listRoom(b: Board): void {
     if (listed.has(b.room.root)) return;
-    guard('listing the board', () => addRoom(roomsFile, b.room.root));
-    listed.add(b.room.root);
+    // Marked listed only once written, so a failed write is tried again (deepseek's review).
+    guard('listing the board', () => {
+      addRoom(roomsFile, b.room.root);
+      listed.add(b.room.root);
+    });
   }
 
   /**
@@ -316,8 +323,14 @@ export function apply(ctx: DshContext, config: Config = {}): void {
 
   ctx.on('agent/disposed', ({ agent }: { agent: DshAgent }) => {
     guard('ending a session', () => {
-      const b = rooms.get(agent.id)?.board;
-      if (b?.session(agent.id)) b.setSessionState(agent.id, 'offline');
+      // A session closed before it was used here isn't in `rooms`, but may be an
+      // old host's live one: closed, it is no longer one to load (deepseek's review, P2).
+      const b = rooms.get(agent.id)?.board ?? boardFor(agent);
+      const row = b?.session(agent.id);
+      if (b && row) {
+        if (row.harness_pid !== process.pid) unnote(b, row);
+        if (row.state !== 'offline') b.setSessionState(agent.id, 'offline');
+      }
       rooms.delete(agent.id);
       routes.delete(agent.id);
     });
@@ -365,10 +378,16 @@ export function apply(ctx: DshContext, config: Config = {}): void {
    * used yet just rejoins.
    */
   function wakeCold(b: Board): void {
-    const live = new Set(b.liveSessions().map((r) => r.handle));
+    // Only handles with mentions waiting; most ticks have none, and the sessions aren't read.
+    const waiting = new Set(
+      (b.db.prepare("SELECT DISTINCT handle FROM deliveries WHERE status IN ('pending', 'sent')").all() as { handle: string }[]).map((d) => d.handle),
+    );
+    if (!waiting.size) return;
+    const sessions = b.sessions();
+    const live = new Set(sessions.filter((r) => b.isLive(r)).map((r) => r.handle));
     const newest = new Map<string, SessionRow>();
-    for (const r of b.sessions()) {
-      if (r.harness !== HARNESS || live.has(r.handle)) continue;
+    for (const r of sessions) {
+      if (r.harness !== HARNESS || live.has(r.handle) || !waiting.has(r.handle)) continue;
       const cur = newest.get(r.handle);
       // Changed last, or, changed in the same instant, started last.
       if (!cur || r.updated > cur.updated || (r.updated === cur.updated && r.started >= cur.started)) newest.set(r.handle, r);
@@ -389,7 +408,8 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       // Loaded by the host's session controller, as the window opens a session:
       // never with ctx.agents.resume, which leaves out the session's preset.
       const lookup = agentLookup(ctx);
-      if (!lookup) return;
+      // Without it the session waits for the user to open it; other handles' open sessions still rejoin (deepseek's review).
+      if (!lookup) continue;
       resuming.add(id);
       ctx.logger.info(`agent-board: loading @${r.handle}'s session ${id} for a mention`);
       lookup
@@ -531,7 +551,8 @@ export function apply(ctx: DshContext, config: Config = {}): void {
   }
   adopt();
   // The boards earlier hosts' sessions were on, watched for mentions of those not loaded yet.
-  for (const root of readRooms(roomsFile)) {
+  const bad = (e: Error) => ctx.logger.warn(`agent-board: can't read ${roomsFile} (${e.message}); boards are listed again as sessions use them`);
+  for (const root of readRooms(roomsFile, bad)) {
     guard('opening a listed board', () => {
       try {
         listed.add(openBoard(root).room.root);
