@@ -262,7 +262,39 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
   return changed;
 }
 
-export const HARNESSES = ['claude', 'codex', 'opencode', 'dsh'] as const;
+/** Pi's agent directory: its user settings and extensions live there. */
+export function piAgentDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent');
+}
+
+/**
+ * Loads the board extension into Pi: its path in the user settings'
+ * `extensions` list, since one entry serves every repo and the extension finds
+ * each session's board itself. Running Pi sessions pick it up with /reload. Pi
+ * reads AGENTS.md and the skills in `.agents/skills`.
+ */
+export function installPi(root: string, entry: string = CLI_ENTRY, env: NodeJS.ProcessEnv = process.env): string[] {
+  const extension = join(dirname(entry), '..', 'pi', `extension${extname(entry)}`);
+  const path = join(piAgentDir(env), 'settings.json');
+  let settings: Record<string, unknown> = {};
+  if (existsSync(path)) {
+    try {
+      settings = JSON.parse(readFileSync(path, 'utf8'));
+    } catch (e) {
+      throw new BoardError(`${path} isn't valid JSON (${(e as Error).message}); fix it and rerun.`);
+    }
+  }
+  const list = settings.extensions ?? [];
+  if (!Array.isArray(list)) throw new BoardError(`${path} has an "extensions" setting that isn't a list; add ${extension} to it by hand.`);
+  if (!list.includes(extension)) settings.extensions = [...list, extension];
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
+  const skill = installSkill(join(root, '.agents', 'skills'));
+  upsertBlock(join(root, 'AGENTS.md'));
+  return [path, skill, join(root, 'AGENTS.md')];
+}
+
+export const HARNESSES = ['claude', 'codex', 'opencode', 'dsh', 'pi'] as const;
 export type HarnessName = (typeof HARNESSES)[number];
 
 /** The CLI the installed configs launch: this checkout's entry point, as source or as built. */
@@ -303,6 +335,10 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
   if (which.includes('dsh')) {
     for (const f of installDsh(dest, entry)) lines.push(`Wrote ${f}`);
     lines.push('DeepSeek Harness: loads the board plugin live (or at its next start); a session joins at its first message.');
+  }
+  if (which.includes('pi')) {
+    for (const f of installPi(dest, entry)) lines.push(`Wrote ${f}`);
+    lines.push('Pi: run /reload in open sessions (new ones load the extension); a session joins when it starts.');
   }
   return lines;
 }

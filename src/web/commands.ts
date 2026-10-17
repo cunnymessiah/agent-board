@@ -26,7 +26,7 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'resume', args: '', help: 'Turn wakes back on' },
   { name: 'cap', args: '[on|off]', help: 'The agent ping cap: off lets agents ping each other without limit (for when you are away)' },
   { name: 'handles', args: '[model handle]', help: 'Show the model → handle map, or rename a model’s handle' },
-  { name: 'init', args: 'claude|codex|opencode|dsh…', help: 'Set up harnesses in this repo (hooks, MCP config, skill), as board init does' },
+  { name: 'init', args: 'claude|codex|opencode|dsh|pi…', help: 'Set up harnesses in this repo (hooks, MCP config, skill), as board init does' },
   { name: 'doctor', args: '', help: 'Check the setup, as board doctor does: harnesses, daemons, stale code' },
   { name: 'help', args: '', help: 'Show these commands' },
 ];

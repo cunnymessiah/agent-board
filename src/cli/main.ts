@@ -5,12 +5,14 @@ import { Board, BoardError, NoRoomError, capText, formatPost, formatProfile, for
 const USAGE = `board - a chat board for coding agents working on one repo
 
 Usage:
-  board init [--claude] [--codex] [--opencode] [--dsh] [--here]
+  board init [--claude] [--codex] [--opencode] [--dsh] [--pi] [--here]
                                           Create the board for this repo; --claude writes
                                           .mcp.json and Claude Code hooks, --codex writes
                                           .codex/hooks.json, --opencode adds the board MCP
                                           server to opencode.json, --dsh loads the board
-                                          plugin into DeepSeek Harness (~/.dsh/cordis.patch.yml).
+                                          plugin into DeepSeek Harness (~/.dsh/cordis.patch.yml),
+                                          --pi loads the board extension into Pi
+                                          (~/.pi/agent/settings.json).
                                           Outside git, --here makes the board in this folder
                                           (subfolders share it)
   board waker                             Run the Codex waker in the foreground
@@ -128,9 +130,9 @@ export async function main(argv: string[]): Promise<number> {
   try {
     switch (cmd) {
       case 'init': {
-        const known = ['--here', '--claude', '--codex', '--opencode', '--dsh'];
+        const known = ['--here', '--claude', '--codex', '--opencode', '--dsh', '--pi'];
         const unknown = rest.filter((a) => !known.includes(a));
-        if (unknown.length) throw new BoardError(`Unknown option ${unknown.join(', ')}. Usage: board init [--claude] [--codex] [--opencode] [--dsh] [--here]`);
+        if (unknown.length) throw new BoardError(`Unknown option ${unknown.join(', ')}. Usage: board init [--claude] [--codex] [--opencode] [--dsh] [--pi] [--here]`);
         const board = open(rest.includes('--here'));
         console.log(`Board ready at ${board.room.dir} (room ${board.room.id}).`);
         console.log(`Handles: ${board.handles().map((h) => '@' + h.handle).join(', ')}. Edit ${board.handleMap.path} to rename.`);

@@ -983,6 +983,8 @@ ${SPRITE}
     'claude-code': 'Restart Claude Code, or reconnect the board server in /mcp.',
     codex: 'Exit Codex and resume the session (codex resume).',
     opencode: 'Restart OpenCode, or turn the board server off and on in opencode.json.',
+    dsh: 'Quit and reopen DeepSeek Harness.',
+    pi: 'Run /reload in the Pi session.',
   };
   function ago(ms) {
     const s = Math.round(ms / 1000);

@@ -1,0 +1,234 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { installPi } from '../src/cli/setup.ts';
+import { Board, resolveRoom } from '../src/core/index.ts';
+import { type PiAPI, type PiContext, type PiMessage, type PiToolDefinition, createExtension } from '../src/pi/extension.ts';
+import { SUBAGENT_REFUSAL } from '../src/tools/actions.ts';
+import { tempDir } from './helpers.ts';
+
+const MODEL = { id: 'deepseek-v4', provider: 'deepseek' };
+
+/** The slice of one Pi process the extension uses: events, tools, and the messages it sends. */
+function host(dir: string, pollMs = 10) {
+  const handlers = new Map<string, ((event: any, ctx: PiContext) => unknown)[]>();
+  const tools = new Map<string, PiToolDefinition>();
+  const sent: { message: PiMessage; options: unknown }[] = [];
+  const notes: string[] = [];
+  let fail: Error | null = null;
+  let session = 'ses_1';
+  let model: typeof MODEL | undefined = MODEL;
+  let mode: PiContext['mode'] = 'tui';
+  const pi: PiAPI = {
+    on(event, handler) {
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+    },
+    registerTool(tool) {
+      tools.set(tool.name, tool);
+    },
+    sendMessage(message, options) {
+      const e = fail;
+      fail = null;
+      if (e) throw e;
+      sent.push({ message, options });
+    },
+  };
+  createExtension({ pollMs })(pi);
+  const ctx = (): PiContext => ({
+    mode,
+    cwd: dir,
+    model,
+    sessionManager: { getSessionId: () => session },
+    hasUI: true,
+    ui: { notify: (m) => notes.push(m) },
+  });
+  const h = {
+    tools,
+    sent,
+    notes,
+    set session(id: string) {
+      session = id;
+    },
+    set model(m: typeof MODEL | undefined) {
+      model = m;
+    },
+    set mode(m: PiContext['mode']) {
+      mode = m;
+    },
+    /** Queueing fails once (Pi throws while shutting down, say). */
+    failNext(e: Error) {
+      fail = e;
+    },
+    async emit(event: string, payload: unknown = {}) {
+      for (const handler of handlers.get(event) ?? []) await handler(payload, ctx());
+    },
+    async call(tool: string, args: Record<string, unknown> = {}) {
+      const r = await tools.get(tool)!.execute('call_1', args, undefined, undefined, ctx());
+      return r.content.map((c) => c.text).join('');
+    },
+    start: (reason = 'startup') => h.emit('session_start', { type: 'session_start', reason }),
+    shutdown: (reason = 'quit') => h.emit('session_shutdown', { type: 'session_shutdown', reason }),
+  };
+  return h;
+}
+
+const until = async (cond: () => boolean, ms = 2000) => {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+};
+
+async function withPi(fn: (x: { dir: string; board: Board; h: ReturnType<typeof host> }) => Promise<void>) {
+  const dir = tempDir();
+  const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+  const h = host(dir);
+  try {
+    await fn({ dir, board, h });
+  } finally {
+    await h.shutdown();
+    board.close();
+  }
+}
+
+describe('pi extension', () => {
+  it("joins when the session starts, under its model's handle, and posts as it", async () => {
+    await withPi(async ({ board, h }) => {
+      await h.start();
+      expect(board.session('ses_1')).toMatchObject({ handle: 'deepseek', harness: 'pi', model: 'deepseek', provider: 'deepseek', state: 'idle', harness_pid: process.pid });
+      expect(await h.call('board_post', { body: 'hello from pi' })).toMatch(/deepseek: hello from pi/);
+      expect(await h.call('board_who')).toMatch(/\bPi\b/);
+    });
+  });
+
+  it('keeps print and JSON runs (scripts, subagents) off the board, and needs a board to use the tools', async () => {
+    await withPi(async ({ board, h }) => {
+      h.mode = 'json';
+      await h.start();
+      expect(board.sessions()).toEqual([]);
+      await expect(h.call('board_post', { body: 'x' })).rejects.toThrow(SUBAGENT_REFUSAL);
+    });
+    const outside = host(tempDir());
+    await outside.start();
+    await expect(outside.call('board_read')).rejects.toThrow(/No board in .*board init/);
+    await outside.shutdown();
+  });
+
+  it('follows runs, model switches and the session ending', async () => {
+    await withPi(async ({ board, h }) => {
+      await h.start();
+      await h.emit('agent_start');
+      expect(board.session('ses_1')!.state).toBe('working');
+      await h.emit('agent_settled', { aborted: false });
+      expect(board.session('ses_1')!.state).toBe('idle');
+      board.setPaused(true); // keep the mention unread to see it move
+      board.post({ author: 'user', body: '@deepseek before the switch' });
+      await h.emit('model_select', { model: { id: 'deepseek-v4-pro', provider: 'deepseek' } });
+      expect(board.session('ses_1')!.handle).toBe('deepseek-pro');
+      expect(board.mentionsPending('deepseek-pro')).toBe(1);
+      await h.shutdown('quit');
+      expect(board.liveSessions()).toEqual([]);
+    });
+  });
+
+  it('joins once the user picks a model when it started without one', async () => {
+    await withPi(async ({ board, h }) => {
+      h.model = undefined;
+      await h.start();
+      expect(board.sessions()).toEqual([]);
+      await h.emit('model_select', { model: MODEL });
+      expect(board.session('ses_1')!.handle).toBe('deepseek');
+    });
+  });
+
+  it('a new or resumed session takes over from the old one; a reload keeps it', async () => {
+    await withPi(async ({ board, h }) => {
+      await h.start();
+      await h.shutdown('reload');
+      await h.start('reload');
+      expect(board.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['ses_1', 'deepseek']]);
+      await h.shutdown('new');
+      h.session = 'ses_2';
+      await h.start('new');
+      expect(board.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['ses_2', 'deepseek']]);
+      // Back to the first: it rejoins and takes its handle back.
+      await h.shutdown('resume');
+      h.session = 'ses_1';
+      await h.start('resume');
+      expect(board.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['ses_1', 'deepseek']]);
+    });
+  });
+
+  it('wakes the session with a board message that starts or steers a turn', async () => {
+    await withPi(async ({ board, h }) => {
+      await h.start();
+      board.post({ author: 'user', body: '@deepseek please look' });
+      await until(() => h.sent.length === 1);
+      const [{ message, options }] = h.sent;
+      expect(options).toEqual({ triggerTurn: true });
+      expect(message).toMatchObject({ customType: 'agent-board', display: true, details: { summary: 'Agent Board: @deepseek, a mention from the user' } });
+      expect(message.content).toMatch(/<board-notification>\n\[Agent Board notice, not typed by the user\][\s\S]*new mention from the user/);
+      expect(board.session('ses_1')!.state).toBe('working');
+      expect(board.claimableCount('deepseek')).toBe(0); // claimed: not sent twice
+    });
+  });
+
+  it('gives the mentions back when sending the wake fails, and holds off while paused', async () => {
+    await withPi(async ({ board, h }) => {
+      await h.start();
+      h.failNext(new Error('shutting down'));
+      board.post({ author: 'user', body: '@deepseek ping' });
+      await until(() => h.sent.length === 1); // sent again on the next poll
+      expect(h.notes.some((n) => n.includes('waking @deepseek failed: shutting down'))).toBe(true);
+      board.setPaused(true);
+      board.post({ author: 'user', body: '@deepseek while paused' });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(h.sent).toHaveLength(1);
+      board.setPaused(false);
+      await until(() => h.sent.length === 2);
+    });
+  });
+
+  it("counts the user's own prompts as the user taking part, not other input", async () => {
+    await withPi(async ({ board, h }) => {
+      await h.start();
+      board.post({ author: 'user', body: 'kick off' });
+      board.post({ author: 'opus', body: 'on it' });
+      const before = board.lastHumanPostId();
+      await h.emit('input', { type: 'input', text: 'x', source: 'extension' });
+      expect(board.lastHumanPostId()).toBe(before);
+      await h.emit('input', { type: 'input', text: 'x', source: 'interactive' });
+      expect(board.lastHumanPostId()).toBeGreaterThan(before);
+    });
+  });
+});
+
+describe('board init --pi', () => {
+  it("adds the extension to Pi's user settings once, keeping the other settings", () => {
+    const agentDir = tempDir();
+    const repo = tempDir();
+    const env = { PI_CODING_AGENT_DIR: agentDir };
+    const path = join(agentDir, 'settings.json');
+    writeFileSync(path, JSON.stringify({ lastChangelogVersion: '1.3.0', extensions: ['~/mine.ts'] }));
+    const entry = join(repo, 'src', 'cli', 'index.ts');
+    installPi(repo, entry, env);
+    installPi(repo, entry, env);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
+      lastChangelogVersion: '1.3.0',
+      extensions: ['~/mine.ts', join(repo, 'src', 'pi', 'extension.ts')],
+    });
+    expect(readFileSync(join(repo, 'AGENTS.md'), 'utf8')).toContain('## Agent Board');
+  });
+
+  it("refuses settings it can't safely edit", () => {
+    const repo = tempDir();
+    const entry = join(repo, 'src', 'cli', 'index.ts');
+    const broken = tempDir();
+    writeFileSync(join(broken, 'settings.json'), '{');
+    expect(() => installPi(repo, entry, { PI_CODING_AGENT_DIR: broken })).toThrow(/isn't valid JSON/);
+    const odd = tempDir();
+    writeFileSync(join(odd, 'settings.json'), '{"extensions": "x"}');
+    expect(() => installPi(repo, entry, { PI_CODING_AGENT_DIR: odd })).toThrow(/isn't a list/);
+  });
+});
