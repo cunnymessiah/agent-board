@@ -37,15 +37,27 @@ class FakeAgent implements DshAgent {
   }
 }
 
-/** The slice of a dsh host the plugin uses: events, the tool registry, the agent registry. */
 /**
- * `saved`: the sessions on disk this host can load (id → directory), as dsh's
- * session store would; omit it for a host without `agents.resume`.
+ * The slice of a dsh host the plugin uses: events, the tool registry, the agent
+ * registry. `saved`: the sessions on disk the host's session controller can load
+ * (id → directory) through its `agent` lookup; omit it for a host without one.
  */
-function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsFile?: string; saved?: Map<string, string>; loadClosed?: boolean } = {}) {
+function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsFile?: string; saved?: Map<string, string> } = {}) {
   const roomsFile = opts.roomsFile ?? join(tempDir(), 'rooms.json');
   const resumed: string[] = [];
-  const resumedWith: ({ provider?: string; model?: string } | undefined)[] = [];
+  /** The session controller's lookup: loads a session as the window opens one. */
+  const lookup = {
+    async resolve(sessionId: string) {
+      const live = agents.get(sessionId);
+      if (live) return live;
+      const cwd = opts.saved!.get(sessionId);
+      if (cwd === undefined) throw new Error(`session "${sessionId}" not found`);
+      const agent = new FakeAgent(sessionId, cwd);
+      agents.set(sessionId, agent);
+      resumed.push(sessionId);
+      return agent;
+    },
+  };
   const listeners = new Map<string, ((...args: any[]) => unknown)[]>();
   const tools = new Map<string, DshToolDefinition>();
   const disposers: (() => void)[] = [];
@@ -63,25 +75,11 @@ function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsF
         return () => tools.delete(def.name);
       },
     },
-    agents: {
-      get: (id) => agents.get(id),
-      list: () => [...agents.values()],
-      ...(opts.saved && {
-        async resume({ resumeSessionId, agentOptions }: { resumeSessionId: string; agentOptions?: { provider?: string; model?: string } }) {
-          const cwd = opts.saved!.get(resumeSessionId);
-          if (cwd === undefined) throw new Error(`no saved session ${resumeSessionId}`);
-          if (agents.has(resumeSessionId)) throw new Error(`agent "${resumeSessionId}" is already registered`);
-          const agent = new FakeAgent(resumeSessionId, cwd);
-          agents.set(resumeSessionId, agent);
-          resumed.push(resumeSessionId);
-          resumedWith.push(agentOptions);
-          return { agent };
-        },
-      }),
-    },
+    agents: { get: (id) => agents.get(id), list: () => [...agents.values()] },
+    get: (name) => (name === 'typert' && opts.saved ? { lookups: { get: (key: string) => (key === 'agent' ? lookup : undefined) } } : undefined),
     logger: { info: (...a) => logs.push(a.join(' ')), warn: (...a) => logs.push('WARN ' + a.join(' ')) },
   };
-  apply(ctx, { pollMs, roomsFile, loadClosedSessions: opts.loadClosed });
+  apply(ctx, { pollMs, roomsFile });
   const emit = (event: string, payload: unknown) => {
     for (const l of listeners.get(event) ?? []) l(payload);
   };
@@ -92,7 +90,6 @@ function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsF
     emit,
     roomsFile,
     resumed,
-    resumedWith,
     dispose: () => disposers.forEach((d) => d()),
     /** The agent loop sending one model request: the waterfall's resolved route. */
     async request(agent: FakeAgent, model = 'deepseek-v4', turn = 1) {
@@ -366,12 +363,10 @@ describe('dsh plugin', () => {
       h.dispose(); // dsh quits
       hostExited(board, DEAD_PID);
       // A fresh dsh: nothing loaded, only the sessions on disk.
-      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir], ['ses_k', dir]]), loadClosed: true });
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir], ['ses_k', dir]]) });
       board.post({ author: 'user', body: '@deepseek you there? @kimi too' });
       await until(() => h.agents.get('ses_a')?.followups.length === 1);
       expect(h.resumed).toEqual(['ses_a']);
-      // On the exact route it last ran, as the window opens a session: without a model its turn fails.
-      expect(h.resumedWith).toEqual([{ provider: 'deepseek', model: 'deepseek-v4' }]);
       expect(board.session('ses_a')).toMatchObject({ handle: 'deepseek', state: 'working', mcp_pid: process.pid });
       expect(board.getMeta(`dsh-suspended:${DEAD_PID}`)).toBeNull();
       await new Promise((r) => setTimeout(r, 60));
@@ -396,7 +391,7 @@ describe('dsh plugin', () => {
       await h.request(recent); // takes the handle; the old one goes offline
       h.dispose();
       hostExited(board, DEAD_PID);
-      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_old', dir]]), loadClosed: true }); // the newest can't be loaded
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_old', dir]]) }); // the newest can't be loaded
       board.post({ author: 'user', body: '@deepseek ping' });
       await until(() => h.logs.some((l) => l.includes("loading @deepseek's session ses_new failed")));
       await new Promise((r) => setTimeout(r, 60));
@@ -408,7 +403,7 @@ describe('dsh plugin', () => {
     }
   });
 
-  it("by default, never loads a closed session itself: the window's sessions get the workspace's tools, a plugin's don't", async () => {
+  it("without the host's session controller (its agent lookup), never loads a closed session itself", async () => {
     const dir = tempDir();
     const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
     const roomsFile = join(tempDir(), 'rooms.json');
@@ -417,7 +412,7 @@ describe('dsh plugin', () => {
       await h.request(h.agent('ses_a', dir));
       h.dispose();
       hostExited(board, DEAD_PID);
-      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir]]) });
+      h = host(10, new Map(), { roomsFile }); // no session controller to load it the way the window does
       board.post({ author: 'user', body: '@deepseek ping' });
       await new Promise((r) => setTimeout(r, 80));
       expect(h.resumed).toEqual([]);

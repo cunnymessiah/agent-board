@@ -61,13 +61,27 @@ export interface DshContext {
   on(event: string, listener: (...args: any[]) => unknown): unknown;
   effect(execute: () => () => void, label?: string): unknown;
   tools: { register(definition: DshToolDefinition): () => void };
-  agents: {
-    get(id: string): DshAgent | undefined;
-    list(): DshAgent[];
-    /** Loads a persisted session into this host and starts its agent, owned by the caller (us). */
-    resume?(options: { resumeSessionId: string; agentOptions?: { provider?: string; model?: string } }): Promise<{ agent: DshAgent }>;
-  };
+  agents: { get(id: string): DshAgent | undefined; list(): DshAgent[] };
+  /** A service by name, when the host has it (the plugin doesn't require `typert`). */
+  get?(name: string): unknown;
   logger: { info(...args: unknown[]): void; warn(...args: unknown[]): void };
+}
+
+/**
+ * The host's `agent` lookup: the session controller's own way to load a session
+ * by id, as the window does when it opens one, with the session's agent preset
+ * (the workspace's shell, file and edit tools, /compact and the rest) and the
+ * model selection. A session loaded with `ctx.agents.resume` directly gets none
+ * of that (verified live, Oct 18).
+ */
+interface AgentLookup {
+  resolve(sessionId: string): Promise<DshAgent>;
+}
+
+function agentLookup(ctx: DshContext): AgentLookup | undefined {
+  const typert = ctx.get?.('typert') as { lookups?: { get(key: string): Partial<AgentLookup> | undefined } } | undefined;
+  const lookup = typert?.lookups?.get('agent');
+  return typeof lookup?.resolve === 'function' ? (lookup as AgentLookup) : undefined;
 }
 
 export interface Config {
@@ -75,12 +89,6 @@ export interface Config {
   pollMs?: number;
   /** The list of boards this plugin's sessions have been on. Default: `$DSH_HOME/agent-board-rooms.json`. */
   roomsFile?: string;
-  /**
-   * Load a closed session (not open after a dsh restart) for a mention, with
-   * `ctx.agents.resume`. Off by default: such a session lacks the workspace's
-   * tools and commands the window gives the sessions it opens.
-   */
-  loadClosedSessions?: boolean;
 }
 
 /**
@@ -138,13 +146,6 @@ export function wakeMessage(handle: string, items: WakeItem[]): DshMessage {
  * exactly those and not sessions that had gone quiet.
  */
 const suspendedKey = (pid: number) => `dsh-suspended:${pid}`;
-
-/**
- * A session's exact model route as dsh resolved it ({ provider, model }); the
- * board keeps only a normalized model. A session loaded for a wake needs it:
- * without a model its turn fails ("{{model}} has no value").
- */
-const routeKey = (sessionId: string) => `dsh-route:${sessionId}`;
 
 /** Who produced a piece of input: `user` / `user-rpc` for the user typing, other kinds for plugins. */
 function sourceKind(message: DshMessage | undefined): string | undefined {
@@ -282,10 +283,6 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         if (prev && prev.turn === turn && prev.model === config.model && !numbered(agent, config.model)) return;
         routes.set(agent.id, { model: config.model, provider: config.provider, turn });
         use(agent, config.model, config.provider);
-        if (!prev || prev.model !== config.model || prev.provider !== config.provider) {
-          const b = rooms.get(agent.id)?.board;
-          if (b?.session(agent.id)) b.setMeta(routeKey(agent.id), JSON.stringify({ provider: config.provider, model: config.model }));
-        }
       });
     }
     return config;
@@ -389,20 +386,16 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         unnote(b, r);
         continue;
       }
-      // Off unless configured: a session a plugin resumes misses what the window
-      // composes when it opens one (the workspace's shell, file and edit tools,
-      // and commands like /compact), and the window then attaches to that
-      // stripped session rather than open it again (verified live, Oct 18).
-      if (!config.loadClosedSessions || !ctx.agents.resume) return;
-      // The model it last ran on, as the window passes when it opens a session.
-      const route = JSON.parse(b.getMeta(routeKey(id)) ?? 'null') as { provider: string; model: string } | null;
-      const agentOptions = route ?? (r.provider ? { provider: r.provider, model } : undefined);
+      // Loaded by the host's session controller, as the window opens a session:
+      // never with ctx.agents.resume, which leaves out the session's preset.
+      const lookup = agentLookup(ctx);
+      if (!lookup) return;
       resuming.add(id);
       ctx.logger.info(`agent-board: loading @${r.handle}'s session ${id} for a mention`);
-      ctx.agents
-        .resume({ resumeSessionId: id, ...(agentOptions && { agentOptions }) })
+      lookup
+        .resolve(id)
         .then(
-          ({ agent }) =>
+          (agent) =>
             guard('waking a closed session', () => {
               use(agent, model, r.provider);
               unnote(b, r);
