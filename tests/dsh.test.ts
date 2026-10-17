@@ -578,6 +578,30 @@ describe('dsh plugin', () => {
     }
   });
 
+  it('after a restart, a session open in the window answers its mentions even if it was offline at exit (found live)', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    let h = host(10, undefined, { roomsFile });
+    try {
+      const a = h.agent('ses_a', dir);
+      await h.request(a);
+      h.emit('agent/disposed', { agent: a }); // offline before dsh quit, and not noted
+      h.dispose();
+      hostExited(board, DEAD_PID);
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir]]) });
+      board.post({ author: 'user', body: '@deepseek ping' });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(h.resumed).toEqual([]); // not loaded: it wasn't live at exit
+      const open = h.agent('ses_a', dir); // the user opens it in the window
+      await until(() => open.followups.length === 1);
+      expect(h.resumed).toEqual([]);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
   it('a session archived before dsh restarted and unarchived after is loaded for its mentions', async () => {
     const dir = tempDir();
     const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));

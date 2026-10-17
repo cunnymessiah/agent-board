@@ -446,8 +446,10 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     for (const r of sessions) {
       if (r.harness !== HARNESS || live.has(r.handle) || !waiting.has(r.handle)) continue;
       const cur = newest.get(r.handle);
-      // Changed last, or, changed in the same instant, started last.
-      if (!cur || r.updated > cur.updated || (r.updated === cur.updated && r.started >= cur.started)) newest.set(r.handle, r);
+      // One open in the window first; then changed last, or, changed in the same instant, started last.
+      const opened = (s: SessionRow) => Number(!!ctx.agents.get(s.session_id) && !archived(s.session_id));
+      const later = !cur || opened(r) > opened(cur) || (opened(r) === opened(cur) && (r.updated > cur.updated || (r.updated === cur.updated && r.started >= cur.started)));
+      if (later) newest.set(r.handle, r);
     }
     // A model's own handle before its numbered ones (deepseek before deepseek-2), so each comes back under its own.
     const base = (r: SessionRow) => b.handleMap.handleFor(r.model ?? '');
@@ -457,9 +459,10 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       if (!r.model || resuming.has(id) || unresumable.has(id) || archived(id) || !b.claimableCount(r.handle)) continue;
       // Its host still runs (this one, or another dsh): that host delivers, or the session was closed there.
       if (r.harness_pid === null || r.harness_pid === process.pid || pidAlive(r.harness_pid)) continue;
-      if (!liveAtExit(b, r)) continue;
       const model = r.model;
       const open = ctx.agents.get(id);
+      // Open in the window, it answers for its handle whatever it was before; only loading one needs it to have been live.
+      if (!open && !liveAtExit(b, r)) continue;
       if (open) {
         waking.add(id);
         use(open, model, r.provider);
