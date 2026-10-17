@@ -38,10 +38,9 @@ class FakeAgent implements DshAgent {
 }
 
 /** The slice of a dsh host the plugin uses: events, the tool registry, the agent registry. */
-function host(pollMs = 10) {
+function host(pollMs = 10, agents = new Map<string, FakeAgent>()) {
   const listeners = new Map<string, ((...args: any[]) => unknown)[]>();
   const tools = new Map<string, DshToolDefinition>();
-  const agents = new Map<string, FakeAgent>();
   const disposers: (() => void)[] = [];
   const logs: string[] = [];
   const ctx: DshContext = {
@@ -57,7 +56,7 @@ function host(pollMs = 10) {
         return () => tools.delete(def.name);
       },
     },
-    agents: { get: (id) => agents.get(id) },
+    agents: { get: (id) => agents.get(id), list: () => [...agents.values()] },
     logger: { info: (...a) => logs.push(a.join(' ')), warn: (...a) => logs.push('WARN ' + a.join(' ')) },
   };
   apply(ctx, { pollMs });
@@ -216,6 +215,70 @@ describe('dsh plugin', () => {
     });
   });
 
+  it("a running session on a numbered handle takes the plain one as soon as its peer goes quiet, mid-turn", async () => {
+    await withHost(async ({ dir, board, h }) => {
+      const a = h.agent('ses_a', dir);
+      const b = h.agent('ses_b', dir);
+      a.status = 'running';
+      await h.request(a);
+      b.status = 'running';
+      await h.request(b);
+      expect(board.session('ses_b')!.handle).toBe('deepseek-2');
+      // a's turn ends while b's goes on: b is the deepseek now, and is steered.
+      a.status = 'idle';
+      h.emit('agent/status', { agent: a, status: 'idle' });
+      expect(board.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['ses_b', 'deepseek']]);
+      board.post({ author: 'user', body: '@deepseek continuing work' });
+      await until(() => b.steers.length === 1);
+      expect(a.followups).toEqual([]);
+    });
+  });
+
+  it('a numbered session takes the plain handle at its next step when the quiet peer was missed', async () => {
+    await withHost(async ({ dir, board, h }) => {
+      const a = h.agent('ses_a', dir);
+      const b = h.agent('ses_b', dir);
+      a.status = 'running';
+      await h.request(a);
+      b.status = 'running';
+      await h.request(b);
+      a.status = 'idle'; // no status event seen
+      await h.request(b, 'deepseek-v4', 1); // same turn, next step
+      expect(board.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['ses_b', 'deepseek']]);
+    });
+  });
+
+  it('picks its sessions back up when dsh reloads the plugin, and leaves them offline while unloaded', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    let h = host();
+    try {
+      const a = h.agent('ses_a', dir);
+      const b = h.agent('ses_b', dir);
+      h.agent('ses_never', dir); // open but never used
+      a.status = 'running';
+      await h.request(a);
+      b.status = 'running';
+      await h.request(b);
+      b.status = 'idle';
+      h.emit('agent/status', { agent: b, status: 'idle' });
+      h.dispose();
+      expect(board.liveSessions()).toEqual([]); // unloaded: nobody to deliver, so not shown reachable
+      h = host(10, h.agents); // dsh loads the plugin again; the host and its agents ran on
+      expect(board.liveSessions().map((s) => [s.session_id, s.handle, s.state]).sort()).toEqual([
+        ['ses_a', 'deepseek', 'working'],
+        ['ses_b', 'deepseek-2', 'idle'],
+      ]);
+      expect(board.session('ses_never')).toBeNull();
+      // The first post after the reload reaches the idle session with no request in between.
+      board.post({ author: 'user', body: '@deepseek-2 after the reload' });
+      await until(() => b.followups.length === 1);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
   it('follows a model switch at the next request, and goes offline when dsh disposes the session', async () => {
     await withHost(async ({ dir, board, h }) => {
       const a = h.agent('ses_1', dir);
@@ -262,6 +325,16 @@ describe('board init --dsh', () => {
     const odd = tempDir();
     writeFileSync(join(odd, 'cordis.patch.yml'), 'plugins:\n  a: 1\n');
     expect(() => installDsh(repo, join(repo, 'src', 'cli', 'index.ts'), { DSH_HOME: odd })).toThrow(/isn't a YAML list/);
+  });
+});
+
+describe('board init --dsh, a checkout path with a quote', () => {
+  it("escapes it in the YAML scalar (O'Brien)", () => {
+    const home = tempDir();
+    const repo = join(tempDir(), "O'Brien checkout");
+    installDsh(repo, join(repo, 'src', 'cli', 'index.ts'), { DSH_HOME: home });
+    const line = readFileSync(join(home, 'cordis.patch.yml'), 'utf8').match(/^ {6}name: '((?:[^']|'')*)'$/m);
+    expect(line?.[1].replaceAll("''", "'")).toBe(pathToFileURL(join(repo, 'src', 'dsh', 'plugin.ts')).href);
   });
 });
 

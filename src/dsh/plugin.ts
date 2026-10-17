@@ -58,7 +58,7 @@ export interface DshContext {
   on(event: string, listener: (...args: any[]) => unknown): unknown;
   effect(execute: () => () => void, label?: string): unknown;
   tools: { register(definition: DshToolDefinition): () => void };
-  agents: { get(id: string): DshAgent | undefined };
+  agents: { get(id: string): DshAgent | undefined; list(): DshAgent[] };
   logger: { info(...args: unknown[]): void; warn(...args: unknown[]): void };
 }
 
@@ -88,6 +88,13 @@ export function wakeMessage(handle: string, items: WakeItem[]): DshMessage {
     }),
   });
 }
+
+/**
+ * The sessions this host had on a board when the plugin unloaded (a reload, or
+ * the plugin turned off), noted as they go offline so a reload can bring back
+ * exactly those and not sessions that had gone quiet.
+ */
+const suspendedKey = (pid: number) => `dsh-suspended:${pid}`;
 
 /** Who produced a piece of input: `user` / `user-rpc` for the user typing, other kinds for plugins. */
 function sourceKind(message: DshMessage | undefined): string | undefined {
@@ -189,14 +196,22 @@ export function apply(ctx: DshContext, config: Config = {}): void {
 
   // --- presence -------------------------------------------------------------
 
+  /** Whether a session on the board holds a numbered handle of `model` (deepseek-2), so may take the plain one. */
+  function numbered(agent: DshAgent, model: string): boolean {
+    const b = rooms.get(agent.id)?.board;
+    const row = b?.session(agent.id);
+    return !!b && !!row && row.state !== 'offline' && row.handle !== b.handleMap.handleFor(model);
+  }
+
   // Every model request runs through here with its resolved route, including a
-  // model switched mid-session; the first of each turn marks the session used.
+  // model switched mid-session; the first of each turn marks the session used,
+  // as does any step of one still on a numbered handle (sol's review, R2).
   ctx.on('agent/request', async (payload: { agent: DshAgent; turn: number }, next: () => Promise<{ provider: string; model: string }>) => {
     const config = await next();
     const { agent, turn } = payload;
     if (!isSubagent(agent)) {
       const prev = routes.get(agent.id);
-      if (!prev || prev.turn !== turn || prev.model !== config.model) {
+      if (!prev || prev.turn !== turn || prev.model !== config.model || numbered(agent, config.model)) {
         routes.set(agent.id, { model: config.model, provider: config.provider, turn });
         guard('joining a session', () => use(agent, config.model, config.provider));
       }
@@ -204,12 +219,29 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     return config;
   });
 
+  /**
+   * A session holding its model's handle went quiet: a running one of the same
+   * model on a numbered handle is now the one in use, so it takes the handle and
+   * the mentions sent to it (sol's review, R2).
+   */
+  function handOver(b: Board, from: string, handle: string): void {
+    for (const r of b.liveSessions()) {
+      if (r.session_id === from || r.harness !== HARNESS || r.mcp_pid !== process.pid || r.handle === handle) continue;
+      const peer = ctx.agents.get(r.session_id);
+      const route = routes.get(r.session_id);
+      if (peer?.status !== 'running' || !route || b.handleMap.handleFor(route.model) !== handle) continue;
+      use(peer, route.model, route.provider);
+      return;
+    }
+  }
+
   ctx.on('agent/status', ({ agent, status }: { agent: DshAgent; status: 'idle' | 'running' }) => {
     guard('following a session', () => {
       const b = rooms.get(agent.id)?.board;
       const row = b?.session(agent.id);
       if (!b || !row || row.state === 'offline') return;
       b.setSessionState(agent.id, status === 'running' ? 'working' : 'idle');
+      if (status === 'idle') handOver(b, agent.id, row.handle);
     });
   });
 
@@ -283,10 +315,21 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     return () => clearInterval(timer);
   }, 'agent-board: mention delivery');
 
+  /** This host's sessions on a board: rows it serves, live while dsh runs. */
+  const hosted = (b: Board) => b.liveSessions().filter((r) => r.harness === HARNESS && r.mcp_pid === process.pid);
+
+  // Unloading (a reload, or the plugin turned off) ends delivery, so this host's
+  // sessions go offline rather than look reachable while dsh runs on; they are
+  // noted so a reload picks them up again (sol's review, R1).
   ctx.effect(
     () => () => {
       for (const b of boards.values()) {
         try {
+          b.tx(() => {
+            const rows = hosted(b);
+            if (rows.length) b.setMeta(suspendedKey(process.pid), JSON.stringify(rows.map((r) => r.session_id)));
+            for (const r of rows) b.setSessionState(r.session_id, 'offline');
+          });
           b.unregisterProcess();
           b.close();
         } catch {
@@ -297,6 +340,43 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     },
     'agent-board: close boards',
   );
+
+  /**
+   * Loading into a running host (a reload): the sessions it had on a board come
+   * back as they are, idle or running, so their mentions are delivered without
+   * waiting for a request. Sessions never used stay off the board.
+   */
+  function adopt(): void {
+    const back = new Map<Board, DshAgent[]>();
+    for (const agent of ctx.agents.list?.() ?? []) {
+      if (isSubagent(agent)) continue;
+      guard('picking a session back up', () => {
+        const b = boardFor(agent);
+        if (!b) return;
+        if (!back.has(b)) back.set(b, []);
+        const suspended = JSON.parse(b.getMeta(suspendedKey(process.pid)) ?? '[]') as string[];
+        const row = b.session(agent.id);
+        if (row?.harness === HARNESS && row.harness_pid === process.pid && suspended.includes(agent.id)) back.get(b)!.push(agent);
+      });
+    }
+    for (const [b, agents] of back) {
+      guard('picking sessions back up', () =>
+        b.tx(() => {
+          // All back first, so each keeps its own handle; then any clash is settled.
+          for (const a of agents) {
+            b.linkMcp(a.id, process.pid);
+            b.setSessionState(a.id, a.status === 'running' ? 'working' : 'idle');
+          }
+          for (const a of agents) {
+            b.reassignHandle(a.id);
+            b.reclaimHandle(a.id);
+          }
+          b.setMeta(suspendedKey(process.pid), null);
+        }),
+      );
+    }
+  }
+  adopt();
 
   // --- tools ----------------------------------------------------------------
 

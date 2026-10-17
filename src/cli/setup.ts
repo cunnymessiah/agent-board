@@ -190,7 +190,8 @@ export function installDsh(root: string, entry: string = CLI_ENTRY, env: NodeJS.
     '# The Agent Board plugin (board tools and wakes in every repo with a board).',
     '- insert:',
     '    - id: agent-board',
-    `      name: '${pathToFileURL(plugin).href}'`,
+    // A single-quoted YAML scalar escapes its quote by doubling it (a path like O'Brien).
+    `      name: '${pathToFileURL(plugin).href.replaceAll("'", "''")}'`,
     DSH_END,
   ].join('\n');
   let current = existsSync(path) ? readFileSync(path, 'utf8') : '';
