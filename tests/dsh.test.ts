@@ -248,6 +248,16 @@ describe('dsh plugin', () => {
     });
   });
 
+  it("logs a board error during a model request rather than fail the request (handles.json mid-edit)", async () => {
+    await withHost(async ({ dir, h }) => {
+      const a = h.agent('ses_a', dir);
+      await h.request(a);
+      writeFileSync(join(dir, '.board', 'handles.json'), '{');
+      await expect(h.request(a, 'deepseek-v4', 1)).resolves.toBeUndefined();
+      expect(h.logs.some((l) => l.startsWith('WARN agent-board: joining a session failed'))).toBe(true);
+    });
+  });
+
   it('picks its sessions back up when dsh reloads the plugin, and leaves them offline while unloaded', async () => {
     const dir = tempDir();
     const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));

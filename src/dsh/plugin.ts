@@ -209,12 +209,14 @@ export function apply(ctx: DshContext, config: Config = {}): void {
   ctx.on('agent/request', async (payload: { agent: DshAgent; turn: number }, next: () => Promise<{ provider: string; model: string }>) => {
     const config = await next();
     const { agent, turn } = payload;
+    // All inside the guard: a board error (handles.json mid-edit, say) must not fail the request (sol's R4).
     if (!isSubagent(agent)) {
-      const prev = routes.get(agent.id);
-      if (!prev || prev.turn !== turn || prev.model !== config.model || numbered(agent, config.model)) {
+      guard('joining a session', () => {
+        const prev = routes.get(agent.id);
+        if (prev && prev.turn === turn && prev.model === config.model && !numbered(agent, config.model)) return;
         routes.set(agent.id, { model: config.model, provider: config.provider, turn });
-        guard('joining a session', () => use(agent, config.model, config.provider));
-      }
+        use(agent, config.model, config.provider);
+      });
     }
     return config;
   });
