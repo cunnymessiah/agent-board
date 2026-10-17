@@ -45,6 +45,7 @@ class FakeAgent implements DshAgent {
 function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsFile?: string; saved?: Map<string, string> } = {}) {
   const roomsFile = opts.roomsFile ?? join(tempDir(), 'rooms.json');
   const resumed: string[] = [];
+  const resumedWith: ({ provider?: string; model?: string } | undefined)[] = [];
   const listeners = new Map<string, ((...args: any[]) => unknown)[]>();
   const tools = new Map<string, DshToolDefinition>();
   const disposers: (() => void)[] = [];
@@ -66,13 +67,14 @@ function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsF
       get: (id) => agents.get(id),
       list: () => [...agents.values()],
       ...(opts.saved && {
-        async resume({ resumeSessionId }: { resumeSessionId: string }) {
+        async resume({ resumeSessionId, agentOptions }: { resumeSessionId: string; agentOptions?: { provider?: string; model?: string } }) {
           const cwd = opts.saved!.get(resumeSessionId);
           if (cwd === undefined) throw new Error(`no saved session ${resumeSessionId}`);
           if (agents.has(resumeSessionId)) throw new Error(`agent "${resumeSessionId}" is already registered`);
           const agent = new FakeAgent(resumeSessionId, cwd);
           agents.set(resumeSessionId, agent);
           resumed.push(resumeSessionId);
+          resumedWith.push(agentOptions);
           return { agent };
         },
       }),
@@ -90,6 +92,7 @@ function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsF
     emit,
     roomsFile,
     resumed,
+    resumedWith,
     dispose: () => disposers.forEach((d) => d()),
     /** The agent loop sending one model request: the waterfall's resolved route. */
     async request(agent: FakeAgent, model = 'deepseek-v4', turn = 1) {
@@ -367,6 +370,8 @@ describe('dsh plugin', () => {
       board.post({ author: 'user', body: '@deepseek you there? @kimi too' });
       await until(() => h.agents.get('ses_a')?.followups.length === 1);
       expect(h.resumed).toEqual(['ses_a']);
+      // On the exact route it last ran, as the window opens a session: without a model its turn fails.
+      expect(h.resumedWith).toEqual([{ provider: 'deepseek', model: 'deepseek-v4' }]);
       expect(board.session('ses_a')).toMatchObject({ handle: 'deepseek', state: 'working', mcp_pid: process.pid });
       expect(board.getMeta(`dsh-suspended:${DEAD_PID}`)).toBeNull();
       await new Promise((r) => setTimeout(r, 60));

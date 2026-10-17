@@ -65,7 +65,7 @@ export interface DshContext {
     get(id: string): DshAgent | undefined;
     list(): DshAgent[];
     /** Loads a persisted session into this host and starts its agent, owned by the caller (us). */
-    resume?(options: { resumeSessionId: string }): Promise<{ agent: DshAgent }>;
+    resume?(options: { resumeSessionId: string; agentOptions?: { provider?: string; model?: string } }): Promise<{ agent: DshAgent }>;
   };
   logger: { info(...args: unknown[]): void; warn(...args: unknown[]): void };
 }
@@ -132,6 +132,13 @@ export function wakeMessage(handle: string, items: WakeItem[]): DshMessage {
  * exactly those and not sessions that had gone quiet.
  */
 const suspendedKey = (pid: number) => `dsh-suspended:${pid}`;
+
+/**
+ * A session's exact model route as dsh resolved it ({ provider, model }); the
+ * board keeps only a normalized model. A session loaded for a wake needs it:
+ * without a model its turn fails ("{{model}} has no value").
+ */
+const routeKey = (sessionId: string) => `dsh-route:${sessionId}`;
 
 /** Who produced a piece of input: `user` / `user-rpc` for the user typing, other kinds for plugins. */
 function sourceKind(message: DshMessage | undefined): string | undefined {
@@ -269,6 +276,10 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         if (prev && prev.turn === turn && prev.model === config.model && !numbered(agent, config.model)) return;
         routes.set(agent.id, { model: config.model, provider: config.provider, turn });
         use(agent, config.model, config.provider);
+        if (!prev || prev.model !== config.model || prev.provider !== config.provider) {
+          const b = rooms.get(agent.id)?.board;
+          if (b?.session(agent.id)) b.setMeta(routeKey(agent.id), JSON.stringify({ provider: config.provider, model: config.model }));
+        }
       });
     }
     return config;
@@ -331,12 +342,15 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     return !!noted && (JSON.parse(noted) as string[]).includes(r.session_id);
   }
 
-  /** Drops a session from its old host's note once it is back. */
+  /** Drops a session from every old host's note once it is back (a host it was noted by long ago included). */
   function unnote(b: Board, r: SessionRow): void {
-    if (r.harness_pid === null) return;
-    const key = suspendedKey(r.harness_pid);
-    const rest = (JSON.parse(b.getMeta(key) ?? '[]') as string[]).filter((id) => id !== r.session_id);
-    b.setMeta(key, rest.length ? JSON.stringify(rest) : null);
+    const keys = b.db.prepare("SELECT key FROM meta WHERE key LIKE 'dsh-suspended:%'").all() as { key: string }[];
+    for (const { key } of keys) {
+      const ids = JSON.parse(b.getMeta(key) ?? '[]') as string[];
+      if (!ids.includes(r.session_id)) continue;
+      const rest = ids.filter((id) => id !== r.session_id);
+      b.setMeta(key, rest.length ? JSON.stringify(rest) : null);
+    }
   }
 
   /**
@@ -370,10 +384,13 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         continue;
       }
       if (!ctx.agents.resume) return;
+      // The model it last ran on, as the window passes when it opens a session.
+      const route = JSON.parse(b.getMeta(routeKey(id)) ?? 'null') as { provider: string; model: string } | null;
+      const agentOptions = route ?? (r.provider ? { provider: r.provider, model } : undefined);
       resuming.add(id);
       ctx.logger.info(`agent-board: loading @${r.handle}'s session ${id} for a mention`);
       ctx.agents
-        .resume({ resumeSessionId: id })
+        .resume({ resumeSessionId: id, ...(agentOptions && { agentOptions }) })
         .then(
           ({ agent }) =>
             guard('waking a closed session', () => {
