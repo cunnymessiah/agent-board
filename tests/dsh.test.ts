@@ -21,9 +21,12 @@ class FakeAgent implements DshAgent {
   ) {
     this.session = { header: { id, cwd, ...header } };
   }
+  /** Whether a follow-up starts a turn here, as in dsh (most tests look at the queue only). */
+  startsTurns = false;
   followup(m: DshMessage) {
     this.throwOnce();
     this.followups.push(m);
+    if (this.startsTurns) this.status = 'running';
   }
   /** A queueing failure, once (dsh throws when the agent is being disposed, say). */
   private throwOnce() {
@@ -41,18 +44,21 @@ class FakeAgent implements DshAgent {
  * The slice of a dsh host the plugin uses: events, the tool registry, the agent
  * registry. `saved`: the sessions on disk the host's session controller can load
  * (id → directory) through its `agent` lookup; omit it for a host without one.
+ * `archived`: the sessions the user archived (closed in the window). `loadMs`: how long a load takes.
  */
-function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsFile?: string; saved?: Map<string, string> } = {}) {
+function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsFile?: string; saved?: Map<string, string>; archived?: string[]; loadMs?: number; startsTurns?: boolean } = {}) {
   const roomsFile = opts.roomsFile ?? join(tempDir(), 'rooms.json');
   const resumed: string[] = [];
   /** The session controller's lookup: loads a session as the window opens one. */
   const lookup = {
     async resolve(sessionId: string) {
+      if (opts.loadMs) await new Promise((r) => setTimeout(r, opts.loadMs));
       const live = agents.get(sessionId);
       if (live) return live;
       const cwd = opts.saved!.get(sessionId);
       if (cwd === undefined) throw new Error(`session "${sessionId}" not found`);
       const agent = new FakeAgent(sessionId, cwd);
+      agent.startsTurns = !!opts.startsTurns;
       agents.set(sessionId, agent);
       resumed.push(sessionId);
       return agent;
@@ -76,7 +82,12 @@ function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsF
       },
     },
     agents: { get: (id) => agents.get(id), list: () => [...agents.values()] },
-    get: (name) => (name === 'typert' && opts.saved ? { lookups: { get: (key: string) => (key === 'agent' ? lookup : undefined) } } : undefined),
+    get: (name) =>
+      name === 'typert' && opts.saved
+        ? { lookups: { get: (key: string) => (key === 'agent' ? lookup : undefined) } }
+        : name === 'workspaceRegistry' && opts.archived
+          ? { archivedSessionIds: opts.archived }
+          : undefined,
     logger: { info: (...a) => logs.push(a.join(' ')), warn: (...a) => logs.push('WARN ' + a.join(' ')) },
   };
   apply(ctx, { pollMs, roomsFile });
@@ -497,6 +508,90 @@ describe('dsh plugin', () => {
         h.dispose();
         board.close();
       }
+    }
+  });
+
+  it('after a restart, two sessions of one model come back under their own handles and are both woken (argon review, R1)', async () => {
+    for (const open of [true, false]) {
+      const dir = tempDir();
+      const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+      const roomsFile = join(tempDir(), 'rooms.json');
+      let h = host(10, undefined, { roomsFile });
+      try {
+        const a1 = h.agent('ses_1', dir);
+        const a2 = h.agent('ses_2', dir);
+        a1.status = 'running';
+        await h.request(a1);
+        await h.request(a2);
+        expect([board.session('ses_1')!.handle, board.session('ses_2')!.handle]).toEqual(['deepseek', 'deepseek-2']);
+        h.dispose();
+        hostExited(board, DEAD_PID);
+        const saved = new Map([['ses_1', dir], ['ses_2', dir]]);
+        h = host(10, new Map(), { roomsFile, saved, startsTurns: true });
+        if (open) {
+          h.agent('ses_1', dir).startsTurns = true;
+          h.agent('ses_2', dir).startsTurns = true;
+        }
+        board.post({ author: 'user', body: '@deepseek and @deepseek-2, both of you' });
+        await until(() => h.agents.get('ses_1')?.followups.length === 1 && h.agents.get('ses_2')?.followups.length === 1);
+        expect(board.session('ses_1')).toMatchObject({ handle: 'deepseek', state: 'working' });
+        expect(board.session('ses_2')).toMatchObject({ handle: 'deepseek-2', state: 'working' });
+      } finally {
+        h.dispose();
+        board.close();
+      }
+    }
+  });
+
+  it('never loads or wakes a session the user archived (argon review, R2)', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    let h = host(10, undefined, { roomsFile });
+    try {
+      await h.request(h.agent('ses_a', dir));
+      h.dispose();
+      hostExited(board, DEAD_PID);
+      const archived: string[] = ['ses_a'];
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir]]), archived });
+      board.post({ author: 'user', body: '@deepseek ping' });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(h.resumed).toEqual([]);
+      expect(board.claimableCount('deepseek')).toBe(1);
+      // Archived while it runs here: off the board, the mention kept.
+      archived.length = 0;
+      const b = h.agent('ses_b', dir);
+      await h.request(b);
+      archived.push('ses_b');
+      board.post({ author: 'user', body: '@deepseek again' });
+      await until(() => board.session('ses_b')!.state === 'offline');
+      expect(b.followups).toEqual([]);
+      expect(board.claimableCount('deepseek')).toBe(2);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
+  it('a load that finishes after the plugin unloaded does nothing (argon review, R3)', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    let h = host(10, undefined, { roomsFile });
+    try {
+      await h.request(h.agent('ses_a', dir));
+      h.dispose();
+      hostExited(board, DEAD_PID);
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir]]), loadMs: 60 });
+      board.post({ author: 'user', body: '@deepseek ping' });
+      await until(() => h.logs.some((l) => l.includes("loading @deepseek's session")));
+      h.dispose();
+      await until(() => h.resumed.length === 1);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(board.session('ses_a')!.mcp_pid).toBe(DEAD_PID);
+      expect(h.logs.filter((l) => l.startsWith('WARN'))).toEqual([]);
+    } finally {
+      board.close();
     }
   });
 

@@ -220,8 +220,9 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     if (!b) return;
     const id = agent.id;
     const cwd = cwdOf(agent);
-    // Only a session that is running too keeps its handle; this one is the newest in use.
-    const keep = (peerId: string) => ctx.agents.get(peerId)?.status === 'running';
+    // Only a session that is running too keeps its handle (or one brought back for a
+    // wake not yet delivered: argon's review, R1); this one is the newest in use.
+    const keep = (peerId: string) => ctx.agents.get(peerId)?.status === 'running' || waking.has(peerId);
     listRoom(b);
     b.tx(() => {
       retirePeers(b, id, b.handleMap.handleFor(model), cwd, keep, HARNESS);
@@ -230,6 +231,8 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         b.registerSession({ sessionId: id, harness: HARNESS, model, cwd, harnessPid: process.pid, mcpPid: process.pid, state: 'working', provider });
         return;
       }
+      // Back from an earlier host: that host's mark on it is spent (argon's review, R3).
+      if (existing.harness_pid !== process.pid) unnote(b, existing);
       b.setSessionModel(id, model);
       if (existing.state === 'offline' || !b.isLive(existing) || existing.mcp_pid !== process.pid) {
         b.restartSession(id, process.pid);
@@ -347,9 +350,22 @@ export function apply(ctx: DshContext, config: Config = {}): void {
 
   // --- delivery -------------------------------------------------------------
 
-  /** Sessions being loaded for a wake, so none is loaded twice; ones that failed, not tried again in this host. */
-  const resuming = new Set<string>();
+  /** Sessions being loaded for a wake (with their model's handle), so none is loaded twice; ones that failed, not tried again in this host. */
+  const resuming = new Map<string, string>();
   const unresumable = new Set<string>();
+  /** Sessions brought back for a wake that hasn't been delivered yet: they keep their handles meanwhile. */
+  const waking = new Set<string>();
+  /** Set once the plugin unloads, so a load finishing late does nothing. */
+  let unloaded = false;
+
+  /**
+   * Whether the user archived the session (closing it in the window does that):
+   * dsh blocks every step of one, so it is never loaded or woken (argon's review, R2).
+   */
+  function archived(sessionId: string): boolean {
+    const registry = ctx.get?.('workspaceRegistry') as { archivedSessionIds?: readonly string[] } | undefined;
+    return !!registry?.archivedSessionIds?.includes(sessionId);
+  }
 
   /** Whether a session was on the board when its host exited: noted by that host's unload, or left live by a crash. */
   function liveAtExit(b: Board, r: SessionRow): boolean {
@@ -379,9 +395,9 @@ export function apply(ctx: DshContext, config: Config = {}): void {
    */
   function wakeCold(b: Board): void {
     // Only handles with mentions waiting; most ticks have none, and the sessions aren't read.
-    const waiting = new Set(
-      (b.db.prepare("SELECT DISTINCT handle FROM deliveries WHERE status IN ('pending', 'sent')").all() as { handle: string }[]).map((d) => d.handle),
-    );
+    // Claimable now or once a wake is resent (claimableCount's rule, without the wait).
+    const sql = "SELECT DISTINCT handle FROM deliveries WHERE status = 'pending' OR (status = 'sent' AND attempts < 2)";
+    const waiting = new Set((b.db.prepare(sql).all() as { handle: string }[]).map((d) => d.handle));
     if (!waiting.size) return;
     const sessions = b.sessions();
     const live = new Set(sessions.filter((r) => b.isLive(r)).map((r) => r.handle));
@@ -392,33 +408,39 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       // Changed last, or, changed in the same instant, started last.
       if (!cur || r.updated > cur.updated || (r.updated === cur.updated && r.started >= cur.started)) newest.set(r.handle, r);
     }
-    for (const r of newest.values()) {
+    // A model's own handle before its numbered ones (deepseek before deepseek-2), so each comes back under its own.
+    const base = (r: SessionRow) => b.handleMap.handleFor(r.model ?? '');
+    const order = [...newest.values()].sort((x, y) => Number(x.handle !== base(x)) - Number(y.handle !== base(y)));
+    for (const r of order) {
       const id = r.session_id;
-      if (!r.model || resuming.has(id) || unresumable.has(id) || !b.claimableCount(r.handle)) continue;
+      if (!r.model || resuming.has(id) || unresumable.has(id) || archived(id) || !b.claimableCount(r.handle)) continue;
       // Its host still runs (this one, or another dsh): that host delivers, or the session was closed there.
       if (r.harness_pid === null || r.harness_pid === process.pid || pidAlive(r.harness_pid)) continue;
       if (!liveAtExit(b, r)) continue;
       const model = r.model;
       const open = ctx.agents.get(id);
       if (open) {
+        waking.add(id);
         use(open, model, r.provider);
-        unnote(b, r);
         continue;
       }
+      // One load per model at a time, so two of its sessions don't take each other's handle (argon's review, R1).
+      if ([...resuming.values()].includes(base(r))) continue;
       // Loaded by the host's session controller, as the window opens a session:
       // never with ctx.agents.resume, which leaves out the session's preset.
       const lookup = agentLookup(ctx);
       // Without it the session waits for the user to open it; other handles' open sessions still rejoin (deepseek's review).
       if (!lookup) continue;
-      resuming.add(id);
+      resuming.set(id, base(r));
       ctx.logger.info(`agent-board: loading @${r.handle}'s session ${id} for a mention`);
       lookup
         .resolve(id)
         .then(
           (agent) =>
             guard('waking a closed session', () => {
+              if (unloaded) return; // its boards are closed (argon's review, R3)
+              waking.add(id);
               use(agent, model, r.provider);
-              unnote(b, r);
             }),
           (e) => {
             unresumable.add(id);
@@ -441,8 +463,10 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         if (!cur || r.started > cur.started) byHandle.set(r.handle, r);
       }
       for (const r of byHandle.values()) {
+        waking.delete(r.session_id); // its wake goes out now, if it has one
         const agent = ctx.agents.get(r.session_id);
-        if (!agent) {
+        // Archived: dsh would block the wake's turn, using up the mention (argon's review, R2).
+        if (!agent || archived(r.session_id)) {
           b.setSessionState(r.session_id, 'offline');
           continue;
         }
@@ -488,6 +512,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
   // noted so a reload picks them up again (sol's review, R1).
   ctx.effect(
     () => () => {
+      unloaded = true;
       for (const b of boards.values()) {
         try {
           b.tx(() => {
@@ -525,7 +550,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
           suspended.set(b, JSON.parse(b.getMeta(suspendedKey(process.pid)) ?? '[]') as string[]);
         }
         const row = b.session(agent.id);
-        if (row?.harness !== HARNESS || row.harness_pid !== process.pid || !suspended.get(b)!.includes(agent.id)) return;
+        if (row?.harness !== HARNESS || row.harness_pid !== process.pid || !suspended.get(b)!.includes(agent.id) || archived(agent.id)) return;
         back.get(b)!.push(agent);
         // The model from before the reload, until its next request says otherwise
         // (turn -1 never matches one), so handOver and caller know it (argon's review, 1).
