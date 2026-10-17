@@ -624,6 +624,9 @@ describe('dsh plugin', () => {
       expect(h.resumed).toEqual(['ses_a']);
       expect(board.claimableCount('deepseek')).toBe(0);
       expect(board.getMeta('dsh-archived')).toBeNull();
+      // One forgotten while archived is dropped from the list.
+      board.setMeta('dsh-archived', JSON.stringify(['ses_gone']));
+      await until(() => board.getMeta('dsh-archived') === null);
     } finally {
       h.dispose();
       board.close();

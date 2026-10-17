@@ -386,7 +386,12 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       for (const id of shelvedOn(b)) {
         const agent = ctx.agents.get(id);
         const row = b.session(id);
-        if (archived(id) || !agent || !row) continue;
+        // Gone from the board (/forget): nothing to bring back (argon's review).
+        if (!row) {
+          shelve(b, id, false);
+          continue;
+        }
+        if (archived(id) || !agent) continue;
         const model = routes.get(id)?.model ?? row.model;
         if (!model) continue;
         guard('rejoining an unarchived session', () => {
