@@ -19,6 +19,9 @@ function host(dir: string, pollMs = 10) {
   let session = 'ses_1';
   let model: typeof MODEL | undefined = MODEL;
   let mode: PiContext['mode'] = 'tui';
+  /** Pi idle with nothing queued; and whether sends vanish (rejected inside Pi, which returns nothing). */
+  let idle = true;
+  let drop = false;
   const pi: PiAPI = {
     on(event, handler) {
       handlers.set(event, [...(handlers.get(event) ?? []), handler]);
@@ -31,6 +34,9 @@ function host(dir: string, pollMs = 10) {
       fail = null;
       if (e) throw e;
       sent.push({ message, options });
+      if (drop) return;
+      // Taken in: Pi's loop emits message_start for the run's starting or steered messages.
+      void h.emit('message_start', { type: 'message_start', message: { role: 'custom', ...message } });
     },
   };
   createExtension({ pollMs })(pi);
@@ -41,6 +47,8 @@ function host(dir: string, pollMs = 10) {
     sessionManager: { getSessionId: () => session },
     hasUI: true,
     ui: { notify: (m) => notes.push(m) },
+    isIdle: () => idle,
+    hasPendingMessages: () => false,
   });
   const h = {
     tools,
@@ -54,6 +62,12 @@ function host(dir: string, pollMs = 10) {
     },
     set mode(m: PiContext['mode']) {
       mode = m;
+    },
+    set idle(v: boolean) {
+      idle = v;
+    },
+    set drop(v: boolean) {
+      drop = v;
     },
     /** Queueing fails once (Pi throws while shutting down, say). */
     failNext(e: Error) {
@@ -142,10 +156,12 @@ describe('pi extension', () => {
     });
   });
 
-  it('a new or resumed session takes over from the old one; a reload keeps it', async () => {
+  it('a new or resumed session takes over from the old one; a reload rejoins', async () => {
     await withPi(async ({ board, h }) => {
       await h.start();
+      // Reloading: offline meanwhile, since the extension may not come back (removed, or failing to load).
       await h.shutdown('reload');
+      expect(board.liveSessions()).toEqual([]);
       await h.start('reload');
       expect(board.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['ses_1', 'deepseek']]);
       await h.shutdown('new');
@@ -187,6 +203,25 @@ describe('pi extension', () => {
       expect(h.sent).toHaveLength(1);
       board.setPaused(false);
       await until(() => h.sent.length === 2);
+    });
+  });
+
+  it("gives the mentions back when Pi drops the wake without saying so, once it's idle with nothing queued", async () => {
+    await withPi(async ({ board, h }) => {
+      await h.start();
+      h.drop = true;
+      h.idle = false; // starting the run, then failing before taking the wake in
+      board.post({ author: 'user', body: '@deepseek ping' });
+      await until(() => h.sent.length === 1);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(h.sent).toHaveLength(1); // busy: maybe still on its way
+      h.drop = false;
+      h.idle = true;
+      await until(() => h.sent.length === 2);
+      expect(h.notes.some((n) => n.includes("Pi didn't take in a board wake for @deepseek"))).toBe(true);
+      // Taken in this time: not sent again.
+      await new Promise((r) => setTimeout(r, 60));
+      expect(h.sent).toHaveLength(2);
     });
   });
 

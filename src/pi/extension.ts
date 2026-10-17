@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Board, BoardError, NoRoomError, type WakeItem, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
 import { SUBAGENT_REFUSAL, TOOLS, channelAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 
@@ -32,6 +33,10 @@ export interface PiContext {
   readonly sessionManager: { getSessionId(): string };
   readonly hasUI?: boolean;
   readonly ui?: { notify(message: string, type?: 'info' | 'warning' | 'error'): void };
+  /** No run, compaction, retry or queued continuation. */
+  isIdle?(): boolean;
+  /** Steering or follow-up messages queued for the run. */
+  hasPendingMessages?(): boolean;
 }
 
 export interface PiMessage {
@@ -76,7 +81,7 @@ export function wakeMessage(handle: string, items: WakeItem[]): PiMessage {
     customType: MESSAGE_TYPE,
     content: renderWakePrompt(handle, items),
     display: true,
-    details: { summary: `Agent Board: @${handle}, ${items.length > 1 ? `${items.length} mentions` : 'a mention'} from ${authors}` },
+    details: { wake: randomUUID(), summary: `Agent Board: @${handle}, ${items.length > 1 ? `${items.length} mentions` : 'a mention'} from ${authors}` },
   };
 }
 
@@ -86,8 +91,15 @@ export function createExtension(config: Config = {}) {
     /** This process's current session on its board; null outside a board or before it starts. */
     let current: { board: Board; id: string; cwd: string } | null = null;
     let timer: ReturnType<typeof setInterval> | null = null;
-    /** The context of the latest event, for notifying the user. */
+    /** The context of the latest event, for notifying the user and seeing whether Pi is idle. */
     let ui: PiContext | null = null;
+    /**
+     * Wakes sent but not yet seen entering the transcript. Pi's sendMessage
+     * returns nothing and reports a failure to start the run only to itself, so
+     * a wake still missing once Pi is idle with nothing queued was lost, and its
+     * mentions are given back (sol's review, R2).
+     */
+    let unadmitted: { wake: string; handle: string; items: WakeItem[]; at: number }[] = [];
 
     /** Problems go to Pi's notifications: writing to the console would break into its terminal UI. */
     function warn(message: string): void {
@@ -135,7 +147,10 @@ export function createExtension(config: Config = {}) {
       if (!current) return;
       const { board: b } = current;
       current = null;
+      const lost = unadmitted;
+      unadmitted = [];
       guard('closing the board', () => {
+        for (const u of lost) b.releaseWakes(u.handle, u.items);
         b.unregisterProcess();
         b.close();
       });
@@ -145,19 +160,39 @@ export function createExtension(config: Config = {}) {
     function deliver(): void {
       if (!current) return;
       const { board: b, id } = current;
+      recover(b, id);
       if (b.paused) return;
       const row = b.session(id);
       if (!row || !b.isLive(row) || !b.claimableCount(row.handle)) return;
       const items = b.claimWakes(row.handle, HARNESS);
       if (!items.length) return;
+      const message = wakeMessage(row.handle, items);
+      const wake = (message.details as { wake: string }).wake;
+      // Noted before sending, so it is there if Pi takes it in at once.
+      unadmitted.push({ wake, handle: row.handle, items, at: Date.now() });
       try {
-        pi.sendMessage(wakeMessage(row.handle, items), { triggerTurn: true });
+        pi.sendMessage(message, { triggerTurn: true });
       } catch (e) {
+        unadmitted = unadmitted.filter((u) => u.wake !== wake);
         b.releaseWakes(row.handle, items);
         warn(`agent-board: waking @${row.handle} failed: ${(e as Error).message}`);
         return;
       }
       b.setSessionState(id, 'working');
+    }
+
+    /** Gives back the mentions of wakes Pi dropped: it went idle, nothing queued, without taking them in. */
+    function recover(b: Board, id: string): void {
+      if (!unadmitted.length || !ui?.isIdle || !ui.hasPendingMessages) return;
+      if (!ui.isIdle() || ui.hasPendingMessages()) return;
+      const now = Date.now();
+      const lost = unadmitted.filter((u) => now - u.at >= pollMs);
+      if (!lost.length) return;
+      unadmitted = unadmitted.filter((u) => !lost.includes(u));
+      for (const u of lost) b.releaseWakes(u.handle, u.items);
+      const row = b.session(id);
+      if (row && row.state !== 'offline') b.setSessionState(id, 'idle');
+      warn(`agent-board: Pi didn't take in a board wake for @${lost[0].handle}; it will be sent again.`);
     }
 
     // --- presence -------------------------------------------------------------
@@ -195,15 +230,23 @@ export function createExtension(config: Config = {}) {
     });
 
     // The session ends: quitting, or switching to a new, resumed or forked one
-    // (which starts its own). A reload keeps the session; the new runtime takes it.
-    pi.on('session_shutdown', (event: { reason: string }) => {
-      if (current && event.reason !== 'reload') {
+    // (which starts its own). On a reload too: the extension may be gone or fail
+    // to load afterwards, so the new runtime rejoins rather than inherit (sol's R1).
+    pi.on('session_shutdown', () => {
+      if (current) {
         const { board: b, id } = current;
         guard('leaving the board', () => {
           if (b.session(id)) b.setSessionState(id, 'offline');
         });
       }
       leave();
+    });
+
+    // A wake entering the transcript: Pi took it in.
+    pi.on('message_start', (event: { message: { role?: string; customType?: string; details?: { wake?: string } } }) => {
+      const m = event.message;
+      if (m.role !== 'custom' || m.customType !== MESSAGE_TYPE || !m.details?.wake) return;
+      unadmitted = unadmitted.filter((u) => u.wake !== m.details!.wake);
     });
 
     pi.on('model_select', (event: { model: PiModel }) => {
