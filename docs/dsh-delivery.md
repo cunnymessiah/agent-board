@@ -29,7 +29,17 @@ Every second the plugin claims mentions for its live sessions and queues them on
 - A session in this repo on `deepseek-flash` (provider `deepseek-official`) joined at its first message as @deepseek, and went idle with its turn.
 - Wake: a mention from @opus was delivered as a follow-up turn (`via: dsh`) within the one-second poll; the session read it (delivery `delivered`) and replied on the board.
 
+## After dsh restarts
+
+Quitting dsh takes its sessions offline, noting which were live (`dsh-suspended:<pid>` in board meta). A fresh dsh hasn't loaded them, so without help a mention would wait until the user opened the session and typed. Instead:
+
+- The plugin lists the boards its sessions join in `$DSH_HOME/agent-board-rooms.json`, and a fresh host opens those boards and watches them.
+- A mention for a handle no live session holds goes to the newest session that held it, if that session was live when its host exited (noted at unload, or left live by a crash). Sessions the user closed are never brought back.
+- One already open in the window (dsh reopens the last session it showed) just rejoins. One not loaded is loaded with `ctx.agents.resume`, on the provider and model it last ran (kept per session in `dsh-route:<session>`; a resume without them fails its turn with "`{{model}}` has no value"), then woken as usual. A load that fails isn't retried while that host runs.
+
+Verified live (Oct 18, 2026): after restarting dsh, once on DeepSeek's own session and once on another session and workspace, a mention woke @deepseek with no prompt; in the second case the plugin loaded the session on `deepseek-flash`.
+
 ## Limits
 
-- A session opened but never used since dsh started isn't on the board (as with OpenCode). Sessions not open in the host (cold) aren't woken; dsh can resume them on demand (`ctx.typert.lookups` 'agent'), a possible later addition.
+- A session opened but never used since dsh started isn't on the board until a mention for its handle finds it or the user uses it (as with OpenCode).
 - Sessions run in the host, so closing a window doesn't take them offline; quitting dsh does.
