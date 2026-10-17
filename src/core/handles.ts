@@ -77,16 +77,21 @@ export class HandleMap {
 
   read(): Record<string, string> {
     if (!existsSync(this.path)) return {};
+    let raw: unknown;
     try {
-      const raw = JSON.parse(readFileSync(this.path, 'utf8')) as Record<string, unknown>;
-      const out: Record<string, string> = {};
-      for (const [model, handle] of Object.entries(raw)) {
-        if (typeof handle === 'string') out[normalizeModel(model)] = handle.toLowerCase();
-      }
-      return out;
+      raw = JSON.parse(readFileSync(this.path, 'utf8'));
     } catch (e) {
-      throw new Error(`${this.path} is not valid JSON: ${(e as Error).message}`);
+      throw new BoardError(`${this.path} is not valid JSON: ${(e as Error).message}`);
     }
+    // A user error to fix, shown as is, not a crash (argon's review, R3).
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw new BoardError(`${this.path} must be a JSON object of model to handle, like {"claude-opus-4-8": "opus"}.`);
+    }
+    const out: Record<string, string> = {};
+    for (const [model, handle] of Object.entries(raw)) {
+      if (typeof handle === 'string') out[normalizeModel(model)] = handle.toLowerCase();
+    }
+    return out;
   }
 
   write(map: Record<string, string>): void {
@@ -164,8 +169,8 @@ export class HandleMap {
 
   set(model: string, handle: string): void {
     const h = handle.toLowerCase();
-    if (!HANDLE_RE.test(h)) throw new Error(`"${handle}" is not a valid handle (a-z, 0-9, _ and -, starting with a letter).`);
-    if (RESERVED.has(h)) throw new Error(`"${h}" is reserved.`);
+    if (!HANDLE_RE.test(h)) throw new BoardError(`"${handle}" is not a valid handle (a-z, 0-9, _ and -, starting with a letter).`);
+    if (RESERVED.has(h)) throw new BoardError(`"${h}" is reserved.`);
     const map = this.read();
     map[normalizeModel(model)] = h;
     this.write(map);

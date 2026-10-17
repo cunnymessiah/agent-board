@@ -319,6 +319,21 @@ describe('board init --pi', () => {
     if (process.platform !== 'win32') expect(statSync(real).mode & 0o777).toBe(0o600);
   });
 
+  it("through a symlink to a file that doesn't exist yet, creates the file and keeps the link (argon's review, R4)", (ctx) => {
+    const agentDir = tempDir();
+    const real = join(tempDir(), 'real-settings.json');
+    const link = join(agentDir, 'settings.json');
+    try {
+      symlinkSync(real, link, 'file');
+    } catch {
+      return ctx.skip(); // creating symlinks needs Developer Mode or admin on Windows
+    }
+    const repo = tempDir();
+    installPi(repo, join(repo, 'src', 'cli', 'index.ts'), { PI_CODING_AGENT_DIR: agentDir });
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(real, 'utf8')).extensions).toHaveLength(1);
+  });
+
   it("refuses settings it can't safely edit", () => {
     const repo = tempDir();
     const entry = join(repo, 'src', 'cli', 'index.ts');

@@ -413,8 +413,10 @@ export function apply(ctx: DshContext, config: Config = {}): void {
    */
   function wakeCold(b: Board): void {
     // Only handles with mentions waiting; most ticks have none, and the sessions aren't read.
-    // Claimable now or once a wake is resent (claimableCount's rule, without the wait).
-    const sql = "SELECT DISTINCT handle FROM deliveries WHERE status = 'pending' OR (status = 'sent' AND attempts < 2)";
+    // Claimable now or once a wake is resent (claimableCount's rule, without the wait); agents
+    // only, as mentions of the user stay pending for good (argon's review, R2).
+    const sql = `SELECT DISTINCT handle FROM deliveries WHERE (status = 'pending' OR (status = 'sent' AND attempts < 2))
+                 AND handle IN (SELECT handle FROM handles WHERE kind = 'agent')`;
     const waiting = new Set((b.db.prepare(sql).all() as { handle: string }[]).map((d) => d.handle));
     if (!waiting.size) return;
     const sessions = b.sessions();

@@ -71,6 +71,16 @@ describe('first-open race on handles.json (astra recheck of kimi #4)', () => {
 });
 
 describe('HandleMap', () => {
+  it("reports a handles.json that isn't an object of model to handle as a BoardError (argon's review, R3)", () => {
+    const dir = tempDir();
+    const map = new HandleMap(dir);
+    for (const text of ['["opus"]', 'null', '"opus"', '{']) {
+      writeFileSync(map.path, text);
+      expect(() => map.read()).toThrow(BoardError);
+    }
+    expect(() => map.set('claude-opus-5-5', 'user')).toThrow(BoardError);
+  });
+
   it("refuses a hand-edited mapping to a reserved or invalid handle rather than give a session it (deepseek's project review #1)", () => {
     const dir = tempDir();
     const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));

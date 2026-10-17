@@ -1269,7 +1269,11 @@ export class Board {
 
       return {
         message: this.message(id)!,
-        targets: added.map((h) => ({ handle: h, status: 'pending' as const, online: known.get(h)!.kind !== 'agent' || liveHandles.has(h) })),
+        targets: added.map((h) => {
+          const agent = known.get(h)!.kind === 'agent';
+          // The human isn't woken, as in post (argon's review, R1).
+          return { handle: h, status: 'pending' as const, online: !agent || liveHandles.has(h), ...(!agent && { human: true }) };
+        }),
         paused: this.paused,
         createdChannel: false,
         joined,
@@ -1539,7 +1543,8 @@ export class Board {
   /** The last `n` messages, oldest first. */
   recent(n: number, channel?: string): MessageRow[] {
     // SQLite reads a negative LIMIT as none at all (deepseek's project review #10).
-    n = Math.max(1, Math.floor(n) || 1);
+    // Infinity (board tail -n Infinity) is all of them; SQLite takes -1 for that, not Infinity (argon's review, R4).
+    n = n === Infinity ? -1 : Math.max(1, Math.floor(n) || 1);
     const rows = channel
       ? this.db.prepare('SELECT * FROM messages WHERE channel = ? AND deleted = 0 ORDER BY id DESC LIMIT ?').all(normalizeChannel(channel), n)
       : this.db.prepare('SELECT * FROM messages WHERE deleted = 0 ORDER BY id DESC LIMIT ?').all(n);

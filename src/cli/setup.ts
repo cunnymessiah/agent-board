@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -84,10 +84,19 @@ function writeJson(path: string, value: unknown): void {
 }
 
 /** Writes through a temp file and a rename, so a crash never leaves a config cut short (deepseek's project review #12). */
+/** Where a symlink whose target doesn't exist yet points, so writing creates the target and keeps the link (argon's review, R4). */
+function danglingTarget(path: string): string | null {
+  try {
+    return lstatSync(path).isSymbolicLink() ? resolve(dirname(path), readlinkSync(path)) : null;
+  } catch {
+    return null;
+  }
+}
+
 function writeAtomic(path: string, text: string): void {
   // Through a symlink, the file it points to is replaced and the link kept; an
   // existing file keeps its permissions (a 0600 settings file stays private) (deepseek's re-verify).
-  const target = existsSync(path) ? realpathSync(path) : path;
+  const target = existsSync(path) ? realpathSync(path) : (danglingTarget(path) ?? path);
   const mode = existsSync(target) ? statSync(target).mode & 0o777 : undefined;
   mkdirSync(dirname(target), { recursive: true });
   const tmp = `${target}.${process.pid}.tmp`;

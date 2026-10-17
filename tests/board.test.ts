@@ -255,6 +255,15 @@ describe('handle moves and limits', () => {
     expect(board.recent(-1)).toHaveLength(1);
     expect(board.recent(0)).toHaveLength(1);
     expect(board.recent(2)).toHaveLength(2);
+    expect(board.recent(Infinity)).toHaveLength(3); // board tail -n Infinity (argon's review, R4)
+  });
+
+  it("an edit that adds @user doesn't list them as woken (argon's review, R1)", () => {
+    const { board } = tempBoard();
+    const { message } = board.post({ author: 'astra', body: 'a note' });
+    const text = formatPost(board.editMessage(message.id, 'astra', 'a note for @user'));
+    expect(text).not.toContain('Will wake');
+    expect(text).toContain("For @user: not woken, they'll see it when they next look at the board.");
   });
 });
 
