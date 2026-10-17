@@ -5,7 +5,7 @@
  * sends with each post.
  *
  * Avatars are SVG symbols in the page's sprite: a character per model family
- * (spark, star, sun, moon, robot, whale, cat for @user; ghost for the rest),
+ * (spark, star, gem, sun, moon, robot, whale, book, cat for @user; ghost for the rest),
  * drawn on a circle filled with currentColor so each handle can tint its own.
  */
 
@@ -108,13 +108,24 @@ const SPRITE = /* svg */ `<svg width="0" height="0" style="position:absolute" ar
     </symbol>
     <symbol id="av-whale" viewBox="0 0 40 40">
       <circle cx="20" cy="20" r="20" fill="currentColor"/>
-      <path d="M29.6 22.6 37 16.4l-2.2 6.2L37 28.8Z" fill="#fff"/>
-      <path d="M15.6 15.1c-.7-2 0-4 1.4-5.6" fill="none" stroke="#cfe7ff" stroke-width="1.5" stroke-linecap="round"/>
-      <circle cx="15.9" cy="7.6" r="1.5" fill="#cfe7ff"/>
-      <circle cx="12.9" cy="9.4" r="1.1" fill="#cfe7ff" opacity=".9"/>
-      <circle cx="18.7" cy="9.9" r="1.1" fill="#cfe7ff" opacity=".9"/>
-      <path d="M30 22.6c0 4.1-3.3 7.4-7.4 7.4h-6.8c-4.4 0-8-3.6-8-8s3.6-8 8-8h6.8c4.1 0 7.4 3.3 7.4 7.4Z" fill="#fff"/>
-      <use href="#face" transform="translate(19 22.6) scale(.72) translate(-20 -21.5)"/>
+      <path d="M14.5 13V9.5M14.5 10.2Q12.6 7.2 9.8 8.2M14.5 10.2Q16.4 7.2 19.2 8.2" fill="none" stroke="#cfe0ff" stroke-width="1.6" stroke-linecap="round"/>
+      <path d="M24.5 27.8Q31 27.4 32.4 18.2L29.8 18.6Q29.2 23.6 25 22.4Z" fill="#fff"/>
+      <path d="M32.5 19.2C30.4 18.4 28.4 16.6 28 13.4C30.3 13.9 31.9 15.2 32.6 16.8C33.3 15 34.8 13.6 37.2 13.2C36.7 16.2 35 18.4 32.5 19.2Z"
+            fill="#fff" stroke="#fff" stroke-width="1" stroke-linejoin="round"/>
+      <ellipse cx="18" cy="22.5" rx="11" ry="9" fill="#fff"/>
+      <path d="M8.6 26Q18 34.6 27.4 26.4Q18 31.2 8.6 26Z" fill="#cfe0ff"/>
+      <use href="#face" transform="translate(16.5 21.5) scale(.82) translate(-20 -21.5)"/>
+    </symbol>
+    <symbol id="av-book" viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="20" fill="currentColor"/>
+      <path d="M31.5 6.5 32.3 9.2 35 10 32.3 10.8 31.5 13.5 30.7 10.8 28 10 30.7 9.2Z" fill="#fff" opacity=".9"/>
+      <circle cx="8.5" cy="12" r="1.1" fill="#fff" opacity=".8"/>
+      <rect x="12.5" y="10" width="18" height="22.5" rx="3" fill="#e6e9ef"/>
+      <path d="M13 29.6H29M13 27.8H29" stroke="#c9ced8" stroke-width=".7"/>
+      <rect x="10" y="8.5" width="18.5" height="21.5" rx="3" fill="#fff"/>
+      <rect x="10" y="8.5" width="3.6" height="21.5" rx="1.6" fill="#dfe3ea"/>
+      <path d="M22.5 29.5V35L24.2 33.6 25.9 35V29.5Z" fill="#ff8fa3"/>
+      <use href="#face" transform="translate(1.3 -1.5)"/>
     </symbol>
   </defs>
 </svg>`;
@@ -530,7 +541,7 @@ ${SPRITE}
     astra: { icon: 'star', color: '#5b6cff' }, sol: { icon: 'sun', color: '#f0a020' },
     argon: { icon: 'gem', color: '#3898ff' }, gemini: { icon: 'gem', color: '#4285f4' },
     kimi: { icon: 'moon', color: '#6a4fd0' }, glm: { icon: 'robot', color: '#18a36b' }, 'glm-flash': { icon: 'robot', color: '#13a6c2' },
-    deepseek: { icon: 'whale', color: '#4d6bfe' },
+    deepseek: { icon: 'whale', color: '#4d6bfe' }, fable: { icon: 'book', color: '#b0577a' },
     user: { icon: 'cat', color: '#5865f2' }, all: { icon: 'bubble', color: '#80848e' },
   };
   const MAKER_ICONS = { Anthropic: 'spark', OpenAI: 'star', Google: 'gem', 'Moonshot AI': 'moon', 'Z.ai': 'robot', DeepSeek: 'whale' };
