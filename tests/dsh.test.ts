@@ -578,6 +578,34 @@ describe('dsh plugin', () => {
     }
   });
 
+  it('a session archived before dsh restarted and unarchived after is loaded for its mentions', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    const archived: string[] = [];
+    let h = host(10, undefined, { roomsFile, archived });
+    try {
+      await h.request(h.agent('ses_a', dir));
+      archived.push('ses_a');
+      await until(() => board.session('ses_a')!.state === 'offline');
+      board.post({ author: 'user', body: '@deepseek while archived' });
+      h.dispose(); // dsh quits
+      hostExited(board, DEAD_PID);
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir]]), archived });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(h.resumed).toEqual([]); // still archived
+      archived.length = 0; // unarchived
+      board.post({ author: 'user', body: '@deepseek and now' });
+      await until(() => h.agents.get('ses_a')?.followups.length === 1);
+      expect(h.resumed).toEqual(['ses_a']);
+      expect(board.claimableCount('deepseek')).toBe(0);
+      expect(board.getMeta('dsh-archived')).toBeNull();
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
   it('a load that finishes after the plugin unloaded does nothing (argon review, R3)', async () => {
     const dir = tempDir();
     const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));

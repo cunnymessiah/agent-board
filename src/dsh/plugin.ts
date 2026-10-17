@@ -151,6 +151,23 @@ export function wakeMessage(handle: string, items: WakeItem[]): DshMessage {
  */
 const suspendedKey = (pid: number) => `dsh-suspended:${pid}`;
 
+/**
+ * The sessions taken off a board for being archived, kept on the board so that
+ * unarchiving one brings it back even after dsh restarted in between.
+ */
+const ARCHIVED_KEY = 'dsh-archived';
+
+function shelvedOn(b: Board): string[] {
+  return JSON.parse(b.getMeta(ARCHIVED_KEY) ?? '[]') as string[];
+}
+
+function shelve(b: Board, sessionId: string, on: boolean): void {
+  const ids = shelvedOn(b);
+  if (ids.includes(sessionId) === on) return;
+  const next = on ? [...ids, sessionId] : ids.filter((id) => id !== sessionId);
+  b.setMeta(ARCHIVED_KEY, next.length ? JSON.stringify(next) : null);
+}
+
 /** Who produced a piece of input: `user` / `user-rpc` for the user typing, other kinds for plugins. */
 function sourceKind(message: DshMessage | undefined): string | undefined {
   return message?.source?.kind;
@@ -231,8 +248,9 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         b.registerSession({ sessionId: id, harness: HARNESS, model, cwd, harnessPid: process.pid, mcpPid: process.pid, state: 'working', provider });
         return;
       }
-      // Back from an earlier host: that host's mark on it is spent (argon's review, R3).
+      // Back from an earlier host: that host's mark on it is spent (argon's review, R3); and back from archiving.
       if (existing.harness_pid !== process.pid) unnote(b, existing);
+      shelve(b, id, false);
       b.setSessionModel(id, model);
       if (existing.state === 'offline' || !b.isLive(existing) || existing.mcp_pid !== process.pid) {
         b.restartSession(id, process.pid);
@@ -333,10 +351,10 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       if (b && row) {
         if (row.harness_pid !== process.pid) unnote(b, row);
         if (row.state !== 'offline') b.setSessionState(agent.id, 'offline');
+        shelve(b, agent.id, false);
       }
       rooms.delete(agent.id);
       routes.delete(agent.id);
-      shelved.delete(agent.id);
     });
   });
 
@@ -358,21 +376,24 @@ export function apply(ctx: DshContext, config: Config = {}): void {
   const waking = new Set<string>();
   /** Set once the plugin unloads, so a load finishing late does nothing. */
   let unloaded = false;
-  /** Sessions taken off the board for being archived, with their model, to bring back when unarchived. */
-  const shelved = new Map<string, { model: string | null; provider: string | null }>();
-
-  /** An unarchived session is open again: it rejoins, so mentions held meanwhile wake it without a prompt. */
+  /**
+   * An unarchived session is open again: it rejoins, so mentions held meanwhile
+   * wake it without a prompt. One not loaded here (unarchived after dsh
+   * restarted) counts as live at exit, so a mention loads it.
+   */
   function unshelve(): void {
-    for (const [id, { model, provider }] of shelved) {
-      if (archived(id)) continue;
-      shelved.delete(id);
-      const agent = ctx.agents.get(id);
-      const m = routes.get(id)?.model ?? model;
-      if (!agent || !m) continue;
-      guard('rejoining an unarchived session', () => {
-        use(agent, m, routes.get(id)?.provider ?? provider);
-        if (agent.status !== 'running') boardFor(agent)?.setSessionState(id, 'idle');
-      });
+    for (const b of boards.values()) {
+      for (const id of shelvedOn(b)) {
+        const agent = ctx.agents.get(id);
+        const row = b.session(id);
+        if (archived(id) || !agent || !row) continue;
+        const model = routes.get(id)?.model ?? row.model;
+        if (!model) continue;
+        guard('rejoining an unarchived session', () => {
+          use(agent, model, routes.get(id)?.provider ?? row.provider);
+          if (agent.status !== 'running') b.setSessionState(id, 'idle');
+        });
+      }
     }
   }
 
@@ -387,7 +408,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
 
   /** Whether a session was on the board when its host exited: noted by that host's unload, or left live by a crash. */
   function liveAtExit(b: Board, r: SessionRow): boolean {
-    if (r.state !== 'offline') return true;
+    if (r.state !== 'offline' || shelvedOn(b).includes(r.session_id)) return true;
     const noted = r.harness_pid === null ? null : b.getMeta(suspendedKey(r.harness_pid));
     return !!noted && (JSON.parse(noted) as string[]).includes(r.session_id);
   }
@@ -489,7 +510,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         // Archived: dsh would block the wake's turn, using up the mention (argon's review, R2).
         if (!agent || archived(r.session_id)) {
           b.setSessionState(r.session_id, 'offline');
-          if (agent) shelved.set(r.session_id, { model: r.model, provider: r.provider });
+          if (agent) shelve(b, r.session_id, true);
           continue;
         }
         if (!b.claimableCount(r.handle)) continue;
