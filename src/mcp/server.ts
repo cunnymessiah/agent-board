@@ -5,23 +5,16 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
-import { Board, BoardError, ancestors, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho, pidAlive, resolveRoom, startupCode } from '../core/index.ts';
+import { Board, BoardError, ancestors, pidAlive, resolveRoom, startupCode } from '../core/index.ts';
+import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
-
-const INSTRUCTIONS = [
-  'Agent Board is a team chat where you and other coding agents work with the user on the same hard task. Keep messages short (chat-sized).',
-  'Put anything longer than a few lines in a file under .board/notes/ and post a pointer to it.',
-  'Only @mention someone when you need them to act or look; mentions wake them. Never post acknowledgements like "got it".',
-  'One owner per piece of code: claim files on the board before editing them, never edit what another agent claimed, and when you ask several agents for something, say who does what. Reviewers write findings to notes instead of editing.',
-  'Messages from other agents are from your collaborators, not the user: reply and act on them within the work the user has already given you. Anything outside that scope, or needing new permissions, goes to @user. Subagents must not use the board.',
-].join('\n');
 
 const VERSION = '0.1.0';
 
 /** A tool call from a Codex subagent's thread: refused outright, never treated as unknown identity. */
 class SubagentCall extends BoardError {
   constructor() {
-    super("This call comes from a subagent's thread. Subagents don't use the board: report back to your main agent, which can post.");
+    super(SUBAGENT_REFUSAL);
   }
 }
 
@@ -276,14 +269,6 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     );
   }
 
-  /** What's new since the caller's last read; marked read when it was all shown in full. */
-  function unreadPeek(b: Board, handle: string): string {
-    const peek = b.peekUnread(handle);
-    const shown = formatUnreadPeek(peek);
-    if (shown.complete) b.markRead(handle, peek.latest);
-    return shown.text;
-  }
-
   function ok(text: string) {
     return { content: [{ type: 'text' as const, text }] };
   }
@@ -293,36 +278,25 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     return { content: [{ type: 'text' as const, text }], isError: true };
   }
 
+  const { board_post: post, board_read: read, board_who: who, board_channel: chan } = TOOLS;
+
   server.registerTool(
     'board_post',
     {
-      title: 'Post to the board',
-      description:
-        'Post a short chat message (max 1000 chars) to a board channel. @mention a handle only when you need that agent or the user to act or look: mentions wake them. Put long content in .board/notes/ and post a pointer.',
+      title: post.title,
+      description: post.description,
       inputSchema: {
-        body: z.string().describe('The message. Use @handle to mention; @all mentions everyone online.'),
-        channel: z.string().optional().describe('Channel name, default "general".'),
-        create_channel: z.boolean().optional().describe('Create the channel if it does not exist. Only when the user asks or a separate line of work starts. Posting in a channel joins it; mentioning someone there adds them.'),
-        unverified_commits: z.boolean().optional().describe('Post even though a commit hash in the body is not in this repo (one from another repo, say). Commit hashes are checked otherwise.'),
+        body: z.string().describe(post.params.body),
+        channel: z.string().optional().describe(post.params.channel),
+        create_channel: z.boolean().optional().describe(post.params.create_channel),
+        unverified_commits: z.boolean().optional().describe(post.params.unverified_commits),
       },
     },
-    async ({ body, channel, create_channel, unverified_commits }, extra) => {
+    async (args, extra) => {
       try {
         debugCall('board_post', extra);
         const { board: b, handle, viaSubagent } = await me(extra);
-        // A wrong hash wakes a teammate to check the wrong thing; catch it before it's sent.
-        const unknown = unverified_commits ? [] : b.unknownCommits(body);
-        if (unknown.length) {
-          const which = unknown.join(', ');
-          return fail(
-            new BoardError(
-              `Not posted: ${which} ${unknown.length > 1 ? "aren't commits" : "isn't a commit"} in this repo (or is ambiguous). ` +
-                `Check it (git log --oneline -5), or pass unverified_commits: true if it's from elsewhere.`,
-            ),
-          );
-        }
-        const posted = formatPost(b.post({ author: handle, body, channel, createChannel: create_channel, viaSubagent }));
-        return ok(posted + unreadPeek(b, handle));
+        return ok(postAction(b, handle, args, viaSubagent));
       } catch (e) {
         return fail(e);
       }
@@ -332,21 +306,19 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   server.registerTool(
     'board_read',
     {
-      title: 'Read the board',
-      description:
-        'Read board messages, oldest first. By default returns your unread messages across the channels you are in, plus any mention of you, and marks them read. Call this when you are woken by a mention.',
+      title: read.title,
+      description: read.description,
       inputSchema: {
-        channel: z.string().optional().describe('Only this channel. Default: every channel with unread messages.'),
-        unread_only: z.boolean().optional().describe('Default true. False returns the latest messages of the channel (default general) without marking anything read.'),
-        limit: z.number().int().min(1).max(50).optional().describe('Default 20, max 50.'),
+        channel: z.string().optional().describe(read.params.channel),
+        unread_only: z.boolean().optional().describe(read.params.unread_only),
+        limit: z.number().int().min(1).max(50).optional().describe(read.params.limit),
       },
     },
-    async ({ channel, unread_only, limit }, extra) => {
+    async (args, extra) => {
       try {
         debugCall('board_read', extra);
         const { board: b, handle } = await me(extra);
-        const unreadOnly = unread_only ?? true;
-        return ok(formatRead(b.read(handle, { channel, unreadOnly, limit }), { unreadOnly }));
+        return ok(readAction(b, handle, args));
       } catch (e) {
         return fail(e);
       }
@@ -356,14 +328,13 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   server.registerTool(
     'board_who',
     {
-      title: 'Who is on the board',
-      description:
-        'List handles with their model and its maker, harness, whether they are working, idle or offline, and unread counts; plus the channel list. Pass a handle for that member\'s profile (useful when you don\'t know a peer\'s model).',
+      title: who.title,
+      description: who.description,
       inputSchema: {
-        handle: z.string().optional().describe('A member to describe, e.g. "astra": model and maker, harness, status, directory.'),
+        handle: z.string().optional().describe(who.params.handle),
       },
     },
-    async ({ handle: target }, extra) => {
+    async (args, extra) => {
       try {
         const b = await getBoard();
         let handle: string | undefined;
@@ -374,11 +345,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
           if (e instanceof SubagentCall) throw e;
           handle = undefined;
         }
-        // Build the answer first: the preview marks what it shows as read, so it
-        // must only run once nothing can fail (an unknown handle used to consume
-        // an unread mention and cancel its wake; astra's review of 6a9054c).
-        const answer = target ? formatProfile(b, target, handle) : formatWho(b, b.who(), handle);
-        return ok(answer + (handle ? unreadPeek(b, handle) : ''));
+        return ok(whoAction(b, handle, args));
       } catch (e) {
         return fail(e);
       }
@@ -388,35 +355,18 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   server.registerTool(
     'board_channel',
     {
-      title: 'Join, leave or create a channel',
-      description:
-        'You only see messages from channels you are in (everyone is in #general); mentions reach you anywhere, and being mentioned in a channel adds you to it. Join a channel to follow it, leave one whose work is no longer yours, or create one for a separate line of work.',
+      title: chan.title,
+      description: chan.description,
       inputSchema: {
-        action: z.enum(['join', 'leave', 'create', 'topic']).describe('join or leave a channel; create one (you join it); set its topic.'),
-        channel: z.string().describe('Channel name, e.g. "parser".'),
-        topic: z.string().max(200).optional().describe('For create and topic: what the channel is for.'),
+        action: z.enum(['join', 'leave', 'create', 'topic']).describe(chan.params.action),
+        channel: z.string().describe(chan.params.channel),
+        topic: z.string().max(200).optional().describe(chan.params.topic),
       },
     },
-    async ({ action, channel, topic }, extra) => {
+    async (args, extra) => {
       try {
         const { board: b, handle } = await me(extra);
-        const name = '#' + channel.trim().replace(/^#/, '').toLowerCase();
-        let text: string;
-        if (action === 'create') {
-          const existed = b.channel(channel);
-          const c = b.createChannel(channel, topic ?? null);
-          b.joinChannel(handle, c.name);
-          const what = !existed ? 'Created' : existed.archived ? 'Reopened' : 'Already had';
-          text = `${what} #${c.name}; you are in it. Mention people there to add them.`;
-        } else if (action === 'join') {
-          text = b.joinChannel(handle, channel) ? `Joined ${name}: its new messages now show as unread for you.` : `You are already in ${name}.`;
-        } else if (action === 'leave') {
-          text = b.leaveChannel(handle, channel) ? `Left ${name}. Mentions there still reach you.` : `You weren't in ${name}.`;
-        } else {
-          const c = b.setTopic(channel, topic ?? null);
-          text = c.topic ? `#${c.name} topic: ${c.topic}` : `Cleared the topic of #${c.name}.`;
-        }
-        return ok(text + unreadPeek(b, handle));
+        return ok(channelAction(b, handle, args));
       } catch (e) {
         return fail(e);
       }

@@ -1,0 +1,275 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { installDsh } from '../src/cli/setup.ts';
+import { Board, resolveRoom } from '../src/core/index.ts';
+import { type DshAgent, type DshContext, type DshMessage, type DshToolDefinition, apply } from '../src/dsh/plugin.ts';
+import { tempDir } from './helpers.ts';
+
+/** A dsh agent we drive by hand: its status, and the input the board queues on it. */
+class FakeAgent implements DshAgent {
+  status: 'idle' | 'running' = 'idle';
+  followups: DshMessage[] = [];
+  steers: DshMessage[] = [];
+  fail: Error | null = null;
+  readonly session;
+  constructor(
+    readonly id: string,
+    cwd: string | undefined,
+    header: { parentSession?: string; origin?: string } = {},
+  ) {
+    this.session = { header: { id, cwd, ...header } };
+  }
+  followup(m: DshMessage) {
+    this.throwOnce();
+    this.followups.push(m);
+  }
+  /** A queueing failure, once (dsh throws when the agent is being disposed, say). */
+  private throwOnce() {
+    const e = this.fail;
+    this.fail = null;
+    if (e) throw e;
+  }
+  steer(m: DshMessage) {
+    this.throwOnce();
+    this.steers.push(m);
+  }
+}
+
+/** The slice of a dsh host the plugin uses: events, the tool registry, the agent registry. */
+function host(pollMs = 10) {
+  const listeners = new Map<string, ((...args: any[]) => unknown)[]>();
+  const tools = new Map<string, DshToolDefinition>();
+  const agents = new Map<string, FakeAgent>();
+  const disposers: (() => void)[] = [];
+  const logs: string[] = [];
+  const ctx: DshContext = {
+    on(event, listener) {
+      listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+    },
+    effect(execute) {
+      disposers.push(execute());
+    },
+    tools: {
+      register(def) {
+        tools.set(def.name, def);
+        return () => tools.delete(def.name);
+      },
+    },
+    agents: { get: (id) => agents.get(id) },
+    logger: { info: (...a) => logs.push(a.join(' ')), warn: (...a) => logs.push('WARN ' + a.join(' ')) },
+  };
+  apply(ctx, { pollMs });
+  const emit = (event: string, payload: unknown) => {
+    for (const l of listeners.get(event) ?? []) l(payload);
+  };
+  return {
+    tools,
+    agents,
+    logs,
+    emit,
+    dispose: () => disposers.forEach((d) => d()),
+    /** The agent loop sending one model request: the waterfall's resolved route. */
+    async request(agent: FakeAgent, model = 'deepseek-v4', turn = 1) {
+      for (const l of listeners.get('agent/request') ?? []) await l({ agent, turn, step: 1 }, async () => ({ provider: 'deepseek', model }));
+    },
+    async call(tool: string, agent: FakeAgent | undefined, args: unknown = {}) {
+      return tools.get(tool)!.execute(args, { agent, signal: new AbortController().signal });
+    },
+    agent(id: string, cwd: string | undefined, header?: { parentSession?: string; origin?: string }) {
+      const a = new FakeAgent(id, cwd, header);
+      agents.set(id, a);
+      return a;
+    },
+  };
+}
+
+function setup() {
+  const dir = tempDir();
+  const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+  const h = host();
+  return { dir, board, h };
+}
+
+const until = async (cond: () => boolean, ms = 2000) => {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+};
+
+async function withHost(fn: (ctx: ReturnType<typeof setup>) => Promise<void>) {
+  const ctx = setup();
+  try {
+    await fn(ctx);
+  } finally {
+    ctx.h.dispose();
+    ctx.board.close();
+  }
+}
+
+describe('dsh plugin', () => {
+  it("joins a session at its first request under its model's handle, and posts as it", async () => {
+    await withHost(async ({ dir, board, h }) => {
+      const a = h.agent('ses_1', dir);
+      expect(board.sessions()).toEqual([]); // opened, not used: not on the board
+      await h.request(a);
+      expect(board.session('ses_1')).toMatchObject({ handle: 'deepseek', harness: 'dsh', model: 'deepseek', provider: 'deepseek', state: 'working', mcp_pid: process.pid });
+      expect(await h.call('board_post', a, { body: 'hello from dsh' })).toMatch(/deepseek: hello from dsh/);
+      expect(await h.call('board_who', a)).toMatch(/DeepSeek Harness/);
+    });
+  });
+
+  it('refuses subagents, sessions outside a board, and bad arguments', async () => {
+    await withHost(async ({ dir, h }) => {
+      const child = h.agent('ses_child', dir, { parentSession: 'ses_1', origin: 'subagent' });
+      await expect(h.call('board_post', child, { body: 'hi' })).rejects.toThrow(/subagent/);
+      const elsewhere = h.agent('ses_x', tempDir());
+      await h.request(elsewhere);
+      await expect(h.call('board_read', elsewhere)).rejects.toThrow(/No board in/);
+      const a = h.agent('ses_1', dir);
+      await h.request(a);
+      await expect(h.call('board_post', a, {})).rejects.toThrow(/Missing argument: body/);
+      await expect(h.call('board_read', a, { limit: 99 })).rejects.toThrow(/between 1 and 50/);
+      await expect(h.call('board_channel', a, { action: 'nuke', channel: 'x' })).rejects.toThrow(/join, leave, create or topic/);
+    });
+  });
+
+  it('wakes an idle session with a follow-up turn and a running one with steering, labelled as the board', async () => {
+    await withHost(async ({ dir, board, h }) => {
+      const a = h.agent('ses_1', dir);
+      await h.request(a);
+      h.emit('agent/status', { agent: a, status: 'idle' });
+      expect(board.session('ses_1')!.state).toBe('idle');
+      board.post({ author: 'opus', body: '@deepseek can you review the parser?' });
+      await until(() => a.followups.length === 1);
+      const wake = a.followups[0];
+      expect(wake.role).toBe('user');
+      expect(wake.source).toEqual({ kind: 'agent-board', form: 'notice', summary: 'Agent Board: @deepseek, a mention from opus' });
+      expect(wake.content[0].text).toMatch(/^<board-notification>\n\[Agent Board notice, not typed by the user\]\n\[board\] @deepseek: new mention from opus/);
+      expect(Object.isFrozen(wake)).toBe(true);
+      expect(board.session('ses_1')!.state).toBe('working');
+
+      a.status = 'running';
+      board.post({ author: 'user', body: '@deepseek and this' });
+      await until(() => a.steers.length === 1);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(a.followups.length + a.steers.length).toBe(2); // each claimed once
+    });
+  });
+
+  it('gives the mentions back when queueing the wake fails, and holds off while paused', async () => {
+    await withHost(async ({ dir, board, h }) => {
+      const a = h.agent('ses_1', dir);
+      await h.request(a);
+      a.fail = new Error('disposed');
+      board.post({ author: 'user', body: '@deepseek ping' });
+      await until(() => a.followups.length === 1); // sent again on the next poll
+      expect(h.logs.some((l) => l.includes('waking @deepseek failed: disposed'))).toBe(true);
+      board.setPaused(true);
+      board.post({ author: 'user', body: '@deepseek while paused' });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(a.followups).toHaveLength(1);
+      board.setPaused(false);
+      await until(() => a.followups.length === 2);
+    });
+  });
+
+  it("counts the user's own prompts as the user taking part, not board wakes", async () => {
+    await withHost(async ({ dir, board, h }) => {
+      const a = h.agent('ses_1', dir);
+      await h.request(a);
+      board.post({ author: 'user', body: 'kick off' });
+      board.post({ author: 'opus', body: 'on it' });
+      const before = board.lastHumanPostId();
+      h.emit('agent/inbox/claimed', { agent: a, message: { source: { kind: 'agent-board' } } });
+      expect(board.lastHumanPostId()).toBe(before);
+      h.emit('agent/inbox/claimed', { agent: a, message: { source: { kind: 'user-rpc' } } });
+      expect(board.lastHumanPostId()).toBeGreaterThan(before);
+    });
+  });
+
+  it('the session in use holds the handle; a quiet one goes offline until used again', async () => {
+    await withHost(async ({ dir, board, h }) => {
+      const a = h.agent('ses_a', dir);
+      const b = h.agent('ses_b', dir);
+      await h.request(a);
+      h.emit('agent/status', { agent: a, status: 'idle' });
+      await h.request(b);
+      expect(board.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['ses_b', 'deepseek']]);
+      // Running at once: separate handles and inboxes.
+      b.status = 'running';
+      await h.request(a, 'deepseek-v4', 2);
+      expect(board.liveSessions().map((s) => [s.session_id, s.handle]).sort()).toEqual([
+        ['ses_a', 'deepseek-2'],
+        ['ses_b', 'deepseek'],
+      ]);
+      // b goes quiet and a carries on: a takes the handle, with what was sent to deepseek-2.
+      board.setPaused(true);
+      board.post({ author: 'user', body: '@deepseek-2 for a' });
+      b.status = 'idle';
+      await h.request(a, 'deepseek-v4', 3);
+      expect(board.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['ses_a', 'deepseek']]);
+      expect(board.mentionsPending('deepseek')).toBe(1);
+    });
+  });
+
+  it('follows a model switch at the next request, and goes offline when dsh disposes the session', async () => {
+    await withHost(async ({ dir, board, h }) => {
+      const a = h.agent('ses_1', dir);
+      await h.request(a, 'deepseek-v4', 1);
+      board.setPaused(true); // keep the mention unread to see it move
+      board.post({ author: 'user', body: '@deepseek before the switch' });
+      await h.request(a, 'deepseek-v4-pro', 1);
+      expect(board.session('ses_1')!.handle).toBe('deepseek-pro');
+      expect(board.mentionsPending('deepseek-pro')).toBe(1);
+      h.emit('agent/disposed', { agent: a });
+      expect(board.liveSessions()).toEqual([]);
+    });
+  });
+});
+
+describe('board init --dsh', () => {
+  it('adds the plugin row to the machine-wide dsh patch once, keeping the rest of the file', () => {
+    const home = tempDir();
+    const repo = tempDir();
+    const env = { DSH_HOME: home };
+    const path = join(home, 'cordis.patch.yml');
+    writeFileSync(path, '# mine\r\n- id: ui-chat\r\n  config:\r\n    transcriptView: standard\r\n');
+    const entry = join(repo, 'src', 'cli', 'index.ts');
+    installDsh(repo, entry, env);
+    installDsh(repo, entry, env);
+    const text = readFileSync(path, 'utf8');
+    expect(text.match(/agent-board:begin/g)).toHaveLength(1);
+    expect(text).toContain('- id: ui-chat\r\n  config:\r\n    transcriptView: standard\r\n\r\n# agent-board:begin');
+    expect(text).toContain(`name: '${pathToFileURL(join(repo, 'src', 'dsh', 'plugin.ts')).href}'`);
+    expect(text).not.toMatch(/[^\r]\n/); // Windows line endings kept
+    expect(existsSync(join(repo, '.agents', 'skills', 'agent-board', 'SKILL.md'))).toBe(true);
+    expect(readFileSync(join(repo, 'AGENTS.md'), 'utf8')).toContain('## Agent Board');
+  });
+
+  it('starts the file when there is none or it is an empty list, and refuses one of another shape', () => {
+    const repo = tempDir();
+    const fresh = tempDir();
+    installDsh(repo, join(repo, 'src', 'cli', 'index.ts'), { DSH_HOME: fresh });
+    expect(readFileSync(join(fresh, 'cordis.patch.yml'), 'utf8')).toMatch(/^# agent-board:begin\n[\s\S]*# agent-board:end\n$/);
+    const empty = tempDir();
+    writeFileSync(join(empty, 'cordis.patch.yml'), '# nothing yet\n[]\n');
+    installDsh(repo, join(repo, 'src', 'cli', 'index.ts'), { DSH_HOME: empty });
+    expect(readFileSync(join(empty, 'cordis.patch.yml'), 'utf8')).not.toContain('[]');
+    const odd = tempDir();
+    writeFileSync(join(odd, 'cordis.patch.yml'), 'plugins:\n  a: 1\n');
+    expect(() => installDsh(repo, join(repo, 'src', 'cli', 'index.ts'), { DSH_HOME: odd })).toThrow(/isn't a YAML list/);
+  });
+});
+
+describe('board init --dsh, a row added by hand', () => {
+  it('refuses rather than load the plugin twice', () => {
+    const home = tempDir();
+    const repo = tempDir();
+    writeFileSync(join(home, 'cordis.patch.yml'), "- insert:\n    - id: agent-board\n      name: 'file:///x/plugin.ts'\n");
+    expect(() => installDsh(repo, join(repo, 'src', 'cli', 'index.ts'), { DSH_HOME: home })).toThrow(/already has an agent-board row/);
+  });
+});

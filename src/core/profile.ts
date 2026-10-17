@@ -35,6 +35,7 @@ const HARNESSES: Record<string, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex CLI',
   opencode: 'OpenCode',
+  dsh: 'DeepSeek Harness',
 };
 
 /** The harness's product name: "codex" -> "Codex CLI". */

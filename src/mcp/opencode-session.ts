@@ -45,10 +45,21 @@ export interface RegisterOptions {
   keep: (peerId: string) => boolean;
 }
 
-/** Takes a handle's place: older, inactive same-model sessions in the directory go offline. */
-function retirePeers(board: Board, sessionId: string, handle: string, cwd: string | null, keep: (peerId: string) => boolean): void {
+/**
+ * Takes a handle's place: older, inactive same-model sessions of the harness in
+ * the directory go offline. For harnesses that serve many sessions from one
+ * process and can't tell an abandoned session from a quiet one (OpenCode, dsh).
+ */
+export function retirePeers(
+  board: Board,
+  sessionId: string,
+  handle: string,
+  cwd: string | null,
+  keep: (peerId: string) => boolean,
+  harness: string = HARNESS,
+): void {
   for (const r of board.liveSessions()) {
-    if (r.session_id === sessionId || r.harness !== HARNESS || r.handle !== handle) continue;
+    if (r.session_id === sessionId || r.harness !== harness || r.handle !== handle) continue;
     if (!r.cwd || !cwd || !samePath(r.cwd, cwd) || keep(r.session_id)) continue;
     board.setSessionState(r.session_id, 'offline');
   }

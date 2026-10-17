@@ -1,0 +1,402 @@
+import { randomUUID } from 'node:crypto';
+import { Board, BoardError, NoRoomError, type WakeItem, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
+import { retirePeers } from '../mcp/opencode-session.ts';
+import { SUBAGENT_REFUSAL, TOOLS, channelAction, postAction, readAction, whoAction } from '../tools/actions.ts';
+
+/**
+ * The Agent Board as a DeepSeek Harness (dsh) plugin. dsh runs every session in
+ * one host process and loads plugins into it, so this needs no MCP server or
+ * hooks: tools are registered natively and know their calling agent exactly,
+ * agent events give presence, and mentions are delivered by queueing input on
+ * the agent itself (a follow-up turn when idle, steering when running).
+ *
+ * Sessions are handled like OpenCode's (the host keeps every opened session
+ * live): one joins the board when it is used, and the most recently used
+ * session of a model in a directory holds its handle; older quiet ones go
+ * offline until used again.
+ *
+ * Only the few dsh types used here are declared, structurally, so the plugin
+ * imports nothing from dsh and works with whichever release loads it.
+ */
+
+export const name = 'agent-board';
+export const inject = ['tools', 'agents'];
+
+const HARNESS = 'dsh';
+/** The producer kind on board wakes, so dsh shows them as notices and never as the user typing. */
+const SOURCE_KIND = 'agent-board';
+/** dsh's bound on a notice's one-line summary. */
+const SUMMARY_MAX = 120;
+
+export interface DshMessage {
+  readonly id: string;
+  readonly role: 'user';
+  readonly content: readonly { readonly type: string; readonly text?: string }[];
+  readonly source: { readonly kind: string; readonly form?: string; readonly summary?: string };
+}
+
+export interface DshAgent {
+  readonly id: string;
+  readonly status: 'idle' | 'running';
+  readonly options?: { readonly provider?: string; readonly model?: string };
+  readonly session: {
+    readonly header: { readonly id: string; readonly cwd?: string; readonly parentSession?: string; readonly origin?: string };
+  };
+  followup(message: DshMessage): void;
+  steer(message: DshMessage): void;
+}
+
+export interface DshToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  output: { schema: Record<string, unknown>; render(args: unknown, value: unknown): { type: 'text'; text: string }[] };
+  execute(args: unknown, exec: { agent?: DshAgent; signal: AbortSignal }): Promise<unknown>;
+}
+
+export interface DshContext {
+  on(event: string, listener: (...args: any[]) => unknown): unknown;
+  effect(execute: () => () => void, label?: string): unknown;
+  tools: { register(definition: DshToolDefinition): () => void };
+  agents: { get(id: string): DshAgent | undefined };
+  logger: { info(...args: unknown[]): void; warn(...args: unknown[]): void };
+}
+
+export interface Config {
+  /** How often to look for mentions to deliver, in ms. */
+  pollMs?: number;
+}
+
+/** A subagent's session: it reports to its main agent, which posts. */
+function isSubagent(agent: DshAgent): boolean {
+  const h = agent.session.header;
+  return h.origin === 'subagent' || !!h.parentSession;
+}
+
+/** The board wake as dsh input: the same labelled notice OpenCode gets, under the board's own source. */
+export function wakeMessage(handle: string, items: WakeItem[]): DshMessage {
+  const authors = [...new Set(items.map((i) => (i.message.author === 'user' ? 'the user' : i.message.author)))].join(', ');
+  const summary = `Agent Board: @${handle}, ${items.length > 1 ? `${items.length} mentions` : 'a mention'} from ${authors}`;
+  return Object.freeze({
+    id: randomUUID(),
+    role: 'user' as const,
+    content: Object.freeze([Object.freeze({ type: 'text', text: renderWakePrompt(handle, items) })]),
+    source: Object.freeze({
+      kind: SOURCE_KIND,
+      form: 'notice',
+      summary: summary.length > SUMMARY_MAX ? `${summary.slice(0, SUMMARY_MAX - 1)}…` : summary,
+    }),
+  });
+}
+
+/** Who produced a piece of input: `user` / `user-rpc` for the user typing, other kinds for plugins. */
+function sourceKind(message: DshMessage | undefined): string | undefined {
+  return message?.source?.kind;
+}
+
+export function apply(ctx: DshContext, config: Config = {}): void {
+  // Fingerprint the code as it loads, as the MCP server does, so `board doctor`
+  // can tell when dsh still runs older board code.
+  startupCode();
+  const pollMs = config.pollMs ?? 1000;
+  const boards = new Map<string, Board>();
+  /** Each agent's board (null: none in its directory), looked up again after a while when missing. */
+  const rooms = new Map<string, { board: Board | null; at: number }>();
+  /** The model each agent's requests went to, and the turn last seen, from agent/request. */
+  const routes = new Map<string, { model: string; provider: string; turn: number }>();
+
+  function cwdOf(agent: DshAgent): string | null {
+    return agent.session.header.cwd ?? null;
+  }
+
+  function boardFor(agent: DshAgent): Board | null {
+    const cached = rooms.get(agent.id);
+    if (cached && (cached.board || Date.now() - cached.at < 30_000)) return cached.board;
+    let board: Board | null = null;
+    const cwd = cwdOf(agent);
+    if (cwd) {
+      try {
+        const room = resolveRoom(cwd, process.env, { create: 'never' });
+        board = boards.get(room.root) ?? null;
+        if (!board) {
+          board = Board.open(room);
+          board.registerProcess('mcp');
+          boards.set(room.root, board);
+        }
+      } catch (e) {
+        if (!(e instanceof NoRoomError)) ctx.logger.warn(`agent-board: no board for ${cwd}: ${(e as Error).message}`);
+      }
+    }
+    rooms.set(agent.id, { board, at: Date.now() });
+    return board;
+  }
+
+  /**
+   * A session in use: it joins (or rejoins) the board under its model's handle,
+   * taking the handle from older, quiet sessions of that model in the directory.
+   */
+  function use(agent: DshAgent, model: string, provider: string | null): void {
+    const b = boardFor(agent);
+    if (!b) return;
+    const id = agent.id;
+    const cwd = cwdOf(agent);
+    // Only a session that is running too keeps its handle; this one is the newest in use.
+    const keep = (peerId: string) => ctx.agents.get(peerId)?.status === 'running';
+    b.tx(() => {
+      retirePeers(b, id, b.handleMap.handleFor(model), cwd, keep, HARNESS);
+      const existing = b.session(id);
+      if (!existing) {
+        b.registerSession({ sessionId: id, harness: HARNESS, model, cwd, harnessPid: process.pid, mcpPid: process.pid, state: 'working', provider });
+        return;
+      }
+      b.setSessionModel(id, model);
+      if (existing.state === 'offline' || !b.isLive(existing) || existing.mcp_pid !== process.pid) {
+        b.restartSession(id, process.pid);
+        b.linkMcp(id, process.pid);
+      }
+      b.setSessionState(id, 'working');
+      b.reclaimHandle(id);
+      if (provider && existing.provider !== provider) b.setSessionProvider(id, provider);
+    });
+  }
+
+  /** The calling agent's board and handle, joining it now if no request has yet. */
+  function caller(agent: DshAgent | undefined): { board: Board; handle: string } {
+    if (!agent) throw new BoardError('The board tools are for agent sessions.');
+    if (isSubagent(agent)) throw new BoardError(SUBAGENT_REFUSAL);
+    const b = boardFor(agent);
+    if (!b) {
+      throw new BoardError(`No board in ${cwdOf(agent) ?? 'this session'}. Run \`board init\` in the repo (or \`board web\` and /init) to set one up.`);
+    }
+    let row = b.session(agent.id);
+    if (!row || row.state === 'offline' || !b.isLive(row)) {
+      const model = routes.get(agent.id)?.model ?? agent.options?.model;
+      if (!model) throw new BoardError("The board can't tell which model this session runs yet; try again after your next message.");
+      use(agent, model, routes.get(agent.id)?.provider ?? agent.options?.provider ?? null);
+      row = b.session(agent.id);
+    }
+    return { board: b, handle: row!.handle };
+  }
+
+  /** Board work inside dsh's own events must never break a turn. */
+  function guard(what: string, fn: () => void): void {
+    try {
+      fn();
+    } catch (e) {
+      ctx.logger.warn(`agent-board: ${what} failed: ${(e as Error).message}`);
+    }
+  }
+
+  // --- presence -------------------------------------------------------------
+
+  // Every model request runs through here with its resolved route, including a
+  // model switched mid-session; the first of each turn marks the session used.
+  ctx.on('agent/request', async (payload: { agent: DshAgent; turn: number }, next: () => Promise<{ provider: string; model: string }>) => {
+    const config = await next();
+    const { agent, turn } = payload;
+    if (!isSubagent(agent)) {
+      const prev = routes.get(agent.id);
+      if (!prev || prev.turn !== turn || prev.model !== config.model) {
+        routes.set(agent.id, { model: config.model, provider: config.provider, turn });
+        guard('joining a session', () => use(agent, config.model, config.provider));
+      }
+    }
+    return config;
+  });
+
+  ctx.on('agent/status', ({ agent, status }: { agent: DshAgent; status: 'idle' | 'running' }) => {
+    guard('following a session', () => {
+      const b = rooms.get(agent.id)?.board;
+      const row = b?.session(agent.id);
+      if (!b || !row || row.state === 'offline') return;
+      b.setSessionState(agent.id, status === 'running' ? 'working' : 'idle');
+    });
+  });
+
+  ctx.on('agent/disposed', ({ agent }: { agent: DshAgent }) => {
+    guard('ending a session', () => {
+      const b = rooms.get(agent.id)?.board;
+      if (b?.session(agent.id)) b.setSessionState(agent.id, 'offline');
+      rooms.delete(agent.id);
+      routes.delete(agent.id);
+    });
+  });
+
+  // The user's own prompts reset the loop breaker; board wakes and other
+  // plugins' input have their own source kinds.
+  ctx.on('agent/inbox/claimed', ({ agent, message }: { agent: DshAgent; message: DshMessage }) => {
+    const kind = sourceKind(message);
+    if (kind !== 'user' && kind !== 'user-rpc') return;
+    if (isSubagent(agent)) return;
+    guard('noting a prompt', () => boardFor(agent)?.noteHumanPrompt());
+  });
+
+  // --- delivery -------------------------------------------------------------
+
+  /** Mentions for this host's sessions: a follow-up turn when idle, steering into a running one. */
+  function deliver(): void {
+    for (const b of boards.values()) {
+      if (b.paused) continue;
+      const byHandle = new Map<string, ReturnType<Board['liveSessions']>[number]>();
+      for (const r of b.liveSessions()) {
+        if (r.harness !== HARNESS || r.mcp_pid !== process.pid) continue;
+        const cur = byHandle.get(r.handle);
+        if (!cur || r.started > cur.started) byHandle.set(r.handle, r);
+      }
+      for (const r of byHandle.values()) {
+        const agent = ctx.agents.get(r.session_id);
+        if (!agent) {
+          b.setSessionState(r.session_id, 'offline');
+          continue;
+        }
+        if (!b.claimableCount(r.handle)) continue;
+        const items = b.claimWakes(r.handle, HARNESS);
+        if (!items.length) continue;
+        const message = wakeMessage(r.handle, items);
+        try {
+          if (agent.status === 'running') agent.steer(message);
+          else agent.followup(message);
+        } catch (e) {
+          b.releaseWakes(r.handle, items);
+          ctx.logger.warn(`agent-board: waking @${r.handle} failed: ${(e as Error).message}`);
+          continue;
+        }
+        b.setSessionState(r.session_id, 'working');
+        ctx.logger.info(`agent-board: woke @${r.handle} (${items.length} mention${items.length > 1 ? 's' : ''})`);
+      }
+    }
+  }
+
+  let failing = false;
+  ctx.effect(() => {
+    const timer = setInterval(() => {
+      try {
+        deliver();
+        failing = false;
+      } catch (e) {
+        // Logged once per run of failures, not every second.
+        if (!failing) ctx.logger.warn(`agent-board: delivery failed: ${(e as Error).message}`);
+        failing = true;
+      }
+    }, pollMs);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }, 'agent-board: mention delivery');
+
+  ctx.effect(
+    () => () => {
+      for (const b of boards.values()) {
+        try {
+          b.unregisterProcess();
+          b.close();
+        } catch {
+          // Closing is best effort.
+        }
+      }
+      boards.clear();
+    },
+    'agent-board: close boards',
+  );
+
+  // --- tools ----------------------------------------------------------------
+
+  const text = (value: unknown) => [{ type: 'text' as const, text: String(value) }];
+  const output = { schema: { type: 'string' }, render: (_args: unknown, value: unknown) => text(value) };
+  const str = (description: string) => ({ type: 'string', description });
+  const bool = (description: string) => ({ type: 'boolean', description });
+
+  function check(args: unknown, required: string[], types: Record<string, string>): Record<string, unknown> {
+    if (typeof args !== 'object' || args === null || Array.isArray(args)) throw new BoardError('Arguments must be an object.');
+    const a = args as Record<string, unknown>;
+    for (const k of required) if (a[k] === undefined) throw new BoardError(`Missing argument: ${k}.`);
+    for (const [k, v] of Object.entries(a)) {
+      if (v === undefined || v === null) continue;
+      const want = types[k];
+      if (!want) throw new BoardError(`Unknown argument: ${k}.`);
+      const got = want === 'integer' ? (Number.isInteger(v) ? 'integer' : typeof v) : typeof v;
+      if (got !== want) throw new BoardError(`${k} must be a ${want}.`);
+    }
+    return a;
+  }
+
+  const { board_post: post, board_read: read, board_who: who, board_channel: chan } = TOOLS;
+
+  ctx.tools.register({
+    name: 'board_post',
+    description: post.description,
+    parameters: {
+      type: 'object',
+      properties: {
+        body: str(post.params.body),
+        channel: str(post.params.channel),
+        create_channel: bool(post.params.create_channel),
+        unverified_commits: bool(post.params.unverified_commits),
+      },
+      required: ['body'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const a = check(args, ['body'], { body: 'string', channel: 'string', create_channel: 'boolean', unverified_commits: 'boolean' });
+      const { board, handle } = caller(exec.agent);
+      return postAction(board, handle, a as unknown as Parameters<typeof postAction>[2]);
+    },
+  });
+
+  ctx.tools.register({
+    name: 'board_read',
+    description: read.description,
+    parameters: {
+      type: 'object',
+      properties: {
+        channel: str(read.params.channel),
+        unread_only: bool(read.params.unread_only),
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: read.params.limit },
+      },
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const a = check(args ?? {}, [], { channel: 'string', unread_only: 'boolean', limit: 'integer' });
+      if (typeof a.limit === 'number' && (a.limit < 1 || a.limit > 50)) throw new BoardError('limit must be between 1 and 50.');
+      const { board, handle } = caller(exec.agent);
+      return readAction(board, handle, a);
+    },
+  });
+
+  ctx.tools.register({
+    name: 'board_who',
+    description: who.description,
+    parameters: { type: 'object', properties: { handle: str(who.params.handle) }, additionalProperties: false },
+    output,
+    async execute(args, exec) {
+      const a = check(args ?? {}, [], { handle: 'string' });
+      const { board, handle } = caller(exec.agent);
+      return whoAction(board, handle, a);
+    },
+  });
+
+  ctx.tools.register({
+    name: 'board_channel',
+    description: chan.description,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['join', 'leave', 'create', 'topic'], description: chan.params.action },
+        channel: str(chan.params.channel),
+        topic: { type: 'string', maxLength: 200, description: chan.params.topic },
+      },
+      required: ['action', 'channel'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const a = check(args, ['action', 'channel'], { action: 'string', channel: 'string', topic: 'string' });
+      if (!['join', 'leave', 'create', 'topic'].includes(a.action as string)) throw new BoardError('action must be join, leave, create or topic.');
+      if (typeof a.topic === 'string' && a.topic.length > 200) throw new BoardError('topic must be at most 200 characters.');
+      const { board, handle } = caller(exec.agent);
+      return channelAction(board, handle, a as unknown as Parameters<typeof channelAction>[2]);
+    },
+  });
+}
+

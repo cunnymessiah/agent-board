@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BoardError, type Room, excludeFromGit } from '../core/index.ts';
 
 /** The etiquette skill shipped with the package (works from src/ and dist/). */
@@ -167,6 +167,53 @@ export function installOpencode(root: string, entry?: string, gitCommonDir: stri
   return [path, skill, join(root, 'AGENTS.md')];
 }
 
+const DSH_BEGIN = '# agent-board:begin';
+const DSH_END = '# agent-board:end';
+
+/** dsh's home: its profiles and the machine-wide patch layer live there. */
+export function dshHome(env: NodeJS.ProcessEnv = process.env): string {
+  return env.DSH_HOME || join(homedir(), '.dsh');
+}
+
+/**
+ * Loads the board plugin into DeepSeek Harness (dsh): a row in the machine-wide
+ * patch layer, `$DSH_HOME/cordis.patch.yml`, since one dsh host serves every
+ * repo and the plugin finds each session's board itself. dsh applies the change
+ * live. The row sits between markers, so a rerun replaces it and the rest of the
+ * file is left alone. dsh reads AGENTS.md and the skills in `.agents/skills`.
+ */
+export function installDsh(root: string, entry: string = CLI_ENTRY, env: NodeJS.ProcessEnv = process.env): string[] {
+  const plugin = join(dirname(entry), '..', 'dsh', `plugin${extname(entry)}`);
+  const path = join(dshHome(env), 'cordis.patch.yml');
+  const block = [
+    DSH_BEGIN,
+    '# The Agent Board plugin (board tools and wakes in every repo with a board).',
+    '- insert:',
+    '    - id: agent-board',
+    `      name: '${pathToFileURL(plugin).href}'`,
+    DSH_END,
+  ].join('\n');
+  let current = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  const eol = current.includes('\r\n') ? '\r\n' : '\n';
+  const end = current.indexOf(DSH_END);
+  const start = end >= 0 ? current.lastIndexOf(DSH_BEGIN, end) : -1;
+  if (start >= 0) current = current.slice(0, start) + current.slice(end + DSH_END.length).replace(/^\r?\n/, '');
+  // A row added by hand would load the plugin twice.
+  if (/^\s*-?\s*id:\s*['"]?agent-board['"]?\s*$/m.test(current)) {
+    throw new BoardError(`${path} already has an agent-board row outside the board's markers; remove it and rerun.`);
+  }
+  // The patch is one YAML list; an empty one written as `[]` can't take a block item.
+  const body = current.replace(/^\s*#.*$/gm, '').trim();
+  if (body === '[]') current = current.replace(/^\s*\[\]\s*$/m, '');
+  else if (body && !body.startsWith('-')) throw new BoardError(`${path} isn't a YAML list of patch entries; add the agent-board row by hand:\n${block}`);
+  const next = `${current.replace(/\s*$/, '')}${current.trim() ? eol + eol : ''}${block.replace(/\n/g, eol)}${eol}`;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, next);
+  const skill = installSkill(join(root, '.agents', 'skills'));
+  upsertBlock(join(root, 'AGENTS.md'));
+  return [path, skill, join(root, 'AGENTS.md')];
+}
+
 type HookGroup = { matcher?: string; hooks: Record<string, unknown>[] };
 
 /**
@@ -214,7 +261,7 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
   return changed;
 }
 
-export const HARNESSES = ['claude', 'codex', 'opencode'] as const;
+export const HARNESSES = ['claude', 'codex', 'opencode', 'dsh'] as const;
 export type HarnessName = (typeof HARNESSES)[number];
 
 /** The CLI the installed configs launch: this checkout's entry point, as source or as built. */
@@ -251,6 +298,10 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
   if (which.includes('opencode')) {
     for (const f of installOpencode(dest, entry, room.gitCommonDir)) lines.push(`Wrote ${f}`);
     lines.push('OpenCode: picks up the board MCP server from opencode.json; a session joins at its first prompt.');
+  }
+  if (which.includes('dsh')) {
+    for (const f of installDsh(dest, entry)) lines.push(`Wrote ${f}`);
+    lines.push('DeepSeek Harness: loads the board plugin live (or at its next start); a session joins at its first message.');
   }
   return lines;
 }
