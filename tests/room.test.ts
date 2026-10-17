@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { initHarnesses } from '../src/cli/setup.ts';
-import { Board, NoRoomError, ancestors, boardExcludePattern, boardInGitDir, isGitDir, resolveRoom, worktreeOf } from '../src/core/index.ts';
+import { Board, NoRoomError, ancestors, boardExcludePattern, boardInGitDir, coreBare, isGitDir, resolveRoom, worktreeOf } from '../src/core/index.ts';
 import { tempDir } from './helpers.ts';
 
 function git(cwd: string, ...args: string[]) {
@@ -61,17 +61,32 @@ describe('resolveRoom', () => {
     expect(main.root.toLowerCase()).toBe(repo.toLowerCase());
   });
 
-  it("a separate or bare git dir that happens to be called .git holds the board itself, not its parent (deepseek's project review #4)", () => {
+  it("a bare repo called .git holds the board itself, not its parent; only [core] bare counts (deepseek's project review #4, sol's R1)", () => {
+    const base = tempDir();
+    const bare = join(base, 'webroot', '.git');
+    execFileSync('git', ['init', '-q', '--bare', bare]);
+    expect(resolveRoom(bare, {}).root.toLowerCase()).toBe(realpathSync(bare).toLowerCase());
+    // A bare key in another section isn't core.bare.
+    const repo = join(base, 'repo');
+    execFileSync('git', ['init', '-q', repo]);
+    git(repo, 'config', 'remote.fixture.bare', 'true');
+    expect(resolveRoom(repo, {}).root.toLowerCase()).toBe(realpathSync(repo).toLowerCase());
+    expect(coreBare('[core]\n\tbare = true\n')).toBe(true);
+    expect(coreBare('[core]\n\tbare = false\n[remote "x"]\n\tbare = true\n')).toBe(false);
+    expect(coreBare('[CORE]\n\tBare\n')).toBe(true);
+  });
+
+  it("a separate git dir called .git: its worktrees share one room, where git places the main worktree (sol's R1)", () => {
     const base = tempDir();
     const meta = join(base, 'backup', 'meta', '.git');
     const work = join(base, 'work', 'repo');
     mkdirSync(join(base, 'backup', 'meta'), { recursive: true });
     execFileSync('git', ['init', '-q', '--separate-git-dir', meta, work]);
-    const separate = resolveRoom(work, {});
-    expect(separate.root.toLowerCase()).toBe(realpathSync(meta).toLowerCase());
-    const bare = join(base, 'webroot', '.git');
-    execFileSync('git', ['init', '-q', '--bare', bare]);
-    expect(resolveRoom(bare, {}).root.toLowerCase()).toBe(realpathSync(bare).toLowerCase());
+    git(work, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    git(work, 'worktree', 'add', '-q', join(base, 'linked'), '-b', 'linked');
+    const primary = resolveRoom(work, {});
+    expect(resolveRoom(join(base, 'linked'), {}).id).toBe(primary.id);
+    expect(primary.root.toLowerCase()).toBe(realpathSync(dirname(meta)).toLowerCase());
   });
 
   it('board init in a linked worktree sets up that worktree, on the shared board (sol project review #4)', () => {

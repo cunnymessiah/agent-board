@@ -217,6 +217,21 @@ describe('handle moves and limits', () => {
     expect(board.read('astra').messages.map((m) => m.body)).toEqual(['after the new session joined']);
   });
 
+  it("an old offline session left on the freed handle doesn't stop the next one starting fresh (sol's R2)", () => {
+    const { board } = tempBoard();
+    const old = join_(board, 'gpt-6-astra', 'codex');
+    board.setSessionState(old, 'offline');
+    const s = join_(board, 'gpt-6-astra', 'codex');
+    for (let i = 0; i < 5; i++) board.post({ author: 'user', body: `read before the switch ${i}` });
+    board.read('astra');
+    board.setSessionModel(s, 'gpt-6.1-sol');
+    for (let i = 0; i < 3; i++) board.post({ author: 'user', body: `backlog ${i}` });
+    board.read('sol');
+    join_(board, 'gpt-6-astra', 'codex');
+    board.post({ author: 'user', body: 'after the new session joined' });
+    expect(board.read('astra').messages.map((m) => m.body)).toEqual(['after the new session joined']);
+  });
+
   it("board_who shows no unread count for the human, whose reading the board never sees (deepseek's project review #11)", () => {
     const { board } = tempBoard();
     join_(board, 'gpt-6-astra', 'codex');

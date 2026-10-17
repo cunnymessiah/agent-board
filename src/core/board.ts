@@ -580,10 +580,17 @@ export class Board {
    * history is one board_read with unread_only false away.
    */
   startInbox(handle: string): void {
-    const seen = this.db.prepare('SELECT 1 FROM cursors WHERE handle = ? UNION ALL SELECT 1 FROM sessions WHERE handle = ? LIMIT 1').get(handle, handle);
+    // An inbox always has a cursor in every channel (at 0 in one with no messages
+    // yet), so cursors alone say whether it exists. A session row proves nothing:
+    // an old offline one keeps the handle after its cursors moved on with a model
+    // switch (sol's review of 6b5356e, R2).
+    const seen = this.db.prepare('SELECT 1 FROM cursors WHERE handle = ? LIMIT 1').get(handle);
     if (seen) return;
     this.db
-      .prepare('INSERT INTO cursors (handle, channel, last_read_id) SELECT ?, channel, MAX(id) FROM messages GROUP BY channel')
+      .prepare(
+        `INSERT INTO cursors (handle, channel, last_read_id)
+         SELECT ?, c.name, COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.channel = c.name), 0) FROM channels c`,
+      )
       .run(handle);
   }
 

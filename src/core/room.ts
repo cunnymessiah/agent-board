@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 
 export interface Room {
   /** Directory that owns the board: the main worktree root, or the cwd outside git. */
@@ -29,38 +29,35 @@ function gitCommonDir(cwd: string): string | null {
 }
 
 /**
- * The main worktree's root, when the common dir is that worktree's own `.git`.
- * The name alone doesn't say so (deepseek's project review #4): a bare repo, or
- * a separate git dir, can be called `.git` too, and its parent is no worktree.
- * Read from the files git keeps, so it costs no second git call.
+ * The main worktree's root, when the common dir is a `.git` with one: its
+ * parent, as git itself takes it (`git worktree list` names it as the main
+ * worktree from every worktree, a separate git dir's included, so every worktree
+ * finds the same room). A bare repo has none, whatever its dir is called
+ * (deepseek's project review #4): the board goes in the common dir itself.
  */
-function mainWorktreeOf(common: string, cwd: string): string | null {
+function mainWorktreeOf(common: string): string | null {
   if (basename(common) !== '.git') return null;
   try {
-    if (/^\s*bare\s*=\s*true\s*$/im.test(readFileSync(join(common, 'config'), 'utf8'))) return null;
-    // The .git of the worktree we're in: the common dir itself in a normal repo,
-    // a file naming the common dir for a separate git dir, a file naming one of
-    // its worktrees/ for a linked worktree.
-    for (let d = realpathSync(cwd); ; d = dirname(d)) {
-      const dotGit = join(d, '.git');
-      if (existsSync(dotGit)) {
-        if (statSync(dotGit).isDirectory()) return dirname(common);
-        const target = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, 'utf8'))?.[1]?.trim();
-        return target && samePath(resolve(d, target), common) ? null : dirname(common);
-      }
-      if (dirname(d) === d) return dirname(common);
-    }
+    return coreBare(readFileSync(join(common, 'config'), 'utf8')) ? null : dirname(common);
   } catch {
     return dirname(common);
   }
 }
 
-function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => {
-    const r = existsSync(p) ? realpathSync(p) : resolve(p);
-    return process.platform === 'win32' ? r.toLowerCase() : r;
-  };
-  return norm(a) === norm(b);
+/** Whether a git config sets `core.bare` (in a [core] section; other sections' `bare` keys are theirs) (sol's R1). */
+export function coreBare(config: string): boolean {
+  let core = false;
+  let bare = false;
+  for (const line of config.split(/\r?\n/)) {
+    const section = /^\s*\[\s*([^\]\s"]+)(?:\s+"[^"]*")?\s*\]/.exec(line);
+    if (section) {
+      core = section[1].toLowerCase() === 'core' && !/"/.test(line);
+      continue;
+    }
+    const kv = /^\s*bare\s*(?:=\s*(\S+))?\s*(?:[#;].*)?$/i.exec(line);
+    if (core && kv) bare = kv[1] === undefined || /^(true|yes|on|1)$/i.test(kv[1]);
+  }
+  return bare;
 }
 
 /** Outside git, with no board here or above, and not asked to make one. */
@@ -102,10 +99,10 @@ export function resolveRoom(cwd: string = process.cwd(), env: NodeJS.ProcessEnv 
     common = gitCommonDir(cwd);
     if (common) {
       // The main worktree's root, when the common dir is its .git. A bare repo, a
-      // submodule or a separate git dir has no such root (its parent may hold other
-      // repos): the board goes in the common dir itself, which git never tracks
-      // and every worktree shares.
-      root = realpathSync(mainWorktreeOf(common, cwd) ?? common);
+      // submodule or a separate git dir not called .git has no such root (its
+      // parent may hold other repos): the board goes in the common dir itself,
+      // which git never tracks and every worktree shares.
+      root = realpathSync(mainWorktreeOf(common) ?? common);
       if (create === 'never' && !existsSync(join(root, '.board', 'board.db'))) {
         throw new NoRoomError(`No board in ${root} yet. Run \`board init\` there (or \`board web\` and /init) to set one up.`);
       }
