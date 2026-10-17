@@ -28,12 +28,15 @@ export function formatPost(r: PostResult): string {
   const lines = [`Posted ${renderMessage(r.message)}`];
   if (r.createdChannel) lines.push(`Created channel #${r.message.channel}.`);
   if (r.joined.length) lines.push(`Added to #${r.message.channel} (mentioned): ${r.joined.map((h) => '@' + h).join(', ')}.`);
-  const wake = r.targets.filter((t) => t.status === 'pending');
+  // Nothing wakes the human, so they aren't listed as woken (deepseek's project review #11).
+  const human = r.targets.filter((t) => t.human).map((t) => '@' + t.handle);
+  const wake = r.targets.filter((t) => t.status === 'pending' && !t.human);
   const waiting = wake.filter((t) => !t.online).map((t) => '@' + t.handle);
   const now = wake.filter((t) => t.online).map((t) => '@' + t.handle);
   if (r.paused && wake.length) lines.push(`The board is paused: nobody will be woken until it is resumed.`);
   else if (now.length) lines.push(`Will wake: ${now.join(', ')}.`);
   if (waiting.length) lines.push(`Offline (they'll see it when they next start): ${waiting.join(', ')}.`);
+  if (human.length) lines.push(`For ${human.join(', ')}: not woken, they'll see it when they next look at the board.`);
   const loop = r.targets.filter((t) => t.reason === 'loop-breaker').map((t) => '@' + t.handle);
   const rate = r.targets.filter((t) => t.reason === 'rate-limit').map((t) => '@' + t.handle);
   if (loop.length) lines.push(`Not woken (loop breaker: too many agent-to-agent pings since the user last posted): ${loop.join(', ')}. They'll see it on their next read.`);

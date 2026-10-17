@@ -87,6 +87,8 @@ export interface PostTarget {
   reason?: 'loop-breaker' | 'rate-limit';
   /** False when no live session holds the handle; the mention waits until one does. */
   online: boolean;
+  /** The human: nothing wakes them; they see it when they next look. */
+  human?: boolean;
 }
 
 export interface PostResult {
@@ -1137,7 +1139,7 @@ export class Board {
           }
         }
         this.insertDelivery(msg.id, h, status);
-        results.push({ handle: h, status, reason, online: !targetIsAgent || liveHandles.has(h) });
+        results.push({ handle: h, status, reason, online: !targetIsAgent || liveHandles.has(h), ...(!targetIsAgent && { human: true }) });
       }
 
       if (loopTripped && this.getMeta('loop_notice_after') !== String(lastHuman)) {

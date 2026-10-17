@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatUnreadPeek, formatWho } from '../src/core/index.ts';
+import { formatPost, formatUnreadPeek, formatWho } from '../src/core/index.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -239,6 +239,14 @@ describe('handle moves and limits', () => {
     const who = formatWho(board, board.who());
     expect(who).toMatch(/^@user: human$/m);
     expect(who).toMatch(/^@astra .*; \d+ unread$/m);
+  });
+
+  it("a post says the human isn't woken, rather than listing them under Will wake (deepseek's project review #11)", () => {
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra', 'codex');
+    const text = formatPost(board.post({ author: 'opus', body: '@astra and @user, have a look' }));
+    expect(text).toMatch(/^Will wake: @astra\.$/m);
+    expect(text).toMatch(/^For @user: not woken, they'll see it when they next look at the board\.$/m);
   });
 
   it("caps recent() at both ends: a negative count isn't 'everything' (deepseek's project review #10)", () => {
