@@ -149,6 +149,17 @@ export class HandleMap {
     return handle;
   }
 
+  /** Drops every model's mapping to `handle`. Returns those models. */
+  unset(handle: string): string[] {
+    const map = this.read();
+    const models = Object.keys(map).filter((m) => map[m] === handle);
+    if (models.length) {
+      for (const m of models) delete map[m];
+      this.write(map);
+    }
+    return models;
+  }
+
   set(model: string, handle: string): void {
     const h = handle.toLowerCase();
     if (!HANDLE_RE.test(h)) throw new Error(`"${handle}" is not a valid handle (a-z, 0-9, _ and -, starting with a letter).`);

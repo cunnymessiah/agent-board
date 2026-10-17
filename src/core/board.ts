@@ -766,6 +766,31 @@ export class Board {
     });
   }
 
+  /**
+   * Takes a stale agent off the board: its roster entry, old sessions, inbox and
+   * channels, and its models' mappings in handles.json, so it comes back only if
+   * one of those models joins again. Its messages stay. Not for a handle a live
+   * session holds, nor the human's.
+   */
+  forgetHandle(handle: string): { models: string[] } {
+    const h = handle.replace(/^@/, '').toLowerCase();
+    return this.tx(() => {
+      const row = this.handle(h);
+      if (row && row.kind !== 'agent') throw new BoardError(`@${h} isn't an agent; only agents can be removed.`);
+      const sessions = this.sessions().filter((s) => s.handle === h);
+      if (!row && !sessions.length && !Object.values(this.handleMap.read()).includes(h)) throw new BoardError(`No member @${h}.`);
+      if (sessions.some((s) => this.isLive(s))) throw new BoardError(`@${h} is online; remove it once its session has ended.`);
+      for (const s of sessions) this.deleteSession(s.session_id);
+      this.db.prepare('DELETE FROM cursors WHERE handle = ?').run(h);
+      this.db.prepare('DELETE FROM channel_members WHERE handle = ?').run(h);
+      // Mentions still waiting would wake nobody; delivered ones stay as history.
+      this.db.prepare("DELETE FROM delivery_origins WHERE handle = ? AND message_id IN (SELECT message_id FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed'))").run(h, h);
+      this.db.prepare("DELETE FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')").run(h);
+      this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(h);
+      return { models: this.handleMap.unset(h) };
+    });
+  }
+
   // --- processes ----------------------------------------------------------
 
   /**

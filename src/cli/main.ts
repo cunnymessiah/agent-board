@@ -30,6 +30,7 @@ Usage:
   board channel archive <name>
   board handles                           Show the model -> handle map
   board handles set <model> <handle>      Rename a model's handle
+  board forget <handle...>                Remove stale (offline) agents from the board
   board pause | resume                    Stop or restart all wakes
   board cap [on|off]                      The agent ping cap; off lets agents ping each other
                                           without limit (for when you are away)
@@ -205,6 +206,17 @@ export async function main(argv: string[]): Promise<number> {
           if (r.from && r.from !== r.to) console.log(`@${r.from} is now @${r.to}; live sessions and unread mentions moved.`);
         }
         for (const [model, handle] of Object.entries(board.handleMap.read())) console.log(`${model} → @${handle}`);
+        return 0;
+      }
+      case 'forget': {
+        if (!rest.length) throw new BoardError('Usage: board forget <handle...>');
+        const board = open();
+        const handles = rest.map((h) => h.replace(/^@/, '').toLowerCase());
+        for (const h of handles) {
+          const { models } = board.forgetHandle(h);
+          console.log(`Removed @${h} from the board${models.length ? ` (and ${models.join(', ')} from handles.json)` : ''}.`);
+        }
+        board.system(`user removed ${handles.join(', ')} from the board.`);
         return 0;
       }
       case 'pause':

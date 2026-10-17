@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Board } from '../src/core/index.ts';
 import { CLI_ENTRY } from '../src/cli/setup.ts';
 import { COMMANDS, runCommand, runSlash, shortenWritten } from '../src/web/commands.ts';
-import { tempBoard } from './helpers.ts';
+import { join_, tempBoard } from './helpers.ts';
 
 describe('web slash commands', () => {
   it('creates a channel with members and a topic, and switches to it', () => {
@@ -27,6 +27,26 @@ describe('web slash commands', () => {
     expect(runCommand(board, '/members', 'parser').text).toBe('#parser: @user.');
     expect(() => runCommand(board, '/kick @kimi', 'general')).toThrow(/always in #general/);
     expect(() => runCommand(board, '/invite @nobody', 'parser')).toThrow(/No member @nobody/);
+  });
+
+  it('/forget removes a stale agent from the roster and handles.json, never a live one or the human', () => {
+    const { board } = tempBoard();
+    const old = join_(board, 'claude-opus-4-8');
+    expect(board.session(old)!.handle).toBe('opus2');
+    board.post({ author: 'user', body: '@opus2 an old ping' });
+    expect(() => runCommand(board, '/forget @opus2', 'general')).toThrow(/@opus2 is online.*Nothing was changed/);
+    board.setSessionState(old, 'offline');
+    expect(() => runCommand(board, '/forget @user', 'general')).toThrow(/isn't an agent/);
+    expect(runCommand(board, '/forget @opus2', 'general').text).toBe('Removed @opus2 from the board (and claude-opus-4-8 from handles.json).');
+    expect(board.handles().map((h) => h.handle)).not.toContain('opus2');
+    expect(board.sessions().map((s) => s.handle)).not.toContain('opus2');
+    expect(board.handleMap.read()['claude-opus-4-8']).toBeUndefined();
+    expect(board.claimableCount('opus2')).toBe(0);
+    expect(board.recent(5).map((m) => m.body)).toContain('@opus2 an old ping'); // messages stay
+    // Reopening the board doesn't bring it back; the model joining again does.
+    board.syncRoster();
+    expect(board.handles().map((h) => h.handle)).not.toContain('opus2');
+    expect(board.session(join_(board, 'claude-opus-4-8'))!.handle).toBe('opus2');
   });
 
   it('a command with a bad handle anywhere changes nothing (astra channel review #2)', () => {
