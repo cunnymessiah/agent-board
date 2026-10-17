@@ -1,4 +1,5 @@
 export * from './board.ts';
+export * from './errors.ts';
 export * from './format.ts';
 export * from './handles.ts';
 export * from './mentions.ts';

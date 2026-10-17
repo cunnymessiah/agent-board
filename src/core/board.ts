@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { BoardError } from './errors.ts';
 import { HANDLE_RE, HandleMap, RESERVED, normalizeModel } from './handles.ts';
 import { parseMentions } from './mentions.ts';
 import type { MessageRow } from './render.ts';
@@ -35,8 +36,6 @@ export interface BoardOptions {
   limits?: Partial<Limits>;
   now?: () => number;
 }
-
-export class BoardError extends Error {}
 
 export type HandleKind = 'agent' | 'human' | 'system';
 /**

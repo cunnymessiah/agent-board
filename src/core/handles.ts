@@ -1,5 +1,6 @@
 import { existsSync, linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { BoardError } from './errors.ts';
 
 /** Handles that can never belong to an agent. */
 export const RESERVED = new Set(['all', 'user', 'board', 'here', 'everyone']);
@@ -133,7 +134,7 @@ export class HandleMap {
       // a handle the roster leaves out (deepseek's project review #1).
       const h = map[id];
       if (!HANDLE_RE.test(h) || RESERVED.has(h)) {
-        throw new Error(
+        throw new BoardError(
           `${this.path} maps ${id} to "${h}", which ${RESERVED.has(h) ? 'is reserved' : "isn't a valid handle (a-z, 0-9, _ and -, starting with a letter)"}. Fix it there.`,
         );
       }

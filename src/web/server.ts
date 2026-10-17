@@ -301,7 +301,9 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
       if (url.pathname === '/api/messages') {
         const channel = url.searchParams.get('channel') ?? 'general';
         if (!board.channel(channel)) return send(res, 404, JSON.stringify({ error: `no channel #${channel}` }));
-        const limit = Math.min(Number(url.searchParams.get('limit') ?? 200) || 200, 500);
+        // Anything not a positive count is the default, not one message (deepseek's re-verify).
+        const asked = Math.floor(Number(url.searchParams.get('limit') ?? 200));
+        const limit = Math.min(asked > 0 ? asked : 200, 500);
         return send(res, 200, JSON.stringify(board.recent(limit, channel).map(message)));
       }
       if (url.pathname.startsWith('/notes/')) {

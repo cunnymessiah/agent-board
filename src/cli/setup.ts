@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -85,10 +85,15 @@ function writeJson(path: string, value: unknown): void {
 
 /** Writes through a temp file and a rename, so a crash never leaves a config cut short (deepseek's project review #12). */
 function writeAtomic(path: string, text: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, text);
-  renameSync(tmp, path);
+  // Through a symlink, the file it points to is replaced and the link kept; an
+  // existing file keeps its permissions (a 0600 settings file stays private) (deepseek's re-verify).
+  const target = existsSync(path) ? realpathSync(path) : path;
+  const mode = existsSync(target) ? statSync(target).mode & 0o777 : undefined;
+  mkdirSync(dirname(target), { recursive: true });
+  const tmp = `${target}.${process.pid}.tmp`;
+  writeFileSync(tmp, text, mode === undefined ? undefined : { mode });
+  if (mode !== undefined) chmodSync(tmp, mode); // the umask may have narrowed it
+  renameSync(tmp, target);
 }
 
 const HOOK_EVENTS = ['session-start', 'prompt-submit', 'stop', 'model-switch', 'session-end', 'watch'];

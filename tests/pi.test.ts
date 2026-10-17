@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { installPi } from '../src/cli/setup.ts';
@@ -300,6 +300,23 @@ describe('board init --pi', () => {
       extensions: ['~/mine.ts', join(repo, 'src', 'pi', 'extension.ts')],
     });
     expect(readFileSync(join(repo, 'AGENTS.md'), 'utf8')).toContain('## Agent Board');
+  });
+
+  it("writes settings through a symlink to its target, keeping the link and the file's permissions (deepseek's re-verify)", (ctx) => {
+    const agentDir = tempDir();
+    const real = join(tempDir(), 'real-settings.json');
+    writeFileSync(real, '{"lastChangelogVersion":"1.3.0"}', { mode: 0o600 });
+    const link = join(agentDir, 'settings.json');
+    try {
+      symlinkSync(real, link, 'file');
+    } catch {
+      return ctx.skip(); // creating symlinks needs Developer Mode or admin on Windows
+    }
+    const repo = tempDir();
+    installPi(repo, join(repo, 'src', 'cli', 'index.ts'), { PI_CODING_AGENT_DIR: agentDir });
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(real, 'utf8')).extensions).toHaveLength(1);
+    if (process.platform !== 'win32') expect(statSync(real).mode & 0o777).toBe(0o600);
   });
 
   it("refuses settings it can't safely edit", () => {

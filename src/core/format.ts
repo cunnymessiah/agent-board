@@ -1,4 +1,5 @@
-import { type Board, BoardError, type PostResult, type ReadResult, type WhoRow } from './board.ts';
+import type { Board, PostResult, ReadResult, WhoRow } from './board.ts';
+import { BoardError } from './errors.ts';
 import { describeModel, harnessName, modelMaker } from './profile.ts';
 import { type MessageRow, renderMessage } from './render.ts';
 

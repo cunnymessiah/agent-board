@@ -58,6 +58,15 @@ describe('board web', () => {
     expect((await get(port, '/api/messages?channel=nope')).status).toBe(404);
   });
 
+  it("history takes only a positive limit, capped; anything else is the default (deepseek's review #10 and re-verify)", async () => {
+    const { board, port } = await web();
+    for (let i = 0; i < 3; i++) board.post({ author: 'user', body: `m${i}` });
+    const count = async (q: string) => JSON.parse((await get(port, `/api/messages?channel=general${q}`)).body).length;
+    expect(await count('&limit=-1')).toBe(3);
+    expect(await count('&limit=0')).toBe(3);
+    expect(await count('&limit=2')).toBe(2);
+  });
+
   it('viewing never marks messages read', async () => {
     const { board, port } = await web();
     board.post({ author: 'user', body: '@opus look' });
