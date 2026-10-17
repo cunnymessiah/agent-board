@@ -38,7 +38,13 @@ class FakeAgent implements DshAgent {
 }
 
 /** The slice of a dsh host the plugin uses: events, the tool registry, the agent registry. */
-function host(pollMs = 10, agents = new Map<string, FakeAgent>()) {
+/**
+ * `saved`: the sessions on disk this host can load (id → directory), as dsh's
+ * session store would; omit it for a host without `agents.resume`.
+ */
+function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsFile?: string; saved?: Map<string, string> } = {}) {
+  const roomsFile = opts.roomsFile ?? join(tempDir(), 'rooms.json');
+  const resumed: string[] = [];
   const listeners = new Map<string, ((...args: any[]) => unknown)[]>();
   const tools = new Map<string, DshToolDefinition>();
   const disposers: (() => void)[] = [];
@@ -56,10 +62,24 @@ function host(pollMs = 10, agents = new Map<string, FakeAgent>()) {
         return () => tools.delete(def.name);
       },
     },
-    agents: { get: (id) => agents.get(id), list: () => [...agents.values()] },
+    agents: {
+      get: (id) => agents.get(id),
+      list: () => [...agents.values()],
+      ...(opts.saved && {
+        async resume({ resumeSessionId }: { resumeSessionId: string }) {
+          const cwd = opts.saved!.get(resumeSessionId);
+          if (cwd === undefined) throw new Error(`no saved session ${resumeSessionId}`);
+          if (agents.has(resumeSessionId)) throw new Error(`agent "${resumeSessionId}" is already registered`);
+          const agent = new FakeAgent(resumeSessionId, cwd);
+          agents.set(resumeSessionId, agent);
+          resumed.push(resumeSessionId);
+          return { agent };
+        },
+      }),
+    },
     logger: { info: (...a) => logs.push(a.join(' ')), warn: (...a) => logs.push('WARN ' + a.join(' ')) },
   };
-  apply(ctx, { pollMs });
+  apply(ctx, { pollMs, roomsFile });
   const emit = (event: string, payload: unknown) => {
     for (const l of listeners.get(event) ?? []) l(payload);
   };
@@ -68,6 +88,8 @@ function host(pollMs = 10, agents = new Map<string, FakeAgent>()) {
     agents,
     logs,
     emit,
+    roomsFile,
+    resumed,
     dispose: () => disposers.forEach((d) => d()),
     /** The agent loop sending one model request: the waterfall's resolved route. */
     async request(agent: FakeAgent, model = 'deepseek-v4', turn = 1) {
@@ -98,6 +120,20 @@ const until = async (cond: () => boolean, ms = 2000) => {
     await new Promise((r) => setTimeout(r, 10));
   }
 };
+
+/** A pid no process has: the dsh host that exited. */
+const DEAD_PID = 0x7ffffff0;
+
+/**
+ * Makes the sessions this test process hosted look like an exited dsh host's:
+ * their pids and the unload's note move to a pid nobody has.
+ */
+function hostExited(board: Board, pid: number): void {
+  board.db.prepare('UPDATE sessions SET harness_pid = ?, mcp_pid = ? WHERE harness_pid = ?').run(pid, pid, process.pid);
+  const noted = board.getMeta(`dsh-suspended:${process.pid}`);
+  board.setMeta(`dsh-suspended:${process.pid}`, null);
+  if (noted) board.setMeta(`dsh-suspended:${pid}`, noted);
+}
 
 async function withHost(fn: (ctx: ReturnType<typeof setup>) => Promise<void>) {
   const ctx = setup();
@@ -305,6 +341,83 @@ describe('dsh plugin', () => {
       a.status = 'idle';
       h.emit('agent/status', { agent: a, status: 'idle' });
       expect(board.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['ses_b', 'deepseek']]);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
+  it('after dsh restarts, a mention loads the session that was live and wakes it; one the user closed stays closed', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    let h = host(10, undefined, { roomsFile });
+    try {
+      const a = h.agent('ses_a', dir);
+      const k = h.agent('ses_k', dir);
+      await h.request(a);
+      await h.request(k, 'kimi-k3');
+      h.emit('agent/disposed', { agent: k }); // the user closed this one
+      h.agents.delete('ses_k');
+      expect(JSON.parse(readFileSync(roomsFile, 'utf8'))).toEqual([board.room.root]);
+      h.dispose(); // dsh quits
+      hostExited(board, DEAD_PID);
+      // A fresh dsh: nothing loaded, only the sessions on disk.
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir], ['ses_k', dir]]) });
+      board.post({ author: 'user', body: '@deepseek you there? @kimi too' });
+      await until(() => h.agents.get('ses_a')?.followups.length === 1);
+      expect(h.resumed).toEqual(['ses_a']);
+      expect(board.session('ses_a')).toMatchObject({ handle: 'deepseek', state: 'working', mcp_pid: process.pid });
+      expect(board.getMeta(`dsh-suspended:${DEAD_PID}`)).toBeNull();
+      await new Promise((r) => setTimeout(r, 60));
+      expect(h.resumed).toEqual(['ses_a']); // kimi's was closed by the user: left alone
+      expect(board.claimableCount('kimi')).toBe(1);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
+  it('after a restart, loads only the newest session of a handle, and gives up on one that fails to load', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    let h = host(10, undefined, { roomsFile });
+    try {
+      const old = h.agent('ses_old', dir);
+      await h.request(old);
+      h.emit('agent/status', { agent: old, status: 'idle' });
+      const recent = h.agent('ses_new', dir);
+      await h.request(recent); // takes the handle; the old one goes offline
+      h.dispose();
+      hostExited(board, DEAD_PID);
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_old', dir]]) }); // the newest can't be loaded
+      board.post({ author: 'user', body: '@deepseek ping' });
+      await until(() => h.logs.some((l) => l.includes("loading @deepseek's session ses_new failed")));
+      await new Promise((r) => setTimeout(r, 60));
+      expect(h.resumed).toEqual([]); // not the older one instead, and not retried
+      expect(h.logs.filter((l) => l.includes('failed')).length).toBe(1);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
+  it('after a restart, a session the user has opened but not used yet just rejoins for a mention', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    let h = host(10, undefined, { roomsFile });
+    try {
+      await h.request(h.agent('ses_a', dir));
+      h.dispose();
+      hostExited(board, DEAD_PID);
+      const agents = new Map<string, FakeAgent>();
+      h = host(10, agents, { roomsFile, saved: new Map([['ses_a', dir]]) });
+      const a = h.agent('ses_a', dir); // open in the window
+      board.post({ author: 'user', body: '@deepseek ping' });
+      await until(() => a.followups.length === 1);
+      expect(h.resumed).toEqual([]);
     } finally {
       h.dispose();
       board.close();

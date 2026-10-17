@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { Board, BoardError, NoRoomError, type WakeItem, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { Board, BoardError, NoRoomError, type SessionRow, type WakeItem, pidAlive, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
 import { retirePeers } from '../mcp/opencode-session.ts';
 import { SUBAGENT_REFUSAL, TOOLS, channelAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 
@@ -58,13 +61,47 @@ export interface DshContext {
   on(event: string, listener: (...args: any[]) => unknown): unknown;
   effect(execute: () => () => void, label?: string): unknown;
   tools: { register(definition: DshToolDefinition): () => void };
-  agents: { get(id: string): DshAgent | undefined; list(): DshAgent[] };
+  agents: {
+    get(id: string): DshAgent | undefined;
+    list(): DshAgent[];
+    /** Loads a persisted session into this host and starts its agent, owned by the caller (us). */
+    resume?(options: { resumeSessionId: string }): Promise<{ agent: DshAgent }>;
+  };
   logger: { info(...args: unknown[]): void; warn(...args: unknown[]): void };
 }
 
 export interface Config {
   /** How often to look for mentions to deliver, in ms. */
   pollMs?: number;
+  /** The list of boards this plugin's sessions have been on. Default: `$DSH_HOME/agent-board-rooms.json`. */
+  roomsFile?: string;
+}
+
+/**
+ * The boards this plugin's sessions have joined, kept outside any one board so
+ * a freshly started dsh knows where to look for mentions of sessions it hasn't
+ * loaded yet.
+ */
+function defaultRoomsFile(): string {
+  return join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'agent-board-rooms.json');
+}
+
+function readRooms(file: string): string[] {
+  try {
+    const v: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function addRoom(file: string, root: string): void {
+  const rooms = readRooms(file);
+  if (rooms.includes(root)) return;
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify([...rooms, root], null, 2)}\n`);
+  renameSync(tmp, file);
 }
 
 /** A subagent's session: it reports to its main agent, which posts. */
@@ -116,6 +153,18 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     return agent.session.header.cwd ?? null;
   }
 
+  /** The board of a directory, opened once; NoRoomError when it has none. */
+  function openBoard(dir: string): Board {
+    const room = resolveRoom(dir, process.env, { create: 'never' });
+    let board = boards.get(room.root);
+    if (!board) {
+      board = Board.open(room);
+      board.registerProcess('mcp');
+      boards.set(room.root, board);
+    }
+    return board;
+  }
+
   function boardFor(agent: DshAgent): Board | null {
     const cached = rooms.get(agent.id);
     if (cached && (cached.board || Date.now() - cached.at < 30_000)) return cached.board;
@@ -123,19 +172,22 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     const cwd = cwdOf(agent);
     if (cwd) {
       try {
-        const room = resolveRoom(cwd, process.env, { create: 'never' });
-        board = boards.get(room.root) ?? null;
-        if (!board) {
-          board = Board.open(room);
-          board.registerProcess('mcp');
-          boards.set(room.root, board);
-        }
+        board = openBoard(cwd);
       } catch (e) {
         if (!(e instanceof NoRoomError)) ctx.logger.warn(`agent-board: no board for ${cwd}: ${(e as Error).message}`);
       }
     }
     rooms.set(agent.id, { board, at: Date.now() });
     return board;
+  }
+
+  const roomsFile = config.roomsFile ?? defaultRoomsFile();
+  /** Boards already in the rooms file, so joining doesn't read it every turn. */
+  const listed = new Set<string>();
+  function listRoom(b: Board): void {
+    if (listed.has(b.room.root)) return;
+    guard('listing the board', () => addRoom(roomsFile, b.room.root));
+    listed.add(b.room.root);
   }
 
   /**
@@ -149,6 +201,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     const cwd = cwdOf(agent);
     // Only a session that is running too keeps its handle; this one is the newest in use.
     const keep = (peerId: string) => ctx.agents.get(peerId)?.status === 'running';
+    listRoom(b);
     b.tx(() => {
       retirePeers(b, id, b.handleMap.handleFor(model), cwd, keep, HARNESS);
       const existing = b.session(id);
@@ -267,10 +320,80 @@ export function apply(ctx: DshContext, config: Config = {}): void {
 
   // --- delivery -------------------------------------------------------------
 
+  /** Sessions being loaded for a wake, so none is loaded twice; ones that failed, not tried again in this host. */
+  const resuming = new Set<string>();
+  const unresumable = new Set<string>();
+
+  /** Whether a session was on the board when its host exited: noted by that host's unload, or left live by a crash. */
+  function liveAtExit(b: Board, r: SessionRow): boolean {
+    if (r.state !== 'offline') return true;
+    const noted = r.harness_pid === null ? null : b.getMeta(suspendedKey(r.harness_pid));
+    return !!noted && (JSON.parse(noted) as string[]).includes(r.session_id);
+  }
+
+  /** Drops a session from its old host's note once it is back. */
+  function unnote(b: Board, r: SessionRow): void {
+    if (r.harness_pid === null) return;
+    const key = suspendedKey(r.harness_pid);
+    const rest = (JSON.parse(b.getMeta(key) ?? '[]') as string[]).filter((id) => id !== r.session_id);
+    b.setMeta(key, rest.length ? JSON.stringify(rest) : null);
+  }
+
+  /**
+   * Mentions for sessions an earlier dsh host had live and this one hasn't
+   * loaded (dsh restarted): the session is loaded here, as if the user had
+   * opened it, and then woken as usual. Only the newest session of each handle,
+   * only if it was live when its host exited (never one the user closed), and
+   * only while no live session holds the handle. One already open here but not
+   * used yet just rejoins.
+   */
+  function wakeCold(b: Board): void {
+    const live = new Set(b.liveSessions().map((r) => r.handle));
+    const newest = new Map<string, SessionRow>();
+    for (const r of b.sessions()) {
+      if (r.harness !== HARNESS || live.has(r.handle)) continue;
+      const cur = newest.get(r.handle);
+      // Changed last, or, changed in the same instant, started last.
+      if (!cur || r.updated > cur.updated || (r.updated === cur.updated && r.started >= cur.started)) newest.set(r.handle, r);
+    }
+    for (const r of newest.values()) {
+      const id = r.session_id;
+      if (!r.model || resuming.has(id) || unresumable.has(id) || !b.claimableCount(r.handle)) continue;
+      // Its host still runs (this one, or another dsh): that host delivers, or the session was closed there.
+      if (r.harness_pid === null || r.harness_pid === process.pid || pidAlive(r.harness_pid)) continue;
+      if (!liveAtExit(b, r)) continue;
+      const model = r.model;
+      const open = ctx.agents.get(id);
+      if (open) {
+        use(open, model, r.provider);
+        unnote(b, r);
+        continue;
+      }
+      if (!ctx.agents.resume) return;
+      resuming.add(id);
+      ctx.logger.info(`agent-board: loading @${r.handle}'s session ${id} for a mention`);
+      ctx.agents
+        .resume({ resumeSessionId: id })
+        .then(
+          ({ agent }) =>
+            guard('waking a closed session', () => {
+              use(agent, model, r.provider);
+              unnote(b, r);
+            }),
+          (e) => {
+            unresumable.add(id);
+            ctx.logger.warn(`agent-board: loading @${r.handle}'s session ${id} failed: ${(e as Error).message}`);
+          },
+        )
+        .finally(() => resuming.delete(id));
+    }
+  }
+
   /** Mentions for this host's sessions: a follow-up turn when idle, steering into a running one. */
   function deliver(): void {
     for (const b of boards.values()) {
       if (b.paused) continue;
+      guard('waking a closed session', () => wakeCold(b));
       const byHandle = new Map<string, ReturnType<Board['liveSessions']>[number]>();
       for (const r of b.liveSessions()) {
         if (r.harness !== HARNESS || r.mcp_pid !== process.pid) continue;
@@ -387,6 +510,16 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     }
   }
   adopt();
+  // The boards earlier hosts' sessions were on, watched for mentions of those not loaded yet.
+  for (const root of readRooms(roomsFile)) {
+    guard('opening a listed board', () => {
+      try {
+        listed.add(openBoard(root).room.root);
+      } catch (e) {
+        if (!(e instanceof NoRoomError)) throw e;
+      }
+    });
+  }
 
   // --- tools ----------------------------------------------------------------
 
