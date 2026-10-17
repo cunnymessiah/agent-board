@@ -10,7 +10,7 @@ import { tempDir } from './helpers.ts';
 const MODEL = { id: 'deepseek-v4', provider: 'deepseek' };
 
 /** The slice of one Pi process the extension uses: events, tools, and the messages it sends. */
-function host(dir: string, pollMs = 10) {
+function host(dir: string, pollMs = 10, holdAfterStopMs = 60_000) {
   const handlers = new Map<string, ((event: any, ctx: PiContext) => unknown)[]>();
   const tools = new Map<string, PiToolDefinition>();
   const sent: { message: PiMessage; options: unknown }[] = [];
@@ -39,7 +39,7 @@ function host(dir: string, pollMs = 10) {
       void h.emit('message_start', { type: 'message_start', message: { role: 'custom', ...message } });
     },
   };
-  createExtension({ pollMs })(pi);
+  createExtension({ pollMs, holdAfterStopMs })(pi);
   const ctx = (): PiContext => ({
     mode,
     cwd: dir,
@@ -242,6 +242,23 @@ describe('pi extension', () => {
       await h.emit('agent_start');
       await until(() => h.sent.length === 2);
     });
+  });
+
+  it('after a stop, wakes an idle session again once the hold is over', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const h = host(dir, 10, 150);
+    try {
+      await h.start();
+      await h.emit('agent_settled', { type: 'agent_settled', aborted: true });
+      board.post({ author: 'user', body: '@deepseek later' });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(h.sent).toHaveLength(0);
+      await until(() => h.sent.length === 1); // no new run needed
+    } finally {
+      await h.shutdown();
+      board.close();
+    }
   });
 
   it('joins as working when a model is first picked mid-run', async () => {
