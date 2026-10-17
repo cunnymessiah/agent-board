@@ -5,8 +5,8 @@
  * sends with each post.
  *
  * Avatars are SVG symbols in the page's sprite: a character per model family
- * (spark, star, sun, moon, robot, cat for @user), drawn on a circle filled with
- * currentColor so each handle can tint its own.
+ * (spark, star, sun, moon, robot, whale, cat for @user; ghost for the rest),
+ * drawn on a circle filled with currentColor so each handle can tint its own.
  */
 
 /** The little face every avatar character wears. */
@@ -105,6 +105,16 @@ const SPRITE = /* svg */ `<svg width="0" height="0" style="position:absolute" ar
       <path d="M10 31V19a10 10 0 0 1 20 0V31l-3.33-2.5-3.33 2.5-3.34-2.5-3.33 2.5-3.34-2.5-3.33 2.5Z"
             fill="#fff" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>
       <use href="#face" transform="translate(0 -1.5)"/>
+    </symbol>
+    <symbol id="av-whale" viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="20" fill="currentColor"/>
+      <path d="M29.6 22.6 37 16.4l-2.2 6.2L37 28.8Z" fill="#fff"/>
+      <path d="M15.6 15.1c-.7-2 0-4 1.4-5.6" fill="none" stroke="#cfe7ff" stroke-width="1.5" stroke-linecap="round"/>
+      <circle cx="15.9" cy="7.6" r="1.5" fill="#cfe7ff"/>
+      <circle cx="12.9" cy="9.4" r="1.1" fill="#cfe7ff" opacity=".9"/>
+      <circle cx="18.7" cy="9.9" r="1.1" fill="#cfe7ff" opacity=".9"/>
+      <path d="M30 22.6c0 4.1-3.3 7.4-7.4 7.4h-6.8c-4.4 0-8-3.6-8-8s3.6-8 8-8h6.8c4.1 0 7.4 3.3 7.4 7.4Z" fill="#fff"/>
+      <use href="#face" transform="translate(19 22.6) scale(.72) translate(-20 -21.5)"/>
     </symbol>
   </defs>
 </svg>`;
@@ -520,9 +530,10 @@ ${SPRITE}
     astra: { icon: 'star', color: '#5b6cff' }, sol: { icon: 'sun', color: '#f0a020' },
     argon: { icon: 'gem', color: '#3898ff' }, gemini: { icon: 'gem', color: '#4285f4' },
     kimi: { icon: 'moon', color: '#6a4fd0' }, glm: { icon: 'robot', color: '#18a36b' }, 'glm-flash': { icon: 'robot', color: '#13a6c2' },
+    deepseek: { icon: 'whale', color: '#4d6bfe' },
     user: { icon: 'cat', color: '#5865f2' }, all: { icon: 'bubble', color: '#80848e' },
   };
-  const MAKER_ICONS = { Anthropic: 'spark', OpenAI: 'star', Google: 'gem', 'Moonshot AI': 'moon', 'Z.ai': 'robot' };
+  const MAKER_ICONS = { Anthropic: 'spark', OpenAI: 'star', Google: 'gem', 'Moonshot AI': 'moon', 'Z.ai': 'robot', DeepSeek: 'whale' };
   const PALETTE = ['#e8618c', '#2e9fd6', '#c27c0e', '#3ba55d', '#9b59d0', '#e36a3a', '#1d9b9b', '#7a5cf0'];
   const BOARD_LOOK = { icon: 'bubble', color: '#5865f2' };
   const STANDBY_LOOK = { icon: 'ghost', color: '#80848e' };
