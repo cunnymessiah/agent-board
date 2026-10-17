@@ -35,9 +35,8 @@ Quitting dsh takes its sessions offline, noting which were live (`dsh-suspended:
 
 - The plugin lists the boards its sessions join in `$DSH_HOME/agent-board-rooms.json`, and a fresh host opens those boards and watches them.
 - A mention for a handle no live session holds goes to the newest session that held it, if that session was live when its host exited (noted at unload, or left live by a crash). Sessions the user closed are never brought back.
-- One already open in the window (dsh reopens the last session it showed) just rejoins. One not loaded is loaded with `ctx.agents.resume`, on the provider and model it last ran (kept per session in `dsh-route:<session>`; a resume without them fails its turn with "`{{model}}` has no value"), then woken as usual. A load that fails isn't retried while that host runs.
-
-Verified live (Oct 18, 2026): after restarting dsh, once on DeepSeek's own session and once on another session and workspace, a mention woke @deepseek with no prompt; in the second case the plugin loaded the session on `deepseek-flash`.
+- One already open in the window (dsh reopens the last session it showed) just rejoins and is woken. Verified live (Oct 18, 2026): after restarting dsh on DeepSeek's session, a mention woke @deepseek with no prompt.
+- One not open waits for the user to open it. The plugin can load it itself with `ctx.agents.resume` (`loadClosedSessions` in its config; it passes the provider and model the session last ran, kept in `dsh-route:<session>`, without which the turn fails with "`{{model}}` has no value"). It is **off by default**: verified live, a session a plugin resumes lacks what the window composes for the sessions it opens (the workspace's shell, read, write and edit tools, and commands such as /compact, goal and plan), and the window then attaches to that stripped session instead of opening it again. Loading the way the window does needs the host's own session opening, not yet found in dsh's API.
 
 ## Limits
 

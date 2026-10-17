@@ -75,6 +75,12 @@ export interface Config {
   pollMs?: number;
   /** The list of boards this plugin's sessions have been on. Default: `$DSH_HOME/agent-board-rooms.json`. */
   roomsFile?: string;
+  /**
+   * Load a closed session (not open after a dsh restart) for a mention, with
+   * `ctx.agents.resume`. Off by default: such a session lacks the workspace's
+   * tools and commands the window gives the sessions it opens.
+   */
+  loadClosedSessions?: boolean;
 }
 
 /**
@@ -383,7 +389,11 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         unnote(b, r);
         continue;
       }
-      if (!ctx.agents.resume) return;
+      // Off unless configured: a session a plugin resumes misses what the window
+      // composes when it opens one (the workspace's shell, file and edit tools,
+      // and commands like /compact), and the window then attaches to that
+      // stripped session rather than open it again (verified live, Oct 18).
+      if (!config.loadClosedSessions || !ctx.agents.resume) return;
       // The model it last ran on, as the window passes when it opens a session.
       const route = JSON.parse(b.getMeta(routeKey(id)) ?? 'null') as { provider: string; model: string } | null;
       const agentOptions = route ?? (r.provider ? { provider: r.provider, model } : undefined);

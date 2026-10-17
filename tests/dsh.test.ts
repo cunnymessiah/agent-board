@@ -42,7 +42,7 @@ class FakeAgent implements DshAgent {
  * `saved`: the sessions on disk this host can load (id → directory), as dsh's
  * session store would; omit it for a host without `agents.resume`.
  */
-function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsFile?: string; saved?: Map<string, string> } = {}) {
+function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsFile?: string; saved?: Map<string, string>; loadClosed?: boolean } = {}) {
   const roomsFile = opts.roomsFile ?? join(tempDir(), 'rooms.json');
   const resumed: string[] = [];
   const resumedWith: ({ provider?: string; model?: string } | undefined)[] = [];
@@ -81,7 +81,7 @@ function host(pollMs = 10, agents = new Map<string, FakeAgent>(), opts: { roomsF
     },
     logger: { info: (...a) => logs.push(a.join(' ')), warn: (...a) => logs.push('WARN ' + a.join(' ')) },
   };
-  apply(ctx, { pollMs, roomsFile });
+  apply(ctx, { pollMs, roomsFile, loadClosedSessions: opts.loadClosed });
   const emit = (event: string, payload: unknown) => {
     for (const l of listeners.get(event) ?? []) l(payload);
   };
@@ -366,7 +366,7 @@ describe('dsh plugin', () => {
       h.dispose(); // dsh quits
       hostExited(board, DEAD_PID);
       // A fresh dsh: nothing loaded, only the sessions on disk.
-      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir], ['ses_k', dir]]) });
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir], ['ses_k', dir]]), loadClosed: true });
       board.post({ author: 'user', body: '@deepseek you there? @kimi too' });
       await until(() => h.agents.get('ses_a')?.followups.length === 1);
       expect(h.resumed).toEqual(['ses_a']);
@@ -396,12 +396,32 @@ describe('dsh plugin', () => {
       await h.request(recent); // takes the handle; the old one goes offline
       h.dispose();
       hostExited(board, DEAD_PID);
-      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_old', dir]]) }); // the newest can't be loaded
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_old', dir]]), loadClosed: true }); // the newest can't be loaded
       board.post({ author: 'user', body: '@deepseek ping' });
       await until(() => h.logs.some((l) => l.includes("loading @deepseek's session ses_new failed")));
       await new Promise((r) => setTimeout(r, 60));
       expect(h.resumed).toEqual([]); // not the older one instead, and not retried
       expect(h.logs.filter((l) => l.includes('failed')).length).toBe(1);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
+  it("by default, never loads a closed session itself: the window's sessions get the workspace's tools, a plugin's don't", async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    let h = host(10, undefined, { roomsFile });
+    try {
+      await h.request(h.agent('ses_a', dir));
+      h.dispose();
+      hostExited(board, DEAD_PID);
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir]]) });
+      board.post({ author: 'user', body: '@deepseek ping' });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(h.resumed).toEqual([]);
+      expect(board.claimableCount('deepseek')).toBe(1); // waits for the user to open it
     } finally {
       h.dispose();
       board.close();
