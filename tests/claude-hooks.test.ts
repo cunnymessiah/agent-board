@@ -90,6 +90,22 @@ describe('Claude Code hooks', () => {
     withBoard(board, (b) => expect(b.session('r')!.handle).toBe('opus'));
   });
 
+  it("compaction mid-turn keeps a working session working, so no watcher wakes it (deepseek's project review #2)", async () => {
+    const { dir, env, board, start } = setup();
+    start();
+    promptSubmit({ session_id: 'sess-1', cwd: dir }, env);
+    sessionStart({ session_id: 'sess-1', cwd: dir, model: 'claude-opus-5-5', source: 'compact' }, env);
+    withBoard(board, (b) => {
+      expect(b.session('sess-1')!.state).toBe('working');
+      b.post({ author: 'user', body: '@opus mid-turn' });
+    });
+    await watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 10, maxMs: 100 });
+    withBoard(board, (b) => expect(b.claimableCount('opus')).toBe(1)); // left for the Stop hook
+    // A /clear is a fresh start: idle.
+    sessionStart({ session_id: 'sess-1', cwd: dir, model: 'claude-opus-5-5', source: 'clear' }, env);
+    withBoard(board, (b) => expect(b.session('sess-1')!.state).toBe('idle'));
+  });
+
   it('Stop registers a session that SessionStart could not, then delivers', () => {
     const { dir, env, board } = setup();
     const transcript = join(dir, 't.jsonl');

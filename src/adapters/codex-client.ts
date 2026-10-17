@@ -31,10 +31,12 @@ export class CodexClient extends EventEmitter {
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   closed = false;
   private readonly codexBin: string;
+  private readonly upgradeTimeoutMs: number;
 
-  constructor(codexBin = process.env.BOARD_CODEX_BIN || 'codex') {
+  constructor(codexBin = process.env.BOARD_CODEX_BIN || 'codex', opts: { upgradeTimeoutMs?: number } = {}) {
     super();
     this.codexBin = codexBin;
+    this.upgradeTimeoutMs = opts.upgradeTimeoutMs ?? 20_000;
   }
 
   async connect(clientName = 'agent-board', version = '0.1.0'): Promise<unknown> {
@@ -55,7 +57,23 @@ export class CodexClient extends EventEmitter {
       'GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
         `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
     );
-    await upgraded;
+    // A proxy that starts but never answers the upgrade would hang the waker or a
+    // board tool call; give up as a request does (deepseek's project review).
+    let upgradeTimer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      upgradeTimer = setTimeout(
+        () => reject(new Error(`codex app-server proxy did not upgrade the connection in ${this.upgradeTimeoutMs / 1000} s`)),
+        this.upgradeTimeoutMs,
+      );
+    });
+    try {
+      await Promise.race([upgraded, timedOut]);
+    } catch (e) {
+      this.close();
+      throw e;
+    } finally {
+      clearTimeout(upgradeTimer);
+    }
     const init = await this.request('initialize', {
       clientInfo: { name: clientName, title: 'Agent Board', version },
       capabilities: { experimentalApi: true },

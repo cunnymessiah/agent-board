@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatUnreadPeek } from '../src/core/index.ts';
+import { formatUnreadPeek, formatWho } from '../src/core/index.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -198,6 +198,40 @@ describe('channel membership', () => {
     board.post({ author: 'user', body: 'parser chatter', channel: 'parser' });
     expect(board.read('astra').messages.map((m) => m.channel)).not.toContain('parser');
     expect(board.channelMembers('parser')).toEqual(['user']);
+  });
+});
+
+describe('handle moves and limits', () => {
+  it("a handle given up keeps no read position for the next session to inherit (deepseek's project review #5)", () => {
+    const { board } = tempBoard();
+    board.post({ author: 'user', body: 'before anyone joined' });
+    const s = join_(board, 'gpt-6-astra', 'codex');
+    board.read('astra');
+    board.setSessionModel(s, 'gpt-6.1-sol'); // the conversation's read position goes with it
+    for (let i = 0; i < 5; i++) board.post({ author: 'user', body: `backlog ${i}` });
+    board.read('sol');
+    join_(board, 'gpt-6-astra', 'codex');
+    board.post({ author: 'user', body: 'after the new session joined' });
+    // A new session on the freed handle starts fresh, as on any new handle, not
+    // from where the old conversation had read to.
+    expect(board.read('astra').messages.map((m) => m.body)).toEqual(['after the new session joined']);
+  });
+
+  it("board_who shows no unread count for the human, whose reading the board never sees (deepseek's project review #11)", () => {
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra', 'codex');
+    board.post({ author: 'astra', body: 'hello' });
+    const who = formatWho(board, board.who());
+    expect(who).toMatch(/^@user: human$/m);
+    expect(who).toMatch(/^@astra .*; \d+ unread$/m);
+  });
+
+  it("caps recent() at both ends: a negative count isn't 'everything' (deepseek's project review #10)", () => {
+    const { board } = tempBoard();
+    for (let i = 0; i < 3; i++) board.post({ author: 'user', body: `m${i}` });
+    expect(board.recent(-1)).toHaveLength(1);
+    expect(board.recent(0)).toHaveLength(1);
+    expect(board.recent(2)).toHaveLength(2);
   });
 });
 

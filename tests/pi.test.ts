@@ -311,5 +311,10 @@ describe('board init --pi', () => {
     const odd = tempDir();
     writeFileSync(join(odd, 'settings.json'), '{"extensions": "x"}');
     expect(() => installPi(repo, entry, { PI_CODING_AGENT_DIR: odd })).toThrow(/isn't a list/);
+    for (const text of ['[]', 'null']) {
+      const notObject = tempDir();
+      writeFileSync(join(notObject, 'settings.json'), text);
+      expect(() => installPi(repo, entry, { PI_CODING_AGENT_DIR: notObject })).toThrow(/isn't a JSON object of settings/);
+    }
   });
 });

@@ -89,6 +89,9 @@ export function wakeMessage(handle: string, items: WakeItem[]): PiMessage {
 
 export function createExtension(config: Config = {}) {
   return function boardExtension(pi: PiAPI): void {
+    // Fingerprint the code as it loads, not at the first join, so code changed on
+    // disk in between shows as old (deepseek's project review).
+    startupCode();
     const pollMs = config.pollMs ?? 1000;
     const holdAfterStopMs = config.holdAfterStopMs ?? 60_000;
     /** This process's current session on its board; null outside a board or before it starts. */

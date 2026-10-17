@@ -40,8 +40,7 @@ export function upsertBlock(path: string, block: string = INSTRUCTION_BLOCK): vo
   let next: string;
   if (start >= 0) next = current.slice(0, start) + block + current.slice(end + BLOCK_END.length);
   else next = current ? `${current.replace(/\s*$/, '')}${eol}${eol}${block}${eol}` : `${block}${eol}`;
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, next);
+  writeAtomic(path, next);
 }
 
 function installSkill(dir: string): string {
@@ -81,9 +80,14 @@ function section(obj: Record<string, any>, key: string, path: string): Record<st
 }
 
 function writeJson(path: string, value: unknown): void {
+  writeAtomic(path, JSON.stringify(value, null, 2) + '\n');
+}
+
+/** Writes through a temp file and a rename, so a crash never leaves a config cut short (deepseek's project review #12). */
+function writeAtomic(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n');
+  writeFileSync(tmp, text);
   renameSync(tmp, path);
 }
 
@@ -208,8 +212,7 @@ export function installDsh(root: string, entry: string = CLI_ENTRY, env: NodeJS.
   if (body === '[]') current = current.replace(/^\s*\[\]\s*$/m, '');
   else if (body && !body.startsWith('-')) throw new BoardError(`${path} isn't a YAML list of patch entries; add the agent-board row by hand:\n${block}`);
   const next = `${current.replace(/\s*$/, '')}${current.trim() ? eol + eol : ''}${block.replace(/\n/g, eol)}${eol}`;
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, next);
+  writeAtomic(path, next);
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
   return [path, skill, join(root, 'AGENTS.md')];
@@ -278,17 +281,22 @@ export function installPi(root: string, entry: string = CLI_ENTRY, env: NodeJS.P
   const path = join(piAgentDir(env), 'settings.json');
   let settings: Record<string, unknown> = {};
   if (existsSync(path)) {
+    let parsed: unknown;
     try {
-      settings = JSON.parse(readFileSync(path, 'utf8'));
+      parsed = JSON.parse(readFileSync(path, 'utf8'));
     } catch (e) {
       throw new BoardError(`${path} isn't valid JSON (${(e as Error).message}); fix it and rerun.`);
     }
+    // An array or null would lose the setting silently (deepseek's project review).
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new BoardError(`${path} isn't a JSON object of settings; add ${extension} to its "extensions" list by hand.`);
+    }
+    settings = parsed as Record<string, unknown>;
   }
   const list = settings.extensions ?? [];
   if (!Array.isArray(list)) throw new BoardError(`${path} has an "extensions" setting that isn't a list; add ${extension} to it by hand.`);
   if (!list.includes(extension)) settings.extensions = [...list, extension];
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
+  writeJson(path, settings);
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
   return [path, skill, join(root, 'AGENTS.md')];

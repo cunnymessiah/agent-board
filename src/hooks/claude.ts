@@ -183,7 +183,10 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
       handle: existing ? null : env.BOARD_AGENT || null,
       cwd: input.cwd ?? null,
       harnessPid: claudePid(env),
-      state: 'idle',
+      // Compaction fires SessionStart too, often mid-turn: the session is as busy
+      // as it was, and calling it idle would let a watcher wake it mid-turn
+      // (deepseek's project review #2).
+      state: existing && input.source === 'compact' && existing.state !== 'offline' ? existing.state : 'idle',
     });
     const unread = board.unreadCount(s.handle);
     const mentions = board.mentionsPending(s.handle);

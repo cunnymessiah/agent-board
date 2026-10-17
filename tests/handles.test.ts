@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Board, HandleMap, deriveHandle, normalizeModel, resolveRoom } from '../src/core/index.ts';
@@ -71,6 +71,19 @@ describe('first-open race on handles.json (astra recheck of kimi #4)', () => {
 });
 
 describe('HandleMap', () => {
+  it("refuses a hand-edited mapping to a reserved or invalid handle rather than give a session it (deepseek's project review #1)", () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    try {
+      writeFileSync(board.handleMap.path, JSON.stringify({ 'claude-opus-5-5': 'user', 'gpt-6-astra': 'Astra!' }));
+      expect(() => board.registerSession({ sessionId: 's1', harness: 'claude-code', model: 'claude-opus-5-5' })).toThrow(/maps claude-opus-5-5 to "user", which is reserved/);
+      expect(() => board.handleMap.handleFor('gpt-6-astra')).toThrow(/"astra!", which isn't a valid handle/);
+      expect(board.sessions()).toEqual([]);
+    } finally {
+      board.close();
+    }
+  });
+
   it('seeds defaults and adds new models automatically', () => {
     const map = new HandleMap(tempDir());
     map.ensure();

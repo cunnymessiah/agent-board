@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { initHarnesses } from '../src/cli/setup.ts';
@@ -59,6 +59,19 @@ describe('resolveRoom', () => {
     expect(linked.root).toBe(main.root);
     expect(linked.id).toBe(main.id);
     expect(main.root.toLowerCase()).toBe(repo.toLowerCase());
+  });
+
+  it("a separate or bare git dir that happens to be called .git holds the board itself, not its parent (deepseek's project review #4)", () => {
+    const base = tempDir();
+    const meta = join(base, 'backup', 'meta', '.git');
+    const work = join(base, 'work', 'repo');
+    mkdirSync(join(base, 'backup', 'meta'), { recursive: true });
+    execFileSync('git', ['init', '-q', '--separate-git-dir', meta, work]);
+    const separate = resolveRoom(work, {});
+    expect(separate.root.toLowerCase()).toBe(realpathSync(meta).toLowerCase());
+    const bare = join(base, 'webroot', '.git');
+    execFileSync('git', ['init', '-q', '--bare', bare]);
+    expect(resolveRoom(bare, {}).root.toLowerCase()).toBe(realpathSync(bare).toLowerCase());
   });
 
   it('board init in a linked worktree sets up that worktree, on the shared board (sol project review #4)', () => {

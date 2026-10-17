@@ -128,7 +128,17 @@ export class HandleMap {
   handleFor(model: string): string {
     const id = normalizeModel(model);
     const map = this.read();
-    if (map[id]) return map[id];
+    if (map[id]) {
+      // The file is edited by hand; a typo here must not make an agent @user or
+      // a handle the roster leaves out (deepseek's project review #1).
+      const h = map[id];
+      if (!HANDLE_RE.test(h) || RESERVED.has(h)) {
+        throw new Error(
+          `${this.path} maps ${id} to "${h}", which ${RESERVED.has(h) ? 'is reserved' : "isn't a valid handle (a-z, 0-9, _ and -, starting with a letter)"}. Fix it there.`,
+        );
+      }
+      return h;
+    }
     const taken = new Set(Object.values(map));
     const base = deriveHandle(id);
     let handle = [DEFAULT_HANDLES[id], base, tierHandle(id)].find((h) => h && !taken.has(h)) ?? base;

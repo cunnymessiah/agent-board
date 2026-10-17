@@ -202,6 +202,29 @@ describe('MCP server', () => {
     expect(await call(c, 'board_post', { body: 'after it came back' }, child)).toMatchObject({ isError: true, text: expect.stringMatching(/subagent's thread/) });
   });
 
+  it("a board_join made while the daemon was down gives way to the real thread, with the handle and its mentions (deepseek's project review #3)", async () => {
+    const dir = tempDir();
+    const down = join(tempDir(), 'down');
+    writeFileSync(down, '');
+    const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', FAKE_CODEX_DOWN: down, ...fakeDaemon([thread('main', null)]) });
+    const main = { 'x-codex-turn-metadata': { session_id: 'main', turn_id: 't' } };
+    expect((await call(c, 'board_join', { model: 'gpt-6-astra' }, main)).text).toMatch(/You are @astra/);
+    const open = () => Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    const x = open();
+    x.setPaused(true); // keep the mention unread to see where it goes
+    x.post({ author: 'user', body: '@astra over to you' });
+    x.close();
+    rmSync(down);
+    // The mention reaches the real thread (shown, so read, with its post).
+    expect((await call(c, 'board_post', { body: 'from the real thread' }, main)).text).toMatch(/astra: from the real thread[\s\S]*over to you/);
+    const y = open();
+    try {
+      expect(y.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['main', 'astra']]);
+    } finally {
+      y.close();
+    }
+  });
+
   it('a subagent call after startup discovery keeps the discovered parent; shutdown ends only a thread it still serves', async () => {
     const dir = tempDir();
     const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));

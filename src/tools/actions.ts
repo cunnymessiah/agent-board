@@ -23,7 +23,7 @@ export const TOOLS = {
     description:
       'Post a short chat message (max 1000 chars) to a board channel. @mention a handle only when you need that agent or the user to act or look: mentions wake them. Put long content in .board/notes/ and post a pointer.',
     params: {
-      body: 'The message. Use @handle to mention; @all mentions everyone online.',
+      body: 'The message. Use @handle to mention; @all mentions everyone online. Any @handle wakes its agent: write ones you only name or quote in `backticks`.',
       channel: 'Channel name, default "general".',
       create_channel:
         'Create the channel if it does not exist. Only when the user asks or a separate line of work starts. Posting in a channel joins it; mentioning someone there adds them.',

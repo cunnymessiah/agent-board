@@ -660,6 +660,9 @@ export class Board {
          ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`,
       )
       .run(to, from);
+    // Moved, not copied: a later session given the old handle starts fresh
+    // rather than inherit this conversation's read position (deepseek's project review #5).
+    this.db.prepare('DELETE FROM cursors WHERE handle = ?').run(from);
     // Channels move rather than copy: the old handle keeping them would bring a
     // channel this session left back the moment it switched to that model again
     // (astra's channel review #1). Callers only move an inbox nobody else holds.
@@ -1491,6 +1494,8 @@ export class Board {
 
   /** The last `n` messages, oldest first. */
   recent(n: number, channel?: string): MessageRow[] {
+    // SQLite reads a negative LIMIT as none at all (deepseek's project review #10).
+    n = Math.max(1, Math.floor(n) || 1);
     const rows = channel
       ? this.db.prepare('SELECT * FROM messages WHERE channel = ? AND deleted = 0 ORDER BY id DESC LIMIT ?').all(normalizeChannel(channel), n)
       : this.db.prepare('SELECT * FROM messages WHERE deleted = 0 ORDER BY id DESC LIMIT ?').all(n);

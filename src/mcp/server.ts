@@ -120,6 +120,17 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     discovered = null;
   }
 
+  /**
+   * The session board_join made while the Codex daemon couldn't say which thread
+   * this is: once the real thread is known it goes, or it would keep the handle
+   * (and its mentions) from the real one (deepseek's project review #3).
+   */
+  function dropProvisional(b: Board): boolean {
+    if (!b.session(identity.provisionalId)) return false;
+    b.deleteSession(identity.provisionalId);
+    return true;
+  }
+
   /** Whether each thread a call came from is a subagent's, as the daemon said; asked once per thread. */
   const subagentThreads = new Map<string, boolean>();
 
@@ -165,10 +176,11 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     // One whose board server died comes back through registerThread (argon's review #2).
     if (existing && existing.state !== 'offline' && b.isLive(existing)) {
       if (!fromDiscovery) dropWrongDiscovery(b, threadId);
+      if (dropProvisional(b)) b.reclaimHandle(threadId);
       if (existing.mcp_pid !== process.pid) b.linkMcp(threadId, process.pid);
       identity.sessionId = threadId;
       if (fromDiscovery) discovered = { id: threadId, created: false };
-      return existing.handle;
+      return b.session(threadId)?.handle ?? existing.handle;
     }
     const { DaemonCodexApi } = await import('../waker/index.ts');
     const { registerThread } = await import('./codex-session.ts');
@@ -180,6 +192,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       // which thread this server belongs to.
       if (thread.parentThreadId) throw new SubagentCall();
       if (!fromDiscovery) dropWrongDiscovery(b, threadId);
+      dropProvisional(b);
       const s = registerThread(b, thread, process.pid, process.ppid);
       if (!s) return null;
       identity.sessionId = s.session_id;

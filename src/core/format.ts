@@ -90,7 +90,8 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     }
     const maker = modelMaker(r.model);
     const model = r.model ? ` (${r.model}${maker ? `, ${maker}` : ''})` : '';
-    lines.push(`@${r.handle}${model}: ${status}; ${r.unread} unread`);
+    // The human reads in the web view, which marks nothing read: their count would only grow (deepseek's project review #11).
+    lines.push(`@${r.handle}${model}: ${status}${r.kind === 'human' ? '' : `; ${r.unread} unread`}`);
   }
   for (const s of board.standby()) {
     lines.push(`${standbyName(s.harness)} open since ${ago(s.since, now)}, waiting for its first prompt (it joins the board then and gets any mentions).`);

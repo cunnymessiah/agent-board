@@ -35,6 +35,8 @@ function answer(msg) {
 process.stdin.on('data', (chunk) => {
   buf = Buffer.concat([buf, chunk]);
   if (!upgraded) {
+    // A proxy that started but never answers the upgrade.
+    if (process.env.FAKE_CODEX_NO_UPGRADE) return;
     const end = buf.indexOf('\r\n\r\n');
     if (end < 0) return;
     buf = buf.subarray(end + 4);

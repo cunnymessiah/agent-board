@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { type CodexThread, type CodexTurn, assertSafeCodexCommand } from '../src/adapters/codex-client.ts';
+import { CodexClient, type CodexThread, type CodexTurn, assertSafeCodexCommand } from '../src/adapters/codex-client.ts';
 import { INSTRUCTION_BLOCK, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
 import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
@@ -66,6 +66,24 @@ const until = async (cond: () => boolean, ms = 3000) => {
     await new Promise((r) => setTimeout(r, 10));
   }
 };
+
+describe('Codex client', () => {
+  it("gives up on a proxy that never upgrades the connection, rather than hang (deepseek's project review)", async () => {
+    const fixture = fileURLToPath(new URL('./fixtures/fake-codex-daemon.mjs', import.meta.url));
+    const threads = join(tempDir(), 'threads.json');
+    writeFileSync(threads, '[]');
+    process.env.FAKE_CODEX_NO_UPGRADE = '1';
+    process.env.FAKE_CODEX_THREADS = threads;
+    try {
+      const client = new CodexClient(`"${process.execPath}" "${fixture}"`, { upgradeTimeoutMs: 300 });
+      await expect(client.connect()).rejects.toThrow(/did not upgrade the connection/);
+      expect(client.closed).toBe(true);
+    } finally {
+      delete process.env.FAKE_CODEX_NO_UPGRADE;
+      delete process.env.FAKE_CODEX_THREADS;
+    }
+  });
+});
 
 describe('Codex wake turns: marker as the user message, wake as hook context', () => {
   it("the prompt hook adds the waker's wake text as context, once, and not for the user's prompts", () => {
