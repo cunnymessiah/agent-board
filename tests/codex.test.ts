@@ -1,5 +1,5 @@
-import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -1035,6 +1035,26 @@ describe('prompt hooks and the loop breaker', () => {
     const after = open();
     expect(after.getMeta('human_prompt_after')).toBe('1');
     after.close();
+  });
+});
+
+describe('Codex client, a codex.bat in the working directory (opus review)', () => {
+  it.skipIf(process.platform !== 'win32')('is never run in place of Codex', () => {
+    const dir = tempDir();
+    // Inert: it only writes a marker file next to itself.
+    writeFileSync(join(dir, 'codex.bat'), '@echo off\r\necho planted> "%~dp0PLANTED-RAN.txt"\r\n');
+    const client = new URL('../src/adapters/codex-client.ts', import.meta.url).href;
+    const script = `const { CodexClient } = await import(${JSON.stringify(client)});
+      const c = new CodexClient('codex', { upgradeTimeoutMs: 3000 });
+      try { await c.connect(); } catch {}
+      c.close();
+      console.log('tried');`;
+    // Vitest's own variables (NODE_OPTIONS, VITEST_*) would break the child's import.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(NODE_OPTIONS|VITEST|NoDefaultCurrentDirectoryInExePath$)/i.test(k)));
+    env.PATH = 'C:\\Windows\\System32';
+    const r = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', script], { cwd: dir, env, timeout: 20_000, encoding: 'utf8' });
+    expect(r.stdout, r.stderr).toContain('tried');
+    expect(existsSync(join(dir, 'PLANTED-RAN.txt'))).toBe(false);
   });
 });
 

@@ -30,6 +30,18 @@ const GENERIC = new Set([
  * Bedrock-style ones like "global.moonshotai." (all-letter segments ending in a
  * dot, so a version such as "glm-5.3" is left alone) and their "-v1:0" suffix.
  */
+/**
+ * Refuses a model id an agent supplied (board_join) that no real model id looks
+ * like: board notices and handles.json quote it (opus review, P2-1).
+ */
+export function checkModelId(model: string): string {
+  const m = model.trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:/[\]+-]{0,99}$/.test(m)) {
+    throw new BoardError(`"${m.slice(0, 40)}${m.length > 40 ? '…' : ''}" isn't a model id (letters, digits and . _ : / [ ] + -, up to 100).`);
+  }
+  return m;
+}
+
 export function normalizeModel(model: string): string {
   return model
     .trim()

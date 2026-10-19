@@ -44,7 +44,10 @@ export class CodexClient extends EventEmitter {
     // BOARD_CODEX_BIN may be a quoted command with arguments (tests use that).
     // It must not smuggle in shell operators (kimi review #1).
     assertSafeCodexCommand(this.codexBin);
-    this.proc = spawn(`${this.codexBin} app-server proxy`, { shell: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    // cmd.exe looks for a bare command in the current directory before PATH, so a
+    // codex.bat in the repo would run instead of Codex (opus review); this turns that off.
+    const env = { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' };
+    this.proc = spawn(`${this.codexBin} app-server proxy`, { shell: true, windowsHide: true, env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc.stderr.on('data', (d) => this.emit('stderr', String(d)));
     this.proc.on('exit', () => this.fail(new Error('codex app-server proxy exited')));
     this.proc.on('error', (e) => this.fail(e));

@@ -1022,9 +1022,13 @@ export class Board {
   }
 
   /** Posts a system message (author `board`). System messages never trip policy. */
-  system(body: string, channel = 'general'): MessageRow {
+  /**
+   * A board notice. It wakes only `mentions`, never handles that happen to appear
+   * in its text: that can quote what an agent supplied, such as a model id (opus review, P2-1).
+   */
+  system(body: string, channel = 'general', mentions: string[] = []): MessageRow {
     return this.tx(() => {
-      const mentions = parseMentions(body).filter((h) => this.handle(h));
+      mentions = mentions.filter((h) => this.handle(h));
       const msg = this.insertMessage(channel, 'board', body, mentions, 'system', false);
       for (const h of mentions) this.insertDelivery(msg.id, h, 'pending');
       return msg;
@@ -1193,7 +1197,7 @@ export class Board {
           .all(lastHuman) as { a: string }[];
         const names = agents.map((r) => r.a);
         const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? 'agents';
-        this.system(`@user ${who} have exchanged ${this.limits.loopLimit} pings without you; pings are paused until you post.`);
+        this.system(`@user ${who} have exchanged ${this.limits.loopLimit} pings without you; pings are paused until you post.`, 'general', ['user']);
         this.setMeta('loop_notice_after', String(lastHuman));
       }
 

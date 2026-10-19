@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
-import { Board, BoardError, ancestors, pidAlive, resolveRoom, startupCode } from '../core/index.ts';
+import { Board, BoardError, ancestors, checkModelId, pidAlive, resolveRoom, startupCode } from '../core/index.ts';
 import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
@@ -90,8 +90,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       b.sessionForHarnessPids(harness, identity.candidatePids(true));
     if (!s) return null;
     if (s.mcp_pid !== process.pid) b.linkMcp(s.session_id, process.pid);
-    if (identity.sessionId === identity.provisionalId) b.deleteSession(identity.provisionalId);
     identity.sessionId = s.session_id;
+    // The provisional session (from board_join) held the model's handle, so the
+    // hook's session got a numbered one: it takes the handle and its mentions back (opus review, P2-3).
+    if (dropProvisional(b)) return b.reclaimHandle(s.session_id) || s.handle;
     return s.handle;
   }
 
@@ -416,6 +418,12 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         }
         else if (harness !== 'codex' && harness !== 'opencode') linkHookSession(b);
         const existing = identity.sessionId ? b.session(identity.sessionId) : null;
+        // The harness (hooks, tool-call metadata) knows this session: its word stands,
+        // or a session could take another's handle and read its mentions (opus review, P2-2).
+        if (existing && existing.session_id !== identity.provisionalId) {
+          return ok(`You are @${existing.handle} (your harness reported your model). No need to join.`);
+        }
+        model = checkModelId(model);
         let handle: string;
         let note = '';
         if (existing) {

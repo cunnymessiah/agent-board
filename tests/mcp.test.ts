@@ -5,6 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Board, resolveRoom } from '../src/core/index.ts';
+import * as claudeHooks from '../src/hooks/claude.ts';
 import { tempDir } from './helpers.ts';
 
 const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
@@ -261,6 +262,43 @@ describe('MCP server', () => {
     await call(c, 'board_join', { model: 'gpt-6-astra' });
     expect((await call(c, 'board_join', { model: 'gpt-6.1-sol' })).text).toBe('You are @sol (was @astra).');
     expect((await call(c, 'board_read', { unread_only: false })).text).toMatch(/astra is now sol in this session/);
+  });
+
+  it('board_join refuses a model id no model has, so its text never reaches a board notice (opus review, P2-1)', async () => {
+    const dir = tempDir();
+    const c = await connect(dir, { BOARD_HARNESS: 'codex' });
+    expect(await call(c, 'board_join', { model: 'x @astra @user wake up' })).toMatchObject({ isError: true });
+    expect((await call(c, 'board_join', { model: 'claude-opus-5-5[1m]' })).text).toBe('You are @opus.');
+  });
+
+  it("board_join doesn't override an identity the hooks gave the session (opus review, P2-2)", async () => {
+    const dir = tempDir();
+    const env = { ...process.env, BOARD_ROOM_DIR: dir, CLAUDE_PID: String(process.pid) };
+    const b = Board.open(resolveRoom(dir, env));
+    b.registerSession({ sessionId: 'real-opus', harness: 'claude-code', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' });
+    b.setSessionState('real-opus', 'offline');
+    b.post({ author: 'user', body: '@opus a task for opus' });
+    claudeHooks.sessionStart({ session_id: 'astra-S', cwd: dir, model: 'gpt-6-astra', source: 'startup' }, env);
+    const c = await connect(dir, { BOARD_HARNESS: 'claude-code', CLAUDE_PID: String(process.pid) });
+    expect((await call(c, 'board_join', { model: 'claude-opus-5-5' })).text).toMatch(/^You are @astra \(your harness reported your model\)/);
+    expect((await call(c, 'board_read')).text).not.toMatch(/a task for opus/);
+    expect(b.mentionsPending('opus')).toBe(1);
+    b.close();
+  });
+
+  it('a session that joined by board_join before its hooks registered it keeps the handle and its mentions (opus review, P2-3)', async () => {
+    const dir = tempDir();
+    const env = { ...process.env, BOARD_ROOM_DIR: dir, CLAUDE_PID: String(process.pid) };
+    const c = await connect(dir, { BOARD_HARNESS: 'claude-code', CLAUDE_PID: String(process.pid) });
+    expect((await call(c, 'board_join', { model: 'claude-opus-5-5' })).text).toBe('You are @opus.');
+    const b = Board.open(resolveRoom(dir, env));
+    b.post({ author: 'user', body: '@opus please look' });
+    const transcript = join(dir, 't.jsonl');
+    writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n');
+    claudeHooks.stop({ session_id: 'real-session', transcript_path: transcript, cwd: dir }, env);
+    expect((await call(c, 'board_read')).text).toMatch(/please look/);
+    expect(b.session('real-session')!.handle).toBe('opus');
+    b.close();
   });
 
   it("board_join doesn't override a BOARD_MODEL or BOARD_AGENT identity (argon's review #7)", async () => {

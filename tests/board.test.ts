@@ -258,6 +258,15 @@ describe('handle moves and limits', () => {
     expect(board.recent(Infinity)).toHaveLength(3); // board tail -n Infinity (argon's review, R4)
   });
 
+  it('a board notice wakes only who it names, not handles in its text (opus review, P2-1)', () => {
+    const { board } = tempBoard();
+    board.post({ author: 'astra', body: 'here' });
+    board.system('astra is now x @astra in this session.');
+    expect(board.claimableCount('astra')).toBe(0);
+    board.system('@astra a real notice', 'general', ['astra']);
+    expect(board.claimableCount('astra')).toBe(1);
+  });
+
   it("an edit that adds @user doesn't list them as woken (argon's review, R1)", () => {
     const { board } = tempBoard();
     const { message } = board.post({ author: 'astra', body: 'a note' });
