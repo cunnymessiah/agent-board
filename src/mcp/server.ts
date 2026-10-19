@@ -488,7 +488,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         } else if (!mine && attempts++ < 6) {
           const api = new DaemonCodexApi();
           try {
-            const thread = await discoverThread(api, process.cwd(), startedAt, (id) => claimedElsewhere(b, id, process.pid));
+            const thread = await discoverThread(api, process.cwd(), startedAt, (id) => claimedElsewhere(b, id, process.pid), undefined, undefined, undefined, (id) =>
+              windowClosed(b, id),
+            );
             if (thread) await adoptCodexThread(b, thread.id, true);
             else debug('discover', { found: null, attempt: attempts });
           } finally {

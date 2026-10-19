@@ -77,6 +77,7 @@ export async function discoverThread(
   windowMs = 2 * 60_000,
   resumedAt: (thread: CodexThread) => number | null = (t) => rolloutResumedAt(t.path),
   resumeWindowMs = 15_000,
+  windowClosed: (threadId: string) => boolean = () => false,
 ): Promise<CodexThread | null> {
   const candidates: CodexThread[] = [];
   let unclaimedInDir = 0;
@@ -84,11 +85,15 @@ export async function discoverThread(
     if (isClaimed(id)) continue;
     const thread = await src.readThread(id);
     if (thread.parentThreadId || !samePath(thread.cwd, cwd) || thread.status.type === 'notLoaded') continue;
-    unclaimedInDir++;
     const created = threadCreatedMs(id);
     const fresh = created !== null && created <= startedAt + 5000 && startedAt - created <= windowMs;
     const resumed = fresh ? null : resumedAt(thread);
-    if (fresh || (resumed !== null && Math.abs(resumed - startedAt) <= resumeWindowMs)) candidates.push(thread);
+    const recent = fresh || (resumed !== null && Math.abs(resumed - startedAt) <= resumeWindowMs);
+    // One whose window closed is still loaded for a while, but it isn't another
+    // window here unless it is the one just resumed (found live, Oct 19).
+    if (!recent && windowClosed(id)) continue;
+    unclaimedInDir++;
+    if (recent) candidates.push(thread);
   }
   return candidates.length === 1 && unclaimedInDir === 1 ? candidates[0] : null;
 }

@@ -589,6 +589,17 @@ describe('Codex thread discovery (MCP server startup)', () => {
     expect((await discoverThread(source([owner]), 'F:/repo', t0, undefined, undefined, resumedNow))?.id).toBe(owner.id);
   });
 
+  it('passes over a thread whose window closed, unless it is the one resumed (found live, Oct 19)', async () => {
+    const resumed = thread(uuidAt(t0 - 3600_000));
+    const closed = thread(uuidAt(t0 - 4 * 60_000, '7000-8000-000000000004')); // its window closed a minute ago
+    const at = (map: Record<string, number>) => (t: CodexThread) => map[t.id] ?? null;
+    const isClosed = (id: string) => id === closed.id;
+    expect(await discoverThread(source([resumed, closed]), 'F:/repo', t0, undefined, undefined, at({ [resumed.id]: t0 }))).toBeNull(); // without the window's record
+    expect((await discoverThread(source([resumed, closed]), 'F:/repo', t0, undefined, undefined, at({ [resumed.id]: t0 }), undefined, isClosed))?.id).toBe(resumed.id);
+    // Resumed itself: adopted.
+    expect((await discoverThread(source([closed]), 'F:/repo', t0, undefined, undefined, at({ [closed.id]: t0 }), undefined, isClosed))?.id).toBe(closed.id);
+  });
+
   it('fails closed on a resume that is ambiguous, stale, or a thread left loaded after /new', async () => {
     const owner = thread(uuidAt(t0 - 24 * 3600_000));
     const other = thread(uuidAt(t0 - 3600_000, '7000-8000-000000000003'));
