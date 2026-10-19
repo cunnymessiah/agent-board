@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CodexClient, type CodexThread, type CodexTurn } from '../adapters/codex-client.ts';
-import { type Board, type SessionRow, type WakeItem, pidAlive, renderWake, wakeMarker } from '../core/index.ts';
+import { type Board, LOCK_BEAT_MS, type SessionRow, type WakeItem, renderWake, wakeMarker } from '../core/index.ts';
 
 /** What the waker needs from Codex; the real one talks to the app-server daemon. */
 export interface CodexApi {
@@ -121,11 +121,11 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
   const inflight = new Map<string, InFlight>();
 
   const acquired = board.tx(() => {
-    const holder = board.getMeta(LOCK);
-    if (holder && holder !== mine && pidAlive(Number(holder))) return false;
-    board.setMeta(LOCK, mine);
+    if (board.lockedByOther(LOCK, mine)) return false;
+    board.takeLock(LOCK, mine);
     return true;
   });
+  let beaten = Date.now();
   if (!acquired) return 'superseded';
   log(`waker ${mine} started for room ${board.room.id}`);
 
@@ -148,6 +148,10 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
   try {
     while (!opts.signal?.aborted) {
       if (board.getMeta(LOCK) !== mine) return 'superseded';
+      if (Date.now() - beaten >= LOCK_BEAT_MS) {
+        board.beatLock(LOCK);
+        beaten = Date.now();
+      }
       for (const [turnId, f] of inflight) {
         if (Date.now() - f.started > turnTimeoutMs) {
           // Give the mentions back (pending, or failed after 3 attempts) rather
@@ -235,9 +239,7 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
     }
     return 'aborted';
   } finally {
-    board.tx(() => {
-      if (board.getMeta(LOCK) === mine) board.setMeta(LOCK, null);
-    });
+    board.releaseLock(LOCK, mine);
     log(`waker ${mine} stopped`);
   }
 }
@@ -256,8 +258,7 @@ export function wakerLog(board: Board): (line: string) => void {
 /** Starts a detached waker for the room unless one is already running. */
 export function ensureWaker(board: Board, cliEntry: string = process.argv[1]): boolean {
   if (process.env.BOARD_NO_WAKER) return false;
-  const holder = board.getMeta(LOCK);
-  if (holder && pidAlive(Number(holder))) return false;
+  if (board.lockedByOther(LOCK, null)) return false;
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', cliEntry, 'waker'], {
     cwd: board.room.root,
     env: { ...process.env, BOARD_ROOM_DIR: board.room.root },

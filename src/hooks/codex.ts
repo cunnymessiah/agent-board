@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { Board, type SessionRow, findAncestor, pidAlive, renderWakePrompt, resolveRoom } from '../core/index.ts';
 import { forgetWindow, windowClosed } from '../adapters/codex-window.ts';
@@ -47,6 +47,24 @@ function debug(board: Board, event: string, input: CodexHookInput): void {
   }
 }
 
+/** The parent thread a rollout records in its first line (session_meta), if it is a subagent's. */
+export function rolloutParent(path: string | undefined): string | null {
+  if (!path) return null;
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, 'r');
+    const buf = Buffer.alloc(64 * 1024);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    const meta = JSON.parse(buf.subarray(0, n).toString('utf8').split('\n')[0]) as { type?: string; payload?: { parent_thread_id?: unknown } };
+    const parent = meta.type === 'session_meta' ? meta.payload?.parent_thread_id : null;
+    return typeof parent === 'string' && parent ? parent : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 /**
  * Returns the session, registering it if needed, and follows model changes:
  * every Codex hook reports the current model, so a switch is noticed at the next hook.
@@ -74,6 +92,9 @@ function ensureSession(board: Board, input: CodexHookInput, env: NodeJS.ProcessE
   }
   const model = input.model ?? env.BOARD_MODEL ?? null;
   if (!model && !env.BOARD_AGENT) return null;
+  // A subagent's thread reports to its parent and never joins (Codex 0.163 runs no
+  // hooks for them, seen over 31 threads; this keeps it so if that changes).
+  if (rolloutParent(input.transcript_path)) return null;
   // A new Codex session replaces older ones of the same model in this directory:
   // the daemon keeps threads loaded after their TUI exits, and SessionEnd may
   // not fire, so without this the board would keep waking an abandoned thread.

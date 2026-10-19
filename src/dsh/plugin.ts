@@ -157,6 +157,15 @@ const suspendedKey = (pid: number) => `dsh-suspended:${pid}`;
  */
 const ARCHIVED_KEY = 'dsh-archived';
 
+/**
+ * A model's own handle. Looking one up the first time adds it to handles.json,
+ * which is only changed under the board's write lock, so two processes can't
+ * each add a model and lose the other's (opus review; kimi review #4 for the hooks).
+ */
+function ownHandle(b: Board, model: string): string {
+  return b.tx(() => b.handleMap.handleFor(model));
+}
+
 function shelvedOn(b: Board): string[] {
   return JSON.parse(b.getMeta(ARCHIVED_KEY) ?? '[]') as string[];
 }
@@ -297,7 +306,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
   function numbered(agent: DshAgent, model: string): boolean {
     const b = rooms.get(agent.id)?.board;
     const row = b?.session(agent.id);
-    return !!b && !!row && row.state !== 'offline' && row.handle !== b.handleMap.handleFor(model);
+    return !!b && !!row && row.state !== 'offline' && row.handle !== ownHandle(b, model);
   }
 
   // Every model request runs through here with its resolved route, including a
@@ -328,7 +337,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       if (r.session_id === from || r.harness !== HARNESS || r.mcp_pid !== process.pid || r.handle === handle) continue;
       const peer = ctx.agents.get(r.session_id);
       const route = routes.get(r.session_id);
-      if (peer?.status !== 'running' || !route || b.handleMap.handleFor(route.model) !== handle) continue;
+      if (peer?.status !== 'running' || !route || ownHandle(b, route.model) !== handle) continue;
       use(peer, route.model, route.provider);
       return;
     }
@@ -402,7 +411,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       }
       // Together, a model's own handle first, each keeping its handle until its wake
       // goes out, so two unarchived at once don't merge (astra's review, R2).
-      back.sort((x, y) => Number(x.row.handle !== b.handleMap.handleFor(x.model)) - Number(y.row.handle !== b.handleMap.handleFor(y.model)));
+      back.sort((x, y) => Number(x.row.handle !== ownHandle(b, x.model)) - Number(y.row.handle !== ownHandle(b, y.model)));
       for (const { agent } of back) waking.add(agent.id);
       for (const { agent, row, model } of back) {
         guard('rejoining an unarchived session', () => {
@@ -479,7 +488,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       if (later) newest.set(r.handle, r);
     }
     // A model's own handle before its numbered ones (deepseek before deepseek-2), so each comes back under its own.
-    const base = (r: SessionRow) => b.handleMap.handleFor(r.model ?? '');
+    const base = (r: SessionRow) => (r.model ? ownHandle(b, r.model) : '');
     const order = [...newest.values()].sort((x, y) => Number(x.handle !== base(x)) - Number(y.handle !== base(y)));
     for (const r of order) {
       const id = r.session_id;

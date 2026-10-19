@@ -86,6 +86,14 @@ describe('Claude Code hooks', () => {
     );
     expect(modelFromTranscript(transcript)).toBe('claude-opus-5-5');
     expect(modelFromTranscript(join(dir, 'missing.jsonl'))).toBeNull();
+    // A tool call's "model" input in the same entry isn't the session's model (opus review).
+    const withTool = join(dir, 'tool.jsonl');
+    const agentCall = { type: 'tool_use', name: 'Agent', input: { description: 'review', prompt: 'x', model: 'sonnet' } };
+    writeFileSync(withTool, JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', content: [agentCall] } }) + '\n');
+    expect(modelFromTranscript(withTool)).toBe('claude-opus-5-5');
+    // A subagent's entries (sidechain) aren't the session's either.
+    writeFileSync(withTool, JSON.stringify({ type: 'assistant', isSidechain: true, message: { model: 'claude-haiku-5-5', content: [] } }) + '\n', { flag: 'a' });
+    expect(modelFromTranscript(withTool)).toBe('claude-opus-5-5');
     sessionStart({ session_id: 'r', cwd: dir, source: 'resume', transcript_path: transcript }, env);
     withBoard(board, (b) => expect(b.session('r')!.handle).toBe('opus'));
   });
@@ -259,10 +267,23 @@ describe('watcher (asyncRewake)', () => {
     const { dir, env, start } = setup();
     start();
     const b = Board.open(resolveRoom(dir, env));
-    b.setMeta('watcher:sess-1', String(process.ppid)); // a live process that isn't us
+    b.takeLock('watcher:sess-1', String(process.ppid)); // a live watcher that isn't us
+    b.post({ author: 'user', body: '@opus for the other watcher' });
     b.close();
+    const t = Date.now();
     const r = await watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 20, maxMs: 2000 });
     expect(r).toEqual({ exitCode: 0, stdout: undefined });
+    expect(Date.now() - t).toBeLessThan(1000); // deferred at once, the mention left to it
+  });
+
+  it("takes over from a dead watcher whose pid another process now has (opus review)", async () => {
+    const { dir, env, start } = setup();
+    start();
+    const b = Board.open(resolveRoom(dir, env));
+    b.setMeta('watcher:sess-1', String(process.ppid)); // alive, but it never beat: not a watcher
+    b.post({ author: 'user', body: '@opus still there?' });
+    b.close();
+    expect((await watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 20, maxMs: 2000 })).exitCode).toBe(2);
   });
 
   it('exits quietly when the session ends or the time budget runs out', async () => {

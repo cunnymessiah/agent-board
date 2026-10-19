@@ -1,7 +1,7 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Board, type SessionRow, findAncestor, renderWake, resolveRoom } from '../core/index.ts';
+import { Board, LOCK_BEAT_MS, type SessionRow, findAncestor, renderWake, resolveRoom } from '../core/index.ts';
 
 /** The JSON Claude Code sends hooks on stdin (the fields we use). */
 export interface ClaudeHookInput {
@@ -57,8 +57,21 @@ export function modelFromTranscript(path: string | undefined, tailBytes = 512 * 
     const len = Math.min(size, tailBytes);
     const buf = Buffer.alloc(len);
     readSync(fd, buf, 0, len, size - len);
-    const models = [...buf.toString('utf8').matchAll(/"model":"([^"]+)"/g)].map((m) => m[1]).filter((m) => !m.startsWith('<'));
-    return models.at(-1) ?? null;
+    // The assistant entry's own model, not any "model" in its content: a tool
+    // call's input (the Agent tool's model: "sonnet", say) is in the same line
+    // and comes after it (opus review, confirmed on a real transcript).
+    const lines = buf.toString('utf8').split('\n');
+    for (let i = lines.length - 1; i >= (len < size ? 1 : 0); i--) {
+      if (!lines[i].includes('"assistant"')) continue;
+      try {
+        const e = JSON.parse(lines[i]) as { type?: string; isSidechain?: boolean; message?: { model?: unknown } };
+        const model = e.message?.model;
+        if (e.type === 'assistant' && !e.isSidechain && typeof model === 'string' && !model.startsWith('<')) return model;
+      } catch {
+        // A line cut by the tail or not JSON: skip it.
+      }
+    }
+    return null;
   } catch {
     return null;
   } finally {
@@ -334,13 +347,14 @@ export async function watch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
   const board = openFor(input, env);
   try {
     const mine = String(process.pid);
+    // A reused pid alone doesn't hold it: the holder must keep beating (opus review).
     const acquired = board.tx(() => {
-      const holder = board.getMeta(lockKey);
-      if (holder && holder !== mine && isAlive(Number(holder))) return false;
-      board.setMeta(lockKey, mine);
+      if (board.lockedByOther(lockKey, mine)) return false;
+      board.takeLock(lockKey, mine);
       return true;
     });
     if (!acquired) return ok();
+    let beaten = Date.now();
 
     try {
       // At SessionStart this runs alongside the hook that registers the session,
@@ -349,6 +363,10 @@ export async function watch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
       const registerBy = Date.now() + (opts.registerMs ?? 15_000);
       while (Date.now() < deadline && !opts.signal?.aborted) {
         if (board.getMeta(lockKey) !== mine) return ok();
+        if (Date.now() - beaten >= LOCK_BEAT_MS) {
+          board.beatLock(lockKey);
+          beaten = Date.now();
+        }
         const s = ensureSession(board, input, env, null);
         if ((!s || s.state === 'offline' || !board.isLive(s)) && Date.now() < registerBy) {
           await sleep(Math.min(pollMs, 250));
@@ -366,21 +384,10 @@ export async function watch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
       }
       return ok();
     } finally {
-      board.tx(() => {
-        if (board.getMeta(lockKey) === mine) board.setMeta(lockKey, null);
-      });
+      board.releaseLock(lockKey, mine);
     }
   } finally {
     board.close();
-  }
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
 

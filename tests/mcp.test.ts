@@ -229,7 +229,7 @@ describe('MCP server', () => {
   it('a subagent call after startup discovery keeps the discovered parent; shutdown ends only a thread it still serves', async () => {
     const dir = tempDir();
     const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
-    b.setMeta('waker', String(process.pid)); // a live waker, so discovery's ensureWaker starts none
+    b.takeLock('waker', String(process.pid)); // a live waker, so discovery's ensureWaker starts none
     b.close();
     const parent = uuid7();
     const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([thread(parent, null), thread('child', parent)]) });

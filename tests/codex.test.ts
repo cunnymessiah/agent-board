@@ -265,6 +265,21 @@ describe('Codex hooks', () => {
     after.close();
   });
 
+  it("doesn't register a subagent's thread, told by its rollout (opus review)", () => {
+    const { dir, env, open } = setup();
+    const rollout = (name: string, parent: string | null) => {
+      const p = join(dir, name);
+      writeFileSync(p, JSON.stringify({ type: 'session_meta', payload: { id: name, ...(parent && { parent_thread_id: parent }), source: parent ? { subagent: { other: 'guardian' } } : 'vscode' } }) + '\n');
+      return p;
+    };
+    sessionStart({ session_id: 'th-sub', cwd: dir, model: 'gpt-6-astra', source: 'startup', transcript_path: rollout('sub.jsonl', 'th-main') }, env);
+    sessionStart({ session_id: 'th-main', cwd: dir, model: 'gpt-6-astra', source: 'startup', transcript_path: rollout('main.jsonl', null) }, env);
+    const b = open();
+    expect(b.session('th-sub')).toBeNull();
+    expect(b.session('th-main')!.handle).toBe('astra');
+    b.close();
+  });
+
   it('follows a model switch reported by any hook', () => {
     const { dir, env, open, start } = setup();
     start('th-1');
@@ -585,10 +600,28 @@ describe('waker', () => {
     const a = open();
     const b = open();
     try {
-      a.setMeta('waker', String(process.ppid)); // a live process that isn't us
+      a.takeLock('waker', String(process.ppid)); // a live waker that isn't us, beating
       expect(await runWaker(b, new FakeCodex(), { pollMs: 10 })).toBe('superseded');
     } finally {
       a.close();
+      b.close();
+    }
+  });
+
+  it("a dead waker's pid reused by another process doesn't hold the lock (opus review)", async () => {
+    const { open, start } = setup();
+    start('th-1');
+    const b = open();
+    try {
+      b.setMeta('waker', String(process.ppid)); // alive, but it never beat: not a waker
+      b.setMeta('waker:beat', String(Date.now() - 10 * 60_000));
+      expect(b.lockedByOther('waker', null)).toBe(false);
+      const ac = new AbortController();
+      const run = runWaker(b, new FakeCodex(), { pollMs: 10, signal: ac.signal });
+      await until(() => b.getMeta('waker') === String(process.pid));
+      ac.abort();
+      expect(await run).toBe('aborted');
+    } finally {
       b.close();
     }
   });

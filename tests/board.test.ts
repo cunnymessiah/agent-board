@@ -638,6 +638,13 @@ describe('loop breaker', () => {
     expect(board.post({ author: 'opus', body: '@astra again' }).targets[0].status).toBe('pending');
   });
 
+  it('says pings are off when the limit is 0, not that 0 were exchanged (opus review)', () => {
+    const { board } = tempBoard({ limits: { loopLimit: 0 } });
+    expect(board.post({ author: 'opus', body: '@astra hello' }).targets[0].status).toBe('suppressed');
+    const notice = board.recent(50).find((m) => m.kind === 'system')!;
+    expect(notice.body).toBe("@user pings between agents are off (loop limit 0), so opus's didn't wake anyone.");
+  });
+
   it('never limits pings to the user or from the user', () => {
     const { board } = tempBoard({ limits: { loopLimit: 1 } });
     board.post({ author: 'opus', body: '@astra one' });

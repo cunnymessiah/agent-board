@@ -127,6 +127,11 @@ export interface WhoRow {
   unread: number;
 }
 
+/** How long a process lock lasts without its holder beating (it beats every 15 s). */
+export const LOCK_STALE_MS = 120_000;
+/** How often a lock holder beats. */
+export const LOCK_BEAT_MS = 15_000;
+
 /** Board meta recording a Codex thread's window process. */
 export const codexWindowKey = (threadId: string) => `codex-window:${threadId}`;
 
@@ -320,6 +325,37 @@ export class Board {
     if (s.harness === 'codex') return s.mcp_pid === null;
     if (s.harness_pid !== null) return pidAlive(s.harness_pid);
     return s.mcp_pid === null;
+  }
+
+  /**
+   * Whether a process lock in board meta (the waker's, a watcher's) is held by a
+   * process other than `mine`: its pid is alive and it has beaten within
+   * `staleMs`. A pid alone isn't enough: Windows reuses them, and a lock held by
+   * a dead process's reused pid would never be taken again (opus review).
+   */
+  lockedByOther(key: string, mine: string | null, staleMs = LOCK_STALE_MS): boolean {
+    const holder = this.getMeta(key);
+    if (!holder || holder === mine || !pidAlive(Number(holder))) return false;
+    return Date.now() - Number(this.getMeta(`${key}:beat`) ?? 0) < staleMs;
+  }
+
+  /** Takes a process lock (see lockedByOther); call `beatLock` while holding it. */
+  takeLock(key: string, mine: string): void {
+    this.setMeta(key, mine);
+    this.beatLock(key);
+  }
+
+  beatLock(key: string): void {
+    this.setMeta(`${key}:beat`, String(Date.now()));
+  }
+
+  /** Lets a lock go, if `mine` still holds it. */
+  releaseLock(key: string, mine: string): void {
+    this.tx(() => {
+      if (this.getMeta(key) !== mine) return;
+      this.setMeta(key, null);
+      this.setMeta(`${key}:beat`, null);
+    });
   }
 
   /** The Codex window (TUI process) a thread was opened in, when known (see adapters/codex-window.ts). */
@@ -1197,7 +1233,11 @@ export class Board {
           .all(lastHuman) as { a: string }[];
         const names = agents.map((r) => r.a);
         const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? 'agents';
-        this.system(`@user ${who} have exchanged ${this.limits.loopLimit} pings without you; pings are paused until you post.`, 'general', ['user']);
+        const notice =
+          this.limits.loopLimit === 0
+            ? `@user pings between agents are off (loop limit 0), so ${who}'s didn't wake anyone.`
+            : `@user ${who} ${names.length > 1 ? 'have' : 'has'} exchanged ${this.limits.loopLimit} pings without you; pings are paused until you post.`;
+        this.system(notice, 'general', ['user']);
         this.setMeta('loop_notice_after', String(lastHuman));
       }
 
