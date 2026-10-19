@@ -157,7 +157,8 @@ export class HandleMap {
   /** Drops every model's mapping to these handles, in one write. Returns the models, by handle. */
   unset(handles: string[]): Record<string, string[]> {
     const map = this.read();
-    const dropped: Record<string, string[]> = {};
+    // No inherited keys: `constructor` is a valid handle (astra's review, R4).
+    const dropped: Record<string, string[]> = Object.create(null);
     for (const m of Object.keys(map)) {
       if (!handles.includes(map[m])) continue;
       (dropped[map[m]] ??= []).push(m);

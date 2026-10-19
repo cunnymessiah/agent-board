@@ -67,6 +67,13 @@ describe('web slash commands', () => {
     expect(board.recent(1)[0].body).toBe('user removed boss from the board.');
   });
 
+  it("/forget takes any valid handle, `constructor` included (astra's review, R4)", () => {
+    const { board } = tempBoard();
+    board.handleMap.set('deepseek-v4', 'constructor');
+    board.setSessionState(join_(board, 'deepseek-v4'), 'offline');
+    expect(runCommand(board, '/forget @constructor', 'general').text).toMatch(/^Removed @constructor from the board \(and .+ from handles\.json\)\.$/);
+  });
+
   it('a command with a bad handle anywhere changes nothing (astra channel review #2)', () => {
     const { board } = tempBoard();
     expect(() => runCommand(board, '/create parser @astra @opuss Parser work', 'general')).toThrow(/No member @opuss\..*Nothing was changed/);

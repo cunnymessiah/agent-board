@@ -55,7 +55,8 @@ export function coreBare(config: string): boolean {
       continue;
     }
     const kv = /^\s*bare\s*(?:=\s*(\S+))?\s*(?:[#;].*)?$/i.exec(line);
-    if (core && kv) bare = kv[1] === undefined || /^(true|yes|on|1)$/i.test(kv[1]);
+    // Git drops the quotes in a value: bare = "true" is true (astra's review).
+    if (core && kv) bare = kv[1] === undefined || /^(true|yes|on|1)$/i.test(kv[1].replaceAll('"', ''));
   }
   return bare;
 }

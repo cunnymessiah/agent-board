@@ -383,6 +383,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
    */
   function unshelve(): void {
     for (const b of boards.values()) {
+      const back: { agent: DshAgent; row: SessionRow; model: string }[] = [];
       for (const id of shelvedOn(b)) {
         const agent = ctx.agents.get(id);
         const row = b.session(id);
@@ -391,15 +392,36 @@ export function apply(ctx: DshContext, config: Config = {}): void {
           shelve(b, id, false);
           continue;
         }
-        if (archived(id) || !agent) continue;
         const model = routes.get(id)?.model ?? row.model;
-        if (!model) continue;
+        if (archived(id) || !agent || !model) continue;
+        back.push({ agent, row, model });
+      }
+      // Together, a model's own handle first, each keeping its handle until its wake
+      // goes out, so two unarchived at once don't merge (astra's review, R2).
+      back.sort((x, y) => Number(x.row.handle !== b.handleMap.handleFor(x.model)) - Number(y.row.handle !== b.handleMap.handleFor(y.model)));
+      for (const { agent } of back) waking.add(agent.id);
+      for (const { agent, row, model } of back) {
         guard('rejoining an unarchived session', () => {
-          use(agent, model, routes.get(id)?.provider ?? row.provider);
-          if (agent.status !== 'running') b.setSessionState(id, 'idle');
+          use(agent, model, routes.get(agent.id)?.provider ?? row.provider);
+          if (agent.status !== 'running') b.setSessionState(agent.id, 'idle');
         });
       }
     }
+  }
+
+  /**
+   * Whether a session loaded for a wake should still rejoin now that it is
+   * loaded: it is still on the board and not archived, its mentions still wait,
+   * and no session in use took its handle meanwhile (astra's review, R1).
+   */
+  function stillToWake(b: Board, id: string): boolean {
+    const row = b.session(id);
+    if (!row?.model || archived(id) || !b.claimableCount(row.handle)) return false;
+    const own = b.handleMap.handleFor(row.model);
+    // A peer on its handle, or on its model's own one unless being woken too (it would be retired).
+    return !b
+      .liveSessions()
+      .some((s) => s.session_id !== id && (s.handle === row.handle || (s.handle === own && !waking.has(s.session_id) && ctx.agents.get(s.session_id)?.status !== 'running')));
   }
 
   /**
@@ -461,7 +483,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     const order = [...newest.values()].sort((x, y) => Number(x.handle !== base(x)) - Number(y.handle !== base(y)));
     for (const r of order) {
       const id = r.session_id;
-      if (!r.model || resuming.has(id) || unresumable.has(id) || archived(id) || !b.claimableCount(r.handle)) continue;
+      if (!r.model || resuming.has(id) || archived(id) || !b.claimableCount(r.handle)) continue;
       // Its host still runs (this one, or another dsh): that host delivers, or the session was closed there.
       if (r.harness_pid === null || r.harness_pid === process.pid || pidAlive(r.harness_pid)) continue;
       const model = r.model;
@@ -473,6 +495,8 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         use(open, model, r.provider);
         continue;
       }
+      // A load that failed isn't tried again here; opened by the user, it rejoins above (astra's review, R3).
+      if (unresumable.has(id)) continue;
       // One load per model at a time, so two of its sessions don't take each other's handle (argon's review, R1).
       if ([...resuming.values()].includes(base(r))) continue;
       // Loaded by the host's session controller, as the window opens a session:
@@ -488,6 +512,8 @@ export function apply(ctx: DshContext, config: Config = {}): void {
           (agent) =>
             guard('waking a closed session', () => {
               if (unloaded) return; // its boards are closed (argon's review, R3)
+              // The board may have changed while it loaded (astra's review, R1): it stays as it is now.
+              if (!stillToWake(b, id)) return;
               waking.add(id);
               use(agent, model, r.provider);
             }),

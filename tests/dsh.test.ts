@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { installDsh } from '../src/cli/setup.ts';
 import { Board, resolveRoom } from '../src/core/index.ts';
 import { type DshAgent, type DshContext, type DshMessage, type DshToolDefinition, apply } from '../src/dsh/plugin.ts';
+import { runCommand } from '../src/web/commands.ts';
 import { tempDir } from './helpers.ts';
 
 /** A dsh agent we drive by hand: its status, and the input the board queues on it. */
@@ -627,6 +628,90 @@ describe('dsh plugin', () => {
       // One forgotten while archived is dropped from the list.
       board.setMeta('dsh-archived', JSON.stringify(['ses_gone']));
       await until(() => board.getMeta('dsh-archived') === null);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
+  it("a load that finishes after the board changed leaves the board as it is (astra's review, R1)", async () => {
+    for (const change of ['forget', 'newer'] as const) {
+      const dir = tempDir();
+      const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+      const roomsFile = join(tempDir(), 'rooms.json');
+      let h = host(10, undefined, { roomsFile });
+      try {
+        await h.request(h.agent('ses_old', dir));
+        h.dispose();
+        hostExited(board, DEAD_PID);
+        h = host(10, new Map(), { roomsFile, saved: new Map([['ses_old', dir]]), loadMs: 80 });
+        board.post({ author: 'user', body: '@deepseek ping' });
+        await until(() => h.logs.some((l) => l.includes("loading @deepseek's session")));
+        let fresh: FakeAgent | undefined;
+        if (change === 'forget') runCommand(board, '/forget @deepseek', 'general');
+        else {
+          fresh = h.agent('ses_new', dir); // the user starts a new session meanwhile
+          await h.request(fresh);
+          h.emit('agent/status', { agent: fresh, status: 'idle' });
+        }
+        await until(() => h.resumed.length === 1);
+        await new Promise((r) => setTimeout(r, 60));
+        if (change === 'forget') {
+          expect(board.session('ses_old'), 'forgotten').toBeNull();
+          expect(board.handles().map((x) => x.handle)).not.toContain('deepseek');
+        } else {
+          // The new session keeps the handle and gets the mention; the old one stays off the board.
+          expect(board.session('ses_new')!.handle).toBe('deepseek');
+          await until(() => fresh!.followups.length === 1);
+          expect(board.isLive(board.session('ses_old')!)).toBe(false);
+          expect(h.agents.get('ses_old')!.followups).toEqual([]);
+        }
+      } finally {
+        h.dispose();
+        board.close();
+      }
+    }
+  });
+
+  it("a session whose load failed is still woken once the user opens it (astra's review, R3)", async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    let h = host(10, undefined, { roomsFile });
+    try {
+      await h.request(h.agent('ses_a', dir));
+      h.dispose();
+      hostExited(board, DEAD_PID);
+      h = host(10, new Map(), { roomsFile, saved: new Map() }); // the load fails
+      board.post({ author: 'user', body: '@deepseek ping' });
+      await until(() => h.logs.some((l) => l.includes('failed')));
+      const a = h.agent('ses_a', dir); // the user opens it
+      await until(() => a.followups.length === 1);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
+  it("two sessions of one model unarchived at once keep their own handles and are both woken (astra's review, R2)", async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const archived: string[] = [];
+    const h = host(10, undefined, { archived });
+    try {
+      const a1 = h.agent('ses_1', dir);
+      const a2 = h.agent('ses_2', dir);
+      a1.status = 'running';
+      await h.request(a1);
+      await h.request(a2);
+      a1.status = 'idle';
+      archived.push('ses_1', 'ses_2');
+      await until(() => !board.liveSessions().length);
+      board.post({ author: 'user', body: '@deepseek task one' });
+      board.post({ author: 'user', body: '@deepseek-2 task two' });
+      archived.length = 0; // both unarchived before the next tick
+      await until(() => a1.followups.length === 1 && a2.followups.length === 1);
+      expect([board.session('ses_1')!.handle, board.session('ses_2')!.handle]).toEqual(['deepseek', 'deepseek-2']);
     } finally {
       h.dispose();
       board.close();

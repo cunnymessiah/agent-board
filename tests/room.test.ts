@@ -74,6 +74,7 @@ describe('resolveRoom', () => {
     expect(coreBare('[core]\n\tbare = true\n')).toBe(true);
     expect(coreBare('[core]\n\tbare = false\n[remote "x"]\n\tbare = true\n')).toBe(false);
     expect(coreBare('[CORE]\n\tBare\n')).toBe(true);
+    expect(coreBare('[core]\n\tbare = "true"\n')).toBe(true); // quoted (astra's review)
   });
 
   it("a separate git dir called .git: its worktrees share one room, where git places the main worktree (sol's R1)", () => {
