@@ -747,6 +747,76 @@ describe('dsh plugin', () => {
     }
   });
 
+  it('after a restart, an open numbered session waits for its model’s loading session, so each keeps its handle (sonnet review)', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    let h = host(10, undefined, { roomsFile });
+    try {
+      const a1 = h.agent('ses_1', dir);
+      const a2 = h.agent('ses_2', dir);
+      a1.status = 'running';
+      await h.request(a1);
+      await h.request(a2);
+      h.dispose();
+      hostExited(board, DEAD_PID);
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_1', dir]]), loadMs: 100, startsTurns: true });
+      const open2 = h.agent('ses_2', dir); // open in the window; ses_1 has to be loaded
+      open2.startsTurns = true;
+      board.post({ author: 'user', body: '@deepseek task one' });
+      board.post({ author: 'user', body: '@deepseek-2 task two' });
+      await until(() => h.agents.get('ses_1')?.followups.length === 1 && open2.followups.length === 1);
+      expect(board.session('ses_1')!.handle).toBe('deepseek');
+      expect(board.session('ses_2')!.handle).toBe('deepseek-2');
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
+  it('an unarchived session with nothing waiting stays off the board until used (sonnet review)', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const archived: string[] = [];
+    const h = host(10, undefined, { archived });
+    try {
+      const a = h.agent('ses_a', dir);
+      await h.request(a);
+      archived.push('ses_a');
+      await until(() => board.session('ses_a')!.state === 'offline');
+      archived.length = 0; // unarchived, nothing waiting
+      await new Promise((r) => setTimeout(r, 60));
+      expect(board.session('ses_a')!.state).toBe('offline');
+      await h.request(a, 'deepseek-v4', 2); // used: back
+      expect(board.isLive(board.session('ses_a')!)).toBe(true);
+      expect(board.getMeta('dsh-archived')).toBeNull();
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
+  it('a session archived while the plugin was reloading is shelved, so unarchiving wakes it (sonnet review)', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const archived: string[] = [];
+    const agents = new Map<string, FakeAgent>();
+    let h = host(10, agents, { archived });
+    try {
+      await h.request(h.agent('ses_a', dir));
+      h.dispose(); // the plugin unloads
+      archived.push('ses_a'); // archived before it loads again
+      h = host(10, agents, { archived });
+      expect(JSON.parse(board.getMeta('dsh-archived') ?? '[]')).toEqual(['ses_a']);
+      board.post({ author: 'user', body: '@deepseek ping' });
+      archived.length = 0;
+      await until(() => agents.get('ses_a')!.followups.length === 1);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
   it('a load that finishes after the plugin unloaded does nothing (argon review, R3)', async () => {
     const dir = tempDir();
     const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));

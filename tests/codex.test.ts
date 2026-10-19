@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CodexClient, type CodexThread, type CodexTurn, assertSafeCodexCommand } from '../src/adapters/codex-client.ts';
-import { recordWindow, windowClosed, windowOf } from '../src/adapters/codex-window.ts';
+import { checkWindow, forgetWindow, recordWindow, windowClosed, windowOf } from '../src/adapters/codex-window.ts';
 import { INSTRUCTION_BLOCK, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
 import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
@@ -94,6 +94,7 @@ describe("a thread's Codex window", () => {
     const b = open();
     recordWindow(b, 'th-1', Date.now(), () => [{ pid: process.pid, started: Date.now() - 500 }]);
     expect(windowClosed(b, 'th-1')).toBe(false); // still open
+    forgetWindow(b, 'th-1');
     recordWindow(b, 'th-1', Date.now(), () => [{ pid: DEAD, started: Date.now() - 500 }]);
     expect(windowClosed(b, 'th-1')).toBe(true);
     b.close();
@@ -107,6 +108,41 @@ describe("a thread's Codex window", () => {
     expect(windowOf(after, 'th-1')).toBeNull();
     expect(after.session('th-1')!.state).toBe('working');
     after.close();
+  });
+});
+
+describe("a thread's Codex window, kept and checked (sonnet review)", () => {
+  it('a replaced board server keeps a recorded window that is still open', () => {
+    const { open } = setup();
+    const b = open();
+    const at = Date.now();
+    recordWindow(b, 'th-1', at, () => [{ pid: process.pid, started: at - 700 }]);
+    // An hour later a new server for the thread finds no window near its own start.
+    expect(recordWindow(b, 'th-1', at + 3600_000, () => [{ pid: process.pid, started: at - 700 }])).toBe(process.pid);
+    expect(windowOf(b, 'th-1')).toBe(process.pid);
+    b.close();
+  });
+
+  it('a pid now held by another process counts as the window gone', () => {
+    const { open } = setup();
+    const b = open();
+    const at = Date.now();
+    recordWindow(b, 'th-1', at, () => [{ pid: process.pid, started: at - 700 }]);
+    expect(checkWindow(b, 'th-1', () => [{ pid: process.pid, started: at - 700 }])).toBe(false);
+    expect(checkWindow(b, 'th-1', () => [])).toBe(true); // our pid, but no longer that Codex window
+    expect(windowClosed(b, 'th-1')).toBe(true);
+    expect(b.isLive({ ...b.session('th-1')!, harness: 'codex' } as never)).toBe(false);
+    b.close();
+  });
+
+  it('a malformed record is no record, not a failed liveness check', () => {
+    const { open, start } = setup();
+    start('th-1');
+    const b = open();
+    b.setMeta('codex-window:th-1', 'garbage');
+    expect(windowOf(b, 'th-1')).toBeNull();
+    expect(b.isLive(b.session('th-1')!)).toBe(true);
+    b.close();
   });
 });
 

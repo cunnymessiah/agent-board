@@ -395,7 +395,9 @@ export function apply(ctx: DshContext, config: Config = {}): void {
           continue;
         }
         const model = routes.get(id)?.model ?? row.model;
-        if (archived(id) || !agent || !model) continue;
+        // Only one with mentions waiting comes back now; one with none joins when used,
+        // as any session does (sonnet review).
+        if (archived(id) || !agent || !model || !b.claimableCount(row.handle)) continue;
         back.push({ agent, row, model });
       }
       // Together, a model's own handle first, each keeping its handle until its wake
@@ -489,6 +491,9 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       // Open in the window, it answers for its handle whatever it was before; only loading one needs it to have been live.
       if (!open && !liveAtExit(b, r)) continue;
       if (open) {
+        // Not while a session of its model is loading: that one comes back first,
+        // under its own handle (sonnet review).
+        if ([...resuming.values()].includes(base(r))) continue;
         waking.add(id);
         use(open, model, r.provider, true);
         continue;
@@ -625,7 +630,12 @@ export function apply(ctx: DshContext, config: Config = {}): void {
           suspended.set(b, JSON.parse(b.getMeta(suspendedKey(process.pid)) ?? '[]') as string[]);
         }
         const row = b.session(agent.id);
-        if (row?.harness !== HARNESS || row.harness_pid !== process.pid || !suspended.get(b)!.includes(agent.id) || archived(agent.id)) return;
+        if (row?.harness !== HARNESS || row.harness_pid !== process.pid || !suspended.get(b)!.includes(agent.id)) return;
+        // Archived while the plugin was away: shelved, so unarchiving brings it back (sonnet review).
+        if (archived(agent.id)) {
+          shelve(b, agent.id, true);
+          return;
+        }
         back.get(b)!.push(agent);
         // The model from before the reload, until its next request says otherwise
         // (turn -1 never matches one), so handOver and caller know it (argon's review, 1).

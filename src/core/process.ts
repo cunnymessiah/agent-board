@@ -112,12 +112,18 @@ export function codexWindows(): StartedProc[] {
       .filter(([pid, at, args]) => pid && at && isWindow(args ?? ''))
       .map(([pid, at]) => ({ pid: Number(pid), started: Date.parse(at) }));
   }
-  const out = execFileSync('ps', ['-eo', 'pid=,etimes=,args='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  // etime ([[dd-]hh:]mm:ss), not etimes: macOS's ps has only etime (sonnet review).
+  const out = execFileSync('ps', ['-eo', 'pid=,etime=,args='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   const now = Date.now();
   const procs: StartedProc[] = [];
   for (const line of out.split('\n')) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-    if (m && /(^|\/)codex(\s|$)/.test(m[3]) && isWindow(m[3])) procs.push({ pid: Number(m[1]), started: now - Number(m[2]) * 1000 });
+    const m = /^\s*(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(\S+)(.*)$/.exec(line);
+    if (!m) continue;
+    const [, pid, d, h, min, s, exe, rest] = m;
+    // The executable itself is codex, not some command naming a codex path.
+    if (basename(exe) !== 'codex' || !isWindow(rest)) continue;
+    const secs = ((Number(d ?? 0) * 24 + Number(h ?? 0)) * 60 + Number(min)) * 60 + Number(s);
+    procs.push({ pid: Number(pid), started: now - secs * 1000 });
   }
   return procs;
 }

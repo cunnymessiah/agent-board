@@ -130,6 +130,13 @@ export interface WhoRow {
 /** Board meta recording a Codex thread's window process. */
 export const codexWindowKey = (threadId: string) => `codex-window:${threadId}`;
 
+/** A Codex thread's window: its pid, when it started (to tell a reused pid), and whether it was seen gone. */
+export interface CodexWindow {
+  pid: number;
+  started: number | null;
+  gone: boolean;
+}
+
 export function pidAlive(pid: number | null | undefined): boolean {
   if (!pid) return false;
   try {
@@ -316,15 +323,21 @@ export class Board {
   }
 
   /** The Codex window (TUI process) a thread was opened in, when known (see adapters/codex-window.ts). */
-  codexWindow(threadId: string): number | null {
+  codexWindow(threadId: string): CodexWindow | null {
     const v = this.getMeta(codexWindowKey(threadId));
-    return v ? (JSON.parse(v) as { pid: number }).pid : null;
+    if (!v) return null;
+    try {
+      const w = JSON.parse(v) as Partial<CodexWindow>;
+      return typeof w.pid === 'number' ? { pid: w.pid, started: w.started ?? null, gone: !!w.gone } : null;
+    } catch {
+      return null; // a bad record is no record, never a failed isLive
+    }
   }
 
-  /** Whether a thread's known Codex window has exited. */
+  /** Whether a thread's known Codex window has exited (or its pid now belongs to another process). */
   codexWindowClosed(threadId: string): boolean {
-    const pid = this.codexWindow(threadId);
-    return pid !== null && !pidAlive(pid);
+    const w = this.codexWindow(threadId);
+    return w !== null && (w.gone || !pidAlive(w.pid));
   }
 
   sessions(): SessionRow[] {

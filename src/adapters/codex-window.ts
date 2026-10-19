@@ -1,4 +1,4 @@
-import { type Board, type StartedProc, codexWindowKey, codexWindows } from '../core/index.ts';
+import { type Board, type StartedProc, codexWindowKey, codexWindows, pidAlive } from '../core/index.ts';
 
 /**
  * Which Codex window (the TUI client process) a thread was opened in, so the
@@ -16,13 +16,19 @@ import { type Board, type StartedProc, codexWindowKey, codexWindows } from '../c
 
 /** How long before its board server a thread's window may have started. */
 const WINDOW_LEAD_MS = 15_000;
+/** How far apart two readings of one process's start time may be. */
+const SAME_START_MS = 2000;
 
 /**
  * Records the window a thread was opened in: the one Codex window started in
- * the moments before this board server. Returns its pid, or null when there is
- * none or more than one.
+ * the moments before this board server. Only for a server that found its thread
+ * as it started (a fresh launch or a resume). A recorded window still open is
+ * kept: a replaced board server finds none near its own start (sonnet review).
+ * Returns the recorded pid, or null.
  */
 export function recordWindow(board: Board, threadId: string, serverStarted: number, windows: () => StartedProc[] = codexWindows): number | null {
+  const known = board.codexWindow(threadId);
+  if (known && !board.codexWindowClosed(threadId)) return known.pid;
   let found: StartedProc[];
   try {
     found = windows().filter((w) => w.started <= serverStarted + 1000 && w.started >= serverStarted - WINDOW_LEAD_MS);
@@ -33,13 +39,34 @@ export function recordWindow(board: Board, threadId: string, serverStarted: numb
     board.setMeta(codexWindowKey(threadId), null);
     return null;
   }
-  board.setMeta(codexWindowKey(threadId), JSON.stringify({ pid: found[0].pid }));
+  board.setMeta(codexWindowKey(threadId), JSON.stringify({ pid: found[0].pid, started: found[0].started }));
   return found[0].pid;
+}
+
+/**
+ * Checks that a recorded window's pid is still that window: Windows reuses pids,
+ * so a live pid alone doesn't say the window is open (sonnet review). One whose
+ * pid now belongs to another process is marked gone. Returns whether it is gone.
+ */
+export function checkWindow(board: Board, threadId: string, windows: () => StartedProc[] = codexWindows): boolean {
+  const w = board.codexWindow(threadId);
+  if (!w) return false;
+  if (w.gone || !pidAlive(w.pid)) return true;
+  if (w.started === null) return false;
+  let list: StartedProc[];
+  try {
+    list = windows();
+  } catch {
+    return false; // can't tell: keep it
+  }
+  if (list.some((p) => p.pid === w.pid && Math.abs(p.started - w.started!) <= SAME_START_MS)) return false;
+  board.setMeta(codexWindowKey(threadId), JSON.stringify({ ...w, gone: true }));
+  return true;
 }
 
 /** The recorded window of a thread, if any. */
 export function windowOf(board: Board, threadId: string): number | null {
-  return board.codexWindow(threadId);
+  return board.codexWindow(threadId)?.pid ?? null;
 }
 
 /** Whether the thread's recorded window has exited. */

@@ -471,7 +471,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const startedAt = Date.now();
     const { DaemonCodexApi, ensureWaker } = await import('../waker/index.ts');
     const { claimedElsewhere, discoverThread } = await import('./codex-session.ts');
-    const { recordWindow, windowClosed } = await import('../adapters/codex-window.ts');
+    const { checkWindow, recordWindow, windowClosed } = await import('../adapters/codex-window.ts');
     let attempts = 0;
     let windowLooked = false;
     const supervise = async () => {
@@ -509,8 +509,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         if (mine && mine.mcp_pid === process.pid) {
           if (!windowLooked) {
             windowLooked = true;
-            debug('window', { thread: mine.session_id, pid: recordWindow(b, mine.session_id, startedAt) });
-          } else if (mine.state !== 'offline' && windowClosed(b, mine.session_id)) {
+            // Only a thread found as this server started (a launch or a resume) has
+            // its window just before us; one joined later (after /new) doesn't (sonnet review).
+            if (discovered?.id === mine.session_id) debug('window', { thread: mine.session_id, pid: recordWindow(b, mine.session_id, startedAt) });
+          } else if (mine.state !== 'offline' && checkWindow(b, mine.session_id)) {
             b.setSessionState(mine.session_id, 'offline');
             debug('window-closed', { thread: mine.session_id });
           }
