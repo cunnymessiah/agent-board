@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CodexClient, type CodexThread, type CodexTurn, assertSafeCodexCommand } from '../src/adapters/codex-client.ts';
+import { recordWindow, windowClosed, windowOf } from '../src/adapters/codex-window.ts';
 import { INSTRUCTION_BLOCK, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
 import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
@@ -66,6 +67,48 @@ const until = async (cond: () => boolean, ms = 3000) => {
     await new Promise((r) => setTimeout(r, 10));
   }
 };
+
+describe("a thread's Codex window", () => {
+  const DEAD = 0x7ffffff0;
+
+  it('is the one window started just before the thread’s board server, or none when that is unclear', () => {
+    const { open } = setup();
+    const b = open();
+    const at = Date.parse('2026-10-19T12:01:07.300Z');
+    const win = (pid: number, ms: number) => ({ pid, started: at + ms });
+    expect(recordWindow(b, 'th-1', at, () => [win(27088, -700), win(5956, -3_600_000)])).toBe(27088);
+    expect(windowOf(b, 'th-1')).toBe(27088);
+    // Two windows opened together, or none near (a thread begun with /new): nothing recorded.
+    expect(recordWindow(b, 'th-1', at, () => [win(1, -700), win(2, -5000)])).toBeNull();
+    expect(windowOf(b, 'th-1')).toBeNull();
+    expect(recordWindow(b, 'th-2', at, () => [win(1, -60_000)])).toBeNull();
+    expect(recordWindow(b, 'th-3', at, () => {
+      throw new Error('no process table');
+    })).toBeNull();
+    b.close();
+  });
+
+  it('closed: the session goes offline at the server’s check; a human prompt after a resume keeps it on', () => {
+    const { dir, env, open, start } = setup();
+    start('th-1');
+    const b = open();
+    recordWindow(b, 'th-1', Date.now(), () => [{ pid: process.pid, started: Date.now() - 500 }]);
+    expect(windowClosed(b, 'th-1')).toBe(false); // still open
+    recordWindow(b, 'th-1', Date.now(), () => [{ pid: DEAD, started: Date.now() - 500 }]);
+    expect(windowClosed(b, 'th-1')).toBe(true);
+    b.close();
+    // A wake turn's prompt isn't the user: the record stays.
+    promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: wakeMarker() }, env);
+    const mid = open();
+    expect(windowOf(mid, 'th-1')).toBe(DEAD);
+    mid.close();
+    promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: 'carry on' }, env);
+    const after = open();
+    expect(windowOf(after, 'th-1')).toBeNull();
+    expect(after.session('th-1')!.state).toBe('working');
+    after.close();
+  });
+});
 
 describe('Codex client', () => {
   it("gives up on a proxy that never upgrades the connection, rather than hang (deepseek's project review)", async () => {

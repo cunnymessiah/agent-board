@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Board, type SessionRow, findAncestor, pidAlive, renderWakePrompt, resolveRoom } from '../core/index.ts';
+import { forgetWindow, windowClosed } from '../adapters/codex-window.ts';
 import { type HookResult, isHumanPrompt } from './claude.ts';
 
 /**
@@ -132,6 +133,9 @@ export function promptSubmit(input: CodexHookInput, env: NodeJS.ProcessEnv = pro
     const s = ensureSession(board, input, env, 'working');
     if (!s) return ok();
     board.setSessionState(s.session_id, 'working');
+    // The user typing in a thread whose window closed: it was resumed in a window
+    // that can't be told, so it stays on the board from here.
+    if (human && windowClosed(board, s.session_id)) forgetWindow(board, s.session_id);
     // A waker turn carries only a marker: its wake text is added here, as
     // context (developer role in Codex) rather than as a user message.
     const wake = human ? null : board.takeWakeContext(s.session_id);

@@ -471,7 +471,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const startedAt = Date.now();
     const { DaemonCodexApi, ensureWaker } = await import('../waker/index.ts');
     const { claimedElsewhere, discoverThread } = await import('./codex-session.ts');
+    const { recordWindow, windowClosed } = await import('../adapters/codex-window.ts');
     let attempts = 0;
+    let windowLooked = false;
     const supervise = async () => {
       try {
         const b = await getBoard();
@@ -497,6 +499,17 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         // `since` is when we started, not now: a hook that registered our thread
         // during discovery must still count as joining after us (web review R1).
         b.setStandby(process.pid, identity.sessionId ? null : { harness, harnessPid: process.ppid, cwd: process.cwd(), since: startedAt });
+        // The daemon keeps a thread loaded for 30 minutes after its window closes:
+        // the window's own process is what says it closed (see adapters/codex-window.ts).
+        if (mine && mine.mcp_pid === process.pid) {
+          if (!windowLooked) {
+            windowLooked = true;
+            debug('window', { thread: mine.session_id, pid: recordWindow(b, mine.session_id, startedAt) });
+          } else if (mine.state !== 'offline' && windowClosed(b, mine.session_id)) {
+            b.setSessionState(mine.session_id, 'offline');
+            debug('window-closed', { thread: mine.session_id });
+          }
+        }
         if (b.liveSessions().some((s) => s.harness === 'codex') && ensureWaker(b)) debug('waker-started', {});
       } catch (e) {
         debug('supervise-error', { error: (e as Error).message });

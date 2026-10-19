@@ -82,6 +82,46 @@ export function ancestors(pid: number = process.pid, maxDepth = 12): ProcInfo[] 
   return chain;
 }
 
+export interface StartedProc {
+  pid: number;
+  /** When it started, in ms since the epoch. */
+  started: number;
+}
+
+/**
+ * Running Codex windows (the TUI client: `codex`, not its `app-server` daemon,
+ * proxy or helpers), with their start times. Throws when the process table
+ * can't be read.
+ */
+export function codexWindows(): StartedProc[] {
+  const isWindow = (args: string) => !/\bapp-server\b/.test(args);
+  if (process.platform === 'win32') {
+    const out = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "Get-CimInstance Win32_Process -Filter \"Name = 'codex.exe'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.CreationDate.ToUniversalTime().ToString('o'))`t$($_.CommandLine)\" }",
+      ],
+      { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 },
+    );
+    return out
+      .split(/\r?\n/)
+      .map((line) => line.split('\t'))
+      .filter(([pid, at, args]) => pid && at && isWindow(args ?? ''))
+      .map(([pid, at]) => ({ pid: Number(pid), started: Date.parse(at) }));
+  }
+  const out = execFileSync('ps', ['-eo', 'pid=,etimes=,args='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const now = Date.now();
+  const procs: StartedProc[] = [];
+  for (const line of out.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (m && /(^|\/)codex(\s|$)/.test(m[3]) && isWindow(m[3])) procs.push({ pid: Number(m[1]), started: now - Number(m[2]) * 1000 });
+  }
+  return procs;
+}
+
 /** The nearest ancestor whose executable name matches `pattern` (for example /^claude(\.exe)?$/i). */
 export function findAncestor(pattern: RegExp, pid: number = process.pid): ProcInfo | null {
   return ancestors(pid).find((p) => pattern.test(p.name)) ?? null;
