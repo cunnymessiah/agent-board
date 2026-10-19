@@ -282,6 +282,23 @@ export function sessionEnd(input: ClaudeHookInput, env: NodeJS.ProcessEnv = proc
   }
 }
 
+/**
+ * Notification (idle_prompt): Claude Code is waiting for the user. Stop doesn't
+ * run when the user interrupts a turn, so the session would stay working and
+ * the watcher would never wake it (opus review, P2-4); this marks it idle. The
+ * same hook group arms a watcher, in case the interrupted turn was a wake.
+ */
+export function idle(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
+  const board = openFor(input, env);
+  try {
+    const s = sessionOf(board, input);
+    if (s && s.state === 'working' && board.isLive(s)) board.setSessionState(s.session_id, 'idle');
+    return ok();
+  } finally {
+    board.close();
+  }
+}
+
 export interface WatchOptions {
   pollMs?: number;
   /** Exit quietly after this long, before the hook's own timeout kills us. */
@@ -379,6 +396,8 @@ export async function runClaudeHook(event: string, input: ClaudeHookInput, env: 
       return modelSwitch(input, env);
     case 'session-end':
       return sessionEnd(input, env);
+    case 'idle':
+      return idle(input, env);
     case 'watch':
       return watch(input, env);
     default:

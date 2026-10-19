@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { installClaude, upsertBlock } from '../src/cli/setup.ts';
 import { Board, WAKE_MAX, renderWake, resolveRoom } from '../src/core/index.ts';
-import { modelFromTranscript, modelSwitch, promptSubmit, sessionEnd, sessionStart, stop, watch } from '../src/hooks/claude.ts';
+import { idle, modelFromTranscript, modelSwitch, promptSubmit, sessionEnd, sessionStart, stop, watch } from '../src/hooks/claude.ts';
 import { tempDir } from './helpers.ts';
 
 function setup() {
@@ -397,6 +397,17 @@ describe('claimWakes', () => {
   });
 });
 
+describe('an interrupted turn (opus review, P2-4)', () => {
+  it('waiting for the user marks a working session idle, so its watcher can wake it', () => {
+    const { dir, env, board, start } = setup();
+    start();
+    promptSubmit({ session_id: 'sess-1', cwd: dir, prompt: 'do the thing' }, env); // working; the user then presses Esc: no Stop
+    expect(withBoard(board, (b) => b.session('sess-1')!.state)).toBe('working');
+    idle({ session_id: 'sess-1', cwd: dir, hook_event_name: 'Notification' }, env);
+    expect(withBoard(board, (b) => b.session('sess-1')!.state)).toBe('idle');
+  });
+});
+
 describe('board init --claude', () => {
   it('merges the MCP server and hooks into existing config, idempotently', () => {
     const root = tempDir();
@@ -420,7 +431,9 @@ describe('board init --claude', () => {
     expect(stopCommands[0]).toBe('echo mine');
     expect(stopCommands[1]).toMatch(/index\.ts" hook stop$/);
     expect(settings.hooks.Stop[1].hooks[1]).toMatchObject({ asyncRewake: true, timeout: 43200 });
-    expect(Object.keys(settings.hooks).sort()).toEqual(['PostModelSwitch', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+    expect(Object.keys(settings.hooks).sort()).toEqual(['Notification', 'PostModelSwitch', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+    expect(settings.hooks.Notification).toEqual([expect.objectContaining({ matcher: 'idle_prompt' })]);
+    expect(settings.hooks.Notification[0].hooks.map((h: any) => h.command)).toEqual([expect.stringMatching(/hook idle$/), expect.stringMatching(/hook watch$/)]);
   });
 
   it("keeps a user's own hooks that only end like ours, and replaces another checkout's", () => {

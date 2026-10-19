@@ -105,7 +105,7 @@ function writeAtomic(path: string, text: string): void {
   renameSync(tmp, target);
 }
 
-const HOOK_EVENTS = ['session-start', 'prompt-submit', 'stop', 'model-switch', 'session-end', 'watch'];
+const HOOK_EVENTS = ['session-start', 'prompt-submit', 'stop', 'model-switch', 'session-end', 'idle', 'watch'];
 
 /**
  * Whether a hook entry's command is one of ours, so reruns replace instead of
@@ -262,6 +262,8 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
     Stop: { hooks: [{ type: 'command', command: run('stop'), timeout: 15 }, watcher] },
     PostModelSwitch: { hooks: [{ type: 'command', command: run('model-switch'), timeout: 15 }] },
     SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 5 }] },
+    // Waiting for the user, after an interrupted turn too (Stop doesn't run then).
+    Notification: { matcher: 'idle_prompt', hooks: [{ type: 'command', command: run('idle'), timeout: 15 }, watcher] },
   };
   settings.hooks = mergeHooks(hooks, ours, settingsPath, cli.args[0]);
 

@@ -147,13 +147,18 @@ export async function main(argv: string[]): Promise<number> {
           args: rest,
           allowPositionals: true,
           options: {
-            as: { type: 'string', default: 'user' },
+            as: { type: 'string' },
             channel: { type: 'string', short: 'c' },
             'create-channel': { type: 'boolean' },
           },
         });
+        // You at a terminal post as the user; a script or an agent's shell (no
+        // terminal) must say who, or an agent would post as the user (opus review, P3-6).
+        if (!values.as && !process.stdin.isTTY) {
+          throw new BoardError('Not run from a terminal: pass --as <handle> (--as user to post as the user). Agents post with the board_post tool.');
+        }
         const body = positionals.join(' ');
-        const r = open().post({ author: values.as!, body, channel: values.channel, createChannel: values['create-channel'] });
+        const r = open().post({ author: values.as ?? 'user', body, channel: values.channel, createChannel: values['create-channel'] });
         console.log(formatPost(r));
         return 0;
       }

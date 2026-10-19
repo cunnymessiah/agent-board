@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +7,20 @@ import { Board } from '../src/core/index.ts';
 import { CLI_ENTRY } from '../src/cli/setup.ts';
 import { COMMANDS, runCommand, runSlash, shortenWritten } from '../src/web/commands.ts';
 import { join_, tempBoard } from './helpers.ts';
+
+describe('board post from outside a terminal (opus review, P3-6)', () => {
+  it('needs --as, so an agent shell never posts as the user by default', () => {
+    const { board } = tempBoard();
+    const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, ['--no-warnings', cli, 'post', ...args], { env: { ...process.env, BOARD_ROOM_DIR: board.room.root }, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+    const bare = run('@user hello');
+    expect(bare.status).not.toBe(0);
+    expect(bare.stderr).toMatch(/pass --as <handle>/);
+    expect(run('--as', 'user', 'from a script').status).toBe(0);
+    expect(board.recent(1)[0]).toMatchObject({ author: 'user', body: 'from a script' });
+  });
+});
 
 describe('web slash commands', () => {
   it('creates a channel with members and a topic, and switches to it', () => {

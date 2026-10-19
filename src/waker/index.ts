@@ -171,8 +171,11 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
       if (sessions.length) lastLive = Date.now();
       else if (Date.now() - lastLive > idleExitMs) return 'idle';
 
-      for (const s of sessions) {
+      for (let s of sessions) {
         if ([...inflight.values()].some((f) => f.threadId === s.session_id)) continue;
+        // A numbered session whose model's handle nobody live holds now (the thread
+        // a /new left behind has unloaded) takes it, with its mentions (opus review, P2-5).
+        if (board.reclaimHandle(s.session_id) !== s.handle) s = board.session(s.session_id)!;
         // Read the thread when there is something to deliver, and every few
         // seconds regardless: /model applies to the thread at once, with no hook,
         // so this is how a switch to sol reaches the board before the next prompt.

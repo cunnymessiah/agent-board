@@ -247,6 +247,24 @@ describe('Codex hooks', () => {
     b.close();
   });
 
+  it('a numbered session takes its model’s handle and mentions once the thread holding it is gone (opus review, P2-5)', () => {
+    const { dir, env, open, start } = setup();
+    start('th-old');
+    const b = open();
+    // After /new: the old thread stays loaded (its board server alive), so the new one is astra-2.
+    b.registerSession({ sessionId: 'th-new', harness: 'codex', model: 'gpt-6-astra', cwd: dir, mcpPid: process.pid, state: 'idle' });
+    b.db.prepare("UPDATE sessions SET mcp_pid = ? WHERE session_id = 'th-old'").run(process.pid);
+    expect(b.session('th-new')!.handle).toBe('astra-2');
+    b.post({ author: 'user', body: '@astra still there?' });
+    b.setSessionState('th-old', 'offline'); // it unloaded
+    b.close();
+    promptSubmit({ session_id: 'th-new', cwd: dir, model: 'gpt-6-astra', prompt: 'carry on' }, env);
+    const after = open();
+    expect(after.session('th-new')!.handle).toBe('astra');
+    expect(after.mentionsPending('astra')).toBe(1);
+    after.close();
+  });
+
   it('follows a model switch reported by any hook', () => {
     const { dir, env, open, start } = setup();
     start('th-1');
