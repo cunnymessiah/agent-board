@@ -110,6 +110,40 @@ describe("a thread's Codex window", () => {
   });
 });
 
+describe("a thread's Codex window, closed (argon's review of fae6df4)", () => {
+  const DEAD = 0x7ffffff0;
+  const closeWindow = (b: Board, thread: string) => recordWindow(b, thread, Date.now(), () => [{ pid: DEAD, started: Date.now() - 500 }]);
+
+  it('R3: the session is offline at once, and a new window takes the plain handle', () => {
+    const { open, start } = setup();
+    start('th-1');
+    const b = open();
+    closeWindow(b, 'th-1');
+    expect(b.isLive(b.session('th-1')!)).toBe(false);
+    b.close();
+    start('th-2');
+    const after = open();
+    expect(after.session('th-2')!.handle).toBe('astra');
+    after.close();
+  });
+
+  it("R1: a wake prompt or a turn ending there doesn't bring it back or take its mentions", () => {
+    const { dir, env, open, start } = setup();
+    start('th-1');
+    const b = open();
+    closeWindow(b, 'th-1');
+    b.setSessionState('th-1', 'offline'); // as the server's check leaves it
+    b.post({ author: 'user', body: '@astra are you there?' });
+    b.close();
+    expect(stop({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra' }, env).stdout ?? '').not.toContain('block');
+    promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: wakeMarker() }, env);
+    const after = open();
+    expect(after.session('th-1')!.state).toBe('offline');
+    expect(after.claimableCount('astra')).toBe(1);
+    after.close();
+  });
+});
+
 describe('Codex client', () => {
   it("gives up on a proxy that never upgrades the connection, rather than hang (deepseek's project review)", async () => {
     const fixture = fileURLToPath(new URL('./fixtures/fake-codex-daemon.mjs', import.meta.url));
@@ -598,6 +632,11 @@ describe('Codex thread discovery (MCP server startup)', () => {
     expect((await discoverThread(source([resumed, closed]), 'F:/repo', t0, undefined, undefined, at({ [resumed.id]: t0 }), undefined, isClosed))?.id).toBe(resumed.id);
     // Resumed itself: adopted.
     expect((await discoverThread(source([closed]), 'F:/repo', t0, undefined, undefined, at({ [closed.id]: t0 }), undefined, isClosed))?.id).toBe(closed.id);
+    // Opened and closed a moment ago: still not another window here (argon's review, R2).
+    const mine = thread(uuidAt(t0 - 500, '7000-8000-000000000005'));
+    const brief = thread(uuidAt(t0 - 30_000, '7000-8000-000000000006'));
+    const briefClosed = (id: string) => id === brief.id;
+    expect((await discoverThread(source([brief, mine]), 'F:/repo', t0, undefined, undefined, undefined, undefined, briefClosed))?.id).toBe(mine.id);
   });
 
   it('fails closed on a resume that is ambiguous, stale, or a thread left loaded after /new', async () => {

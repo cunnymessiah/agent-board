@@ -491,8 +491,11 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             const thread = await discoverThread(api, process.cwd(), startedAt, (id) => claimedElsewhere(b, id, process.pid), undefined, undefined, undefined, (id) =>
               windowClosed(b, id),
             );
-            if (thread) await adoptCodexThread(b, thread.id, true);
-            else debug('discover', { found: null, attempt: attempts });
+            if (thread) {
+              await adoptCodexThread(b, thread.id, true);
+              // So its window is looked for now, while it is surely still there (argon's review, R3).
+              mine = identity.sessionId ? b.session(identity.sessionId) : null;
+            } else debug('discover', { found: null, attempt: attempts });
           } finally {
             api.close();
           }

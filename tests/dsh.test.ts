@@ -718,6 +718,35 @@ describe('dsh plugin', () => {
     }
   });
 
+  it("waking a numbered session after a restart leaves the live one on the model's handle alone (argon's review of f913a6c, R4)", async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    let h = host(10, undefined, { roomsFile });
+    try {
+      const a1 = h.agent('ses_1', dir);
+      const a2 = h.agent('ses_2', dir);
+      a1.status = 'running';
+      await h.request(a1);
+      await h.request(a2);
+      h.dispose();
+      hostExited(board, DEAD_PID);
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_2', dir]]) });
+      const back = h.agent('ses_1', dir);
+      await h.request(back); // ses_1 used again, now idle on deepseek
+      h.emit('agent/status', { agent: back, status: 'idle' });
+      board.post({ author: 'user', body: '@deepseek-2 a task for you' });
+      await until(() => h.agents.get('ses_2')?.followups.length === 1);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(board.session('ses_1')).toMatchObject({ handle: 'deepseek', state: 'idle' });
+      expect(board.isLive(board.session('ses_1')!)).toBe(true);
+      expect(board.session('ses_2')!.handle).toBe('deepseek-2');
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
   it('a load that finishes after the plugin unloaded does nothing (argon review, R3)', async () => {
     const dir = tempDir();
     const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));

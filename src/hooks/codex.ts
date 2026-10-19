@@ -107,6 +107,8 @@ export function sessionStart(input: CodexHookInput, env: NodeJS.ProcessEnv = pro
   const board = openFor(input, env);
   try {
     debug(board, 'session-start', input);
+    // Codex runs SessionStart at a window's first prompt: a closed window's thread was resumed in another.
+    if (input.session_id && windowClosed(board, input.session_id)) forgetWindow(board, input.session_id);
     const s = ensureSession(board, input, env, 'idle');
     if (!s) return ok();
     board.setSessionState(s.session_id, 'idle');
@@ -130,12 +132,15 @@ export function promptSubmit(input: CodexHookInput, env: NodeJS.ProcessEnv = pro
     debug(board, 'prompt-submit', input);
     const human = isHumanPrompt(input.prompt);
     if (human) board.noteHumanPrompt();
+    if (input.session_id && windowClosed(board, input.session_id)) {
+      // Not the user, in a thread whose window closed: it stays off the board (argon's review, R1).
+      if (!human) return ok();
+      // The user typing there: it was resumed in a window that can't be told, so it is back.
+      forgetWindow(board, input.session_id);
+    }
     const s = ensureSession(board, input, env, 'working');
     if (!s) return ok();
     board.setSessionState(s.session_id, 'working');
-    // The user typing in a thread whose window closed: it was resumed in a window
-    // that can't be told, so it stays on the board from here.
-    if (human && windowClosed(board, s.session_id)) forgetWindow(board, s.session_id);
     // A waker turn carries only a marker: its wake text is added here, as
     // context (developer role in Codex) rather than as a user message.
     const wake = human ? null : board.takeWakeContext(s.session_id);
@@ -155,6 +160,8 @@ export function stop(input: CodexHookInput, env: NodeJS.ProcessEnv = process.env
   const board = openFor(input, env);
   try {
     debug(board, 'stop', input);
+    // A turn ending after its window closed: nobody to deliver to (argon's review, R1).
+    if (input.session_id && windowClosed(board, input.session_id)) return ok();
     const s = ensureSession(board, input, env, 'working');
     if (!s) return ok();
     // Already continuing because of a Stop hook: don't chain another

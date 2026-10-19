@@ -85,13 +85,15 @@ export async function discoverThread(
     if (isClaimed(id)) continue;
     const thread = await src.readThread(id);
     if (thread.parentThreadId || !samePath(thread.cwd, cwd) || thread.status.type === 'notLoaded') continue;
+    // One whose window closed is still loaded for a while, but it isn't another
+    // window here unless it is the one just resumed (found live, Oct 19); new or
+    // not, its own window is gone (argon's review, R2).
+    const closed = windowClosed(id);
     const created = threadCreatedMs(id);
-    const fresh = created !== null && created <= startedAt + 5000 && startedAt - created <= windowMs;
+    const fresh = !closed && created !== null && created <= startedAt + 5000 && startedAt - created <= windowMs;
     const resumed = fresh ? null : resumedAt(thread);
     const recent = fresh || (resumed !== null && Math.abs(resumed - startedAt) <= resumeWindowMs);
-    // One whose window closed is still loaded for a while, but it isn't another
-    // window here unless it is the one just resumed (found live, Oct 19).
-    if (!recent && windowClosed(id)) continue;
+    if (!recent && closed) continue;
     unclaimedInDir++;
     if (recent) candidates.push(thread);
   }

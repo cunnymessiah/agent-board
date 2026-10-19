@@ -231,15 +231,17 @@ export function apply(ctx: DshContext, config: Config = {}): void {
   /**
    * A session in use: it joins (or rejoins) the board under its model's handle,
    * taking the handle from older, quiet sessions of that model in the directory.
+   * Brought back for a wake (`forWake`: a restart, an unarchive) it only rejoins,
+   * under its own handle, and retires nobody (argon's review of f913a6c, R4).
    */
-  function use(agent: DshAgent, model: string, provider: string | null): void {
+  function use(agent: DshAgent, model: string, provider: string | null, forWake = false): void {
     const b = boardFor(agent);
     if (!b) return;
     const id = agent.id;
     const cwd = cwdOf(agent);
     // Only a session that is running too keeps its handle (or one brought back for a
     // wake not yet delivered: argon's review, R1); this one is the newest in use.
-    const keep = (peerId: string) => ctx.agents.get(peerId)?.status === 'running' || waking.has(peerId);
+    const keep = (peerId: string) => forWake || ctx.agents.get(peerId)?.status === 'running' || waking.has(peerId);
     listRoom(b);
     b.tx(() => {
       retirePeers(b, id, b.handleMap.handleFor(model), cwd, keep, HARNESS);
@@ -402,7 +404,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       for (const { agent } of back) waking.add(agent.id);
       for (const { agent, row, model } of back) {
         guard('rejoining an unarchived session', () => {
-          use(agent, model, routes.get(agent.id)?.provider ?? row.provider);
+          use(agent, model, routes.get(agent.id)?.provider ?? row.provider, true);
           if (agent.status !== 'running') b.setSessionState(agent.id, 'idle');
         });
       }
@@ -417,11 +419,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
   function stillToWake(b: Board, id: string): boolean {
     const row = b.session(id);
     if (!row?.model || archived(id) || !b.claimableCount(row.handle)) return false;
-    const own = b.handleMap.handleFor(row.model);
-    // A peer on its handle, or on its model's own one unless being woken too (it would be retired).
-    return !b
-      .liveSessions()
-      .some((s) => s.session_id !== id && (s.handle === row.handle || (s.handle === own && !waking.has(s.session_id) && ctx.agents.get(s.session_id)?.status !== 'running')));
+    return !b.liveSessions().some((s) => s.session_id !== id && s.handle === row.handle);
   }
 
   /**
@@ -492,7 +490,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       if (!open && !liveAtExit(b, r)) continue;
       if (open) {
         waking.add(id);
-        use(open, model, r.provider);
+        use(open, model, r.provider, true);
         continue;
       }
       // A load that failed isn't tried again here; opened by the user, it rejoins above (astra's review, R3).
@@ -515,7 +513,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
               // The board may have changed while it loaded (astra's review, R1): it stays as it is now.
               if (!stillToWake(b, id)) return;
               waking.add(id);
-              use(agent, model, r.provider);
+              use(agent, model, r.provider, true);
             }),
           (e) => {
             unresumable.add(id);

@@ -127,6 +127,9 @@ export interface WhoRow {
   unread: number;
 }
 
+/** Board meta recording a Codex thread's window process. */
+export const codexWindowKey = (threadId: string) => `codex-window:${threadId}`;
+
 export function pidAlive(pid: number | null | undefined): boolean {
   if (!pid) return false;
   try {
@@ -299,6 +302,9 @@ export class Board {
    */
   isLive(s: SessionRow): boolean {
     if (s.state === 'offline') return false;
+    // Codex keeps a thread loaded for 30 minutes after its window closes: the
+    // window, when known, decides (argon's review of fae6df4, R3).
+    if (s.harness === 'codex' && this.codexWindowClosed(s.session_id)) return false;
     // OpenCode: the directory's board MCP server polls the service and delivers
     // wakes, so a session is reachable only while that server runs (web review
     // OpenCode #3); the service outliving it proves nothing.
@@ -307,6 +313,18 @@ export class Board {
     if (s.harness === 'codex') return s.mcp_pid === null;
     if (s.harness_pid !== null) return pidAlive(s.harness_pid);
     return s.mcp_pid === null;
+  }
+
+  /** The Codex window (TUI process) a thread was opened in, when known (see adapters/codex-window.ts). */
+  codexWindow(threadId: string): number | null {
+    const v = this.getMeta(codexWindowKey(threadId));
+    return v ? (JSON.parse(v) as { pid: number }).pid : null;
+  }
+
+  /** Whether a thread's known Codex window has exited. */
+  codexWindowClosed(threadId: string): boolean {
+    const pid = this.codexWindow(threadId);
+    return pid !== null && !pidAlive(pid);
   }
 
   sessions(): SessionRow[] {
