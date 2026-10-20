@@ -769,6 +769,23 @@ describe('reused pids (process instances)', () => {
     expect(board.isLive(board.session('a')!)).toBe(true);
   });
 
+  it('a pid recorded without its start (before instances were kept) is judged by when its row last changed', () => {
+    const { board, clock } = tempBoard();
+    clock.t = Date.now() - 7 * 24 * hour; // a week ago
+    board.registerSession({ sessionId: 'oc', harness: 'opencode', model: 'glm-5.3', mcpPid: other, state: 'idle' });
+    board.db.prepare('UPDATE sessions SET mcp_proc = NULL').run(); // as a v10 server wrote it
+    // A process that started before the row last changed may still be the server: kept.
+    expect(board.reconcileProcs(new Map([[other, clock.t - hour]]), Date.now())).toBe(0);
+    expect(board.isLive(board.session('oc')!)).toBe(true);
+    // Its pid now belongs to a process started tonight (a cmd.exe, as seen live).
+    expect(board.reconcileProcs(new Map([[other, Date.now() - 60_000]]), Date.now())).toBe(1);
+    expect(board.session('oc')!.mcp_proc).toBe(`${other}@0`);
+    expect(board.isLive(board.session('oc')!)).toBe(false);
+    // A server that links to it later replaces the record.
+    board.linkMcp('oc', process.pid);
+    expect(board.isLive(board.session('oc')!)).toBe(true);
+  });
+
   it("an empty listing (one that failed) changes nothing", () => {
     const { board } = tempBoard();
     board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: other, state: 'idle' });

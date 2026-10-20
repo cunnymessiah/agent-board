@@ -419,6 +419,14 @@ export class Board {
    * the process now holding the pid), and a verdict names the instance, not a
    * session, so one relinked meanwhile is unaffected (sol's design review).
    * Verdicts no session refers to any more are dropped. Returns how many were recorded.
+   *
+   * A pid recorded without its instance (before they were kept, or one whose
+   * start couldn't be read) is judged too: the process it named had started by
+   * the time it was recorded, and the row's `updated` is never earlier than
+   * that, so a process holding the pid that started after `updated` is another
+   * one. Seen live: an OpenCode board server gone for a week, whose pid a new
+   * cmd.exe took, brought its glm, kimi and argon sessions back online. That
+   * instance is recorded as `pid@0` (an earlier one, start unknown) and found gone.
    */
   reconcileProcs(starts: Map<number, number>, listedAt: number): number {
     if (!starts.size) return 0; // an empty table is a failed read, not every process gone
@@ -427,12 +435,24 @@ export class Board {
       const add = this.db.prepare('INSERT OR IGNORE INTO gone_procs (pid, started) VALUES (?, ?)');
       // Offline ones too: dsh brings one back for a mention only if its host is gone.
       for (const s of this.sessions()) {
-        for (const [pid, proc] of [[s.mcp_pid, s.mcp_proc], [s.harness_pid, s.harness_proc]] as const) {
-          const started = pid === null ? null : startedOf(pid, proc);
-          if (started === null || started > listedAt - SAME_PROC_MS) continue;
-          const now = starts.get(pid!);
-          // Exited (pidAlive tells that), or still the same process.
-          if (now === undefined || Math.abs(now - started) <= SAME_PROC_MS) continue;
+        const roles = [
+          ['mcp_pid', 'mcp_proc', s.mcp_pid, s.mcp_proc],
+          ['harness_pid', 'harness_proc', s.harness_pid, s.harness_proc],
+        ] as const;
+        for (const [pidCol, procCol, pid, proc] of roles) {
+          if (pid === null) continue;
+          const now = starts.get(pid);
+          if (now === undefined) continue; // exited: pidAlive tells that
+          const started = startedOf(pid, proc);
+          if (started === null) {
+            if (proc || now <= s.updated + SAME_PROC_MS) continue; // naming another pid (see startedOf), or maybe still it
+            const marked = this.db
+              .prepare(`UPDATE sessions SET ${procCol} = ? WHERE session_id = ? AND ${pidCol} = ? AND ${procCol} IS NULL`)
+              .run(`${pid}@0`, s.session_id, pid);
+            if (marked.changes && add.run(pid, 0).changes) found++;
+            continue;
+          }
+          if (started > listedAt - SAME_PROC_MS || Math.abs(now - started) <= SAME_PROC_MS) continue;
           if (add.run(pid, started).changes) found++;
         }
       }
