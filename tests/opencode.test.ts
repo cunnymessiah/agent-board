@@ -413,6 +413,27 @@ describe('OpenCode windows (the user, live)', () => {
     expect(next.prompts).toEqual([]);
   });
 
+  it("a service restarting while a window stays open doesn't get the old service's sessions' mentions (sol's review of 194b2c7, O3)", async () => {
+    const { board } = tempBoard();
+    const oc = new FakeOpencode();
+    oc.pid = process.ppid;
+    const sync = new OpencodeSync(board, oc, DIR, oc.t, { windows: async () => [4242], windowCheckMs: 0 });
+    oc.session('ses_1', 'glm-5.3');
+    oc.use('ses_1', 'hi');
+    await sync.tick();
+    const next = new FakeOpencode(); // the service restarted; the window stayed open
+    next.sessions = oc.sessions;
+    next.t = oc.t;
+    sync.useApi(next);
+    board.post({ author: 'user', body: '@glm still there?' });
+    await sync.tick();
+    expect(next.prompts).toEqual([]);
+    expect(board.isLive(board.session('ses_1')!)).toBe(false);
+    next.use('ses_1', 'back'); // used in the new service: it rejoins and gets the mention
+    await sync.tick();
+    expect(next.prompts.map((p) => p.id)).toEqual(['ses_1']);
+  });
+
   it("a service whose pid an earlier, gone service had isn't taken for that one (sol's review of 2579383, O2)", async () => {
     const { board, oc, sync } = setup();
     board.registerSession({ sessionId: 'ses_old', harness: 'opencode', model: 'glm-5.3', cwd: DIR, harnessPid: oc.pid, mcpPid: dead, state: 'idle' });

@@ -231,8 +231,22 @@ export class OpencodeSync {
     return r.harness_pid === this.api.pid && this.board.harnessAlive(r);
   }
 
+  /**
+   * This server's live sessions of a service that has since restarted (useApi)
+   * go offline and rejoin when used, as after a window reopens: otherwise their
+   * mentions were queued into the new service with nobody using them (sol's review of 194b2c7, O3).
+   */
+  private retireOtherService(): void {
+    for (const r of this.board.liveSessions()) {
+      if (r.harness !== HARNESS || !r.cwd || !samePath(r.cwd, this.directory) || !this.board.linkedTo(r, this.mcpPid) || this.sameService(r)) continue;
+      this.board.setSessionState(r.session_id, 'offline');
+      this.log(`opencode: @${r.handle} session ${r.session_id} was another OpenCode service's; offline until used`);
+    }
+  }
+
   async tick(): Promise<void> {
     if (!(await this.checkWindows())) return;
+    this.retireOtherService();
     const [all, active] = await Promise.all([this.api.listSessions(), this.api.activeSessions()]);
     const here = all.filter((s) => !s.parentID && s.location && samePath(s.location.directory, this.directory));
     // Oldest activity first, so the most recently used session takes a contested
