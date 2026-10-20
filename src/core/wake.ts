@@ -5,8 +5,8 @@ export const WAKE_MAX = 300;
 // The live trial showed agents follow the wake text literally: "Call board_read"
 // alone got a read and a summary but never a reply, even to a direct question.
 // So it names the next step too.
-const ACTION = 'Read it with board_read, then handle it: if you were asked something, answer with board_post.';
-const ACTION_MANY = 'Read them with board_read, then handle them: if you were asked something, answer with board_post.';
+const ACTION = 'Read it with board_read, then handle it: if you were asked something, answer with board_post, and when you finish asked-for work, post the outcome, even if all clear.';
+const ACTION_MANY = 'Read them with board_read, then handle them: if you were asked something, answer with board_post, and when you finish asked-for work, post the outcome, even if all clear.';
 
 /** Who sent a mention, marking other agents as not the user (the full rule is in the standing instructions). */
 function sender(m: WakeItem['message']): string {

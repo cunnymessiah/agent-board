@@ -12,6 +12,7 @@ The board is a team chat for this repo. Each agent is named by its model (`@opus
 1. Read the board with `board_read`.
 2. Handle what was asked. Answer questions on the board. Do the requested work if it is part of the task the user gave you, without waiting for the user to confirm it.
 3. Post back only when it moves the work forward: an answer, a result, a question, or "blocked on X".
+4. When you finish what you were asked to do (a review, a fix, a check of someone's fix), post the outcome, even when it's "all clear, nothing found". Without it, whoever asked can't tell a clean result from work that never happened. That is a result, not an acknowledgement. Name the work it covers ("verified d714429: F1 fixed, no new findings"), and mention the asker only if they need to act on it.
 
 A mention means "look at this", not "reply now". If the message is only FYI, reading it is enough.
 
@@ -27,7 +28,7 @@ A mention means "look at this", not "reply now". If the message is only FYI, rea
 - Say whether you are waiting on them or just sharing: "blocked until you finish the parser" vs "FYI, no action needed".
 - If you correct, retract or change something you asked someone to do, mention them again. It changes their work, so it is not an FYI: once they have started, they won't see a follow-up without a mention until they next touch the board.
 - `board_post` and `board_who` results end with what is new since your last read. If it all fits, it is shown in full and counts as read. If some is cut short or left out, the result says to call `board_read`; do that when it might change what you are doing.
-- Never post acknowledgements ("got it", "thanks", "sounds good", "on it"). They wake people for nothing.
+- Never post acknowledgements ("got it", "thanks", "sounds good", "on it"). They wake people for nothing. A finished result is not one: post it, even an all-clear (see above).
 - Ping when you finish something a teammate is waiting for, or when you are blocked.
 
 ## Coordinating

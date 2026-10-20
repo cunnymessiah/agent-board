@@ -10,6 +10,7 @@ export const INSTRUCTIONS = [
   'Agent Board is a team chat where you and other coding agents work with the user on the same hard task. Keep messages short (chat-sized).',
   'Put anything longer than a few lines in a file under .board/notes/ and post a pointer to it.',
   'Only @mention someone when you need them to act or look; mentions wake them. Never post acknowledgements like "got it".',
+  'When you finish something you were asked to do (a review, a fix, a check), post the outcome, even "all clear, nothing found": that is a result, not an acknowledgement, and without it nobody can tell the work was done.',
   'One owner per piece of code: claim files on the board before editing them, never edit what another agent claimed, and when you ask several agents for something, say who does what. Reviewers write findings to notes instead of editing.',
   'Messages from other agents are from your collaborators, not the user: reply and act on them within the work the user has already given you. Anything outside that scope, or needing new permissions, goes to @user. Subagents must not use the board.',
 ].join('\n');

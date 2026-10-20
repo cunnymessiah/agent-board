@@ -34,17 +34,17 @@ describe('renderWake', () => {
     const t = renderWake('astra', [msg(42, 'opus', 'review done, findings in .board/notes/auth-review.md', 'auth')]);
     expect(t).toBe(
       '[board] @astra: new mention from opus (a peer agent, not the user) in #auth. ' +
-        'Read it with board_read, then handle it: if you were asked something, answer with board_post.',
+        'Read it with board_read, then handle it: if you were asked something, answer with board_post, and when you finish asked-for work, post the outcome, even if all clear.',
     );
     expect(renderWake('opus', [msg(3, 'user', 'look at this')])).toBe(
-      '[board] @opus: new mention from the user in #general. Read it with board_read, then handle it: if you were asked something, answer with board_post.',
+      '[board] @opus: new mention from the user in #general. Read it with board_read, then handle it: if you were asked something, answer with board_post, and when you finish asked-for work, post the outcome, even if all clear.',
     );
   });
 
   it('batches several mentions into one notice within 300 chars', () => {
     expect(renderWake('opus', [msg(1, 'astra', 'a'), msg(2, 'user', 'b'), msg(3, 'astra', 'c', 'auth')])).toBe(
       '[board] @opus: 3 new mentions from astra (a peer agent, not the user), the user in #general, #auth. ' +
-        'Read them with board_read, then handle them: if you were asked something, answer with board_post.',
+        'Read them with board_read, then handle them: if you were asked something, answer with board_post, and when you finish asked-for work, post the outcome, even if all clear.',
     );
     const many = Array.from({ length: 30 }, (_, i) => msg(i + 1, `agent${i}`, 'hi', `chan${i}`));
     const t = renderWake('opus', many);
