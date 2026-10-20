@@ -89,7 +89,7 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
         board.restartSession(s.id, o.servicePid);
         if (existing.state === 'offline') board.setSessionState(s.id, o.state);
         board.linkMcp(s.id, o.mcpPid);
-      } else if (existing.mcp_pid !== o.mcpPid) {
+      } else if (!board.linkedTo(existing, o.mcpPid)) {
         board.linkMcp(s.id, o.mcpPid);
       }
       board.settleHandle(s.id);

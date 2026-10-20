@@ -414,6 +414,46 @@ describe('dsh plugin', () => {
     }
   });
 
+  it("an open numbered session takes its base handle and is woken once the session holding it closes (argon's review of e517965..bc1b329, R2)", async () => {
+    await withHost(async ({ dir, board, h }) => {
+      const a = h.agent('ses_a', dir);
+      a.status = 'running'; // so the second session doesn't replace it
+      await h.request(a);
+      const b = h.agent('ses_b', dir);
+      await h.request(b);
+      expect(board.session('ses_b')!.handle).toBe('deepseek-2');
+      a.status = 'idle';
+      h.emit('agent/disposed', { agent: a }); // the user closes the first
+      h.agents.delete('ses_a');
+      board.post({ author: 'user', body: '@deepseek over to you' });
+      await until(() => b.followups.length === 1);
+      expect(board.session('ses_b')!.handle).toBe('deepseek');
+    });
+  });
+
+  it("after dsh crashed, a new host on the same pid leaves the crashed host's session to be woken, not marked closed (argon's review of e517965..bc1b329, R3)", async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    writeFileSync(roomsFile, JSON.stringify([board.room.root]));
+    // Left live by a host that crashed; this test's process stands for a new host that got its pid.
+    board.registerSession({ sessionId: 'ses_crash', harness: 'dsh', model: 'deepseek-v4', cwd: dir, harnessPid: process.pid, mcpPid: process.pid, state: 'idle' });
+    const was = `${process.pid}@${Date.now() - 3600_000}`;
+    board.db.prepare('UPDATE sessions SET harness_proc = ?, mcp_proc = ?').run(was, was);
+    board.post({ author: 'user', body: '@deepseek still there?' });
+    const h = host(10, new Map(), { roomsFile, saved: new Map([['ses_crash', dir]]) });
+    try {
+      await new Promise((r) => setTimeout(r, 60)); // deliveries run; the crashed host's instance isn't known gone yet
+      expect(board.session('ses_crash')!.state).toBe('idle');
+      expect(h.resumed).toEqual([]);
+      board.reconcileProcs(new Map([[process.pid, Date.now() - 1000]]), Date.now()); // the minute check finds it gone
+      await until(() => h.agents.get('ses_crash')?.followups.length === 1);
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
   it('after a restart, loads only the newest session of a handle, and gives up on one that fails to load', async () => {
     const dir = tempDir();
     const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));

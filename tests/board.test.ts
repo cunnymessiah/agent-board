@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatPost, formatRead, formatUnreadPeek, formatWho } from '../src/core/index.ts';
+import { SELF_STARTED, formatPost, formatRead, formatUnreadPeek, formatWho } from '../src/core/index.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -563,8 +563,9 @@ describe('numbered handles are temporary', () => {
   it('a model switch to a new handle, while another session keeps the old one, starts its inbox at the latest message', () => {
     const { board } = tempBoard();
     for (let i = 0; i < 5; i++) board.post({ author: 'user', body: `history ${i}` });
-    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', handle: 'astra', mcpPid: process.pid, state: 'idle' });
-    board.registerSession({ sessionId: 'b', harness: 'codex', model: 'gpt-6-astra', handle: 'astra', mcpPid: process.pid, state: 'idle' });
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.registerSession({ sessionId: 'b', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.db.prepare("UPDATE sessions SET handle = 'astra' WHERE session_id = 'b'").run(); // both on astra
     board.setSessionModel('b', 'kimi-k3');
     expect(board.session('b')!.handle).toBe('kimi');
     expect(board.unreadCount('kimi')).toBe(1); // only the switch notice
@@ -694,9 +695,20 @@ describe('settling handles (settleHandle)', () => {
     board.post({ author: 'user', body: '@astra-9 for b' });
     board.restartSession('a', null);
     board.setSessionState('a', 'idle');
+    board.settleHandle('a'); // as every adapter does once the session is back
     expect(board.session('a')!.handle).toBe('astra-9-2');
     expect(board.session('b')!.handle).toBe('astra-9');
     expect(board.mentionsPending('astra-9')).toBe(1);
+  });
+
+  it("a handle given with BOARD_AGENT stays through model reports and re-registration (argon's review of e517965..bc1b329, R1)", () => {
+    const { board } = tempBoard();
+    reg(board, 'a', { handle: 'reviewer' });
+    expect(board.setSessionModel('a', 'gpt-6-astra')).toEqual({ handle: 'reviewer', previous: null }); // a Codex hook's report
+    expect(board.setSessionModel('a', 'gpt-6.1-sol')).toEqual({ handle: 'reviewer', previous: null }); // a /model switch
+    expect(board.session('a')).toMatchObject({ handle: 'reviewer', model: 'gpt-6.1-sol' });
+    reg(board, 'a'); // Claude's SessionStart on compaction: no handle passed for an existing session
+    expect(board.session('a')!.handle).toBe('reviewer');
   });
 
   it('a session renumbered while away goes back to its base handle when it returns and the base is free', () => {
@@ -784,6 +796,29 @@ describe('reused pids (process instances)', () => {
     // A server that links to it later replaces the record.
     board.linkMcp('oc', process.pid);
     expect(board.isLive(board.session('oc')!)).toBe(true);
+  });
+
+  it("a standby entry left by an earlier process with the pid is replaced, and doesn't count that one's sessions (argon's review, R4)", () => {
+    const { board } = tempBoard();
+    const info = { harness: 'codex', harnessPid: other, cwd: '/repo', since: Date.now() };
+    board.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run(`standby:${process.pid}`, JSON.stringify({ ...info, since: 1, proc: `${process.pid}@1` }));
+    board.setStandby(process.pid, info);
+    expect(JSON.parse(board.getMeta(`standby:${process.pid}`)!)).toMatchObject({ since: info.since, proc: `${process.pid}@${SELF_STARTED}` });
+    // A session the crashed server with this pid served, before the check found it gone.
+    board.registerSession({ sessionId: 'old', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.db.prepare("UPDATE sessions SET mcp_proc = ? WHERE session_id = 'old'").run(`${process.pid}@1`);
+    expect(board.standby()).toMatchObject([{ mcpPid: process.pid, harness: 'codex' }]);
+  });
+
+  it('a verdict is dropped once no session links that pid any more', () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: other, state: 'idle' });
+    setProc(board, 'a', 'mcp_proc', other, Date.now() - hour);
+    expect(board.reconcileProcs(new Map([[other, Date.now() - 60_000]]), Date.now())).toBe(1);
+    board.restartSession('a', null); // its server is gone: the link is cleared
+    expect(board.session('a')).toMatchObject({ mcp_pid: null, mcp_proc: null });
+    board.reconcileProcs(new Map([[process.pid, SELF_STARTED]]), Date.now());
+    expect(board.db.prepare('SELECT COUNT(*) AS n FROM gone_procs').get()).toEqual({ n: 0 });
   });
 
   it("an empty listing (one that failed) changes nothing", () => {

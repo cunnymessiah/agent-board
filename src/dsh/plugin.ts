@@ -334,7 +334,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
    */
   function handOver(b: Board, from: string, handle: string): void {
     for (const r of b.liveSessions()) {
-      if (r.session_id === from || r.harness !== HARNESS || r.mcp_pid !== process.pid || r.handle === handle) continue;
+      if (r.session_id === from || r.harness !== HARNESS || !b.linkedTo(r, process.pid) || r.handle === handle) continue;
       const peer = ctx.agents.get(r.session_id);
       const route = routes.get(r.session_id);
       if (peer?.status !== 'running' || !route || ownHandle(b, route.model) !== handle) continue;
@@ -547,8 +547,17 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       if (b.paused) continue;
       guard('waking a closed session', () => wakeCold(b));
       const byHandle = new Map<string, ReturnType<Board['liveSessions']>[number]>();
-      for (const r of b.liveSessions()) {
-        if (r.harness !== HARNESS || r.mcp_pid !== process.pid) continue;
+      // A model one of whose sessions is loading or being woken: that one comes back under its handle first (sonnet review).
+      const loading = new Set(resuming.values());
+      for (const id of waking) {
+        const w = b.session(id);
+        if (w?.model) loading.add(ownHandle(b, w.model));
+      }
+      for (let r of b.liveSessions()) {
+        if (r.harness !== HARNESS || !b.linkedTo(r, process.pid)) continue;
+        // An open numbered session (deepseek-2) takes its base handle once the
+        // session holding it closes (argon's review of e517965..bc1b329, R2).
+        if (r.model && !loading.has(ownHandle(b, r.model)) && b.settleHandle(r.session_id) !== r.handle) r = b.session(r.session_id)!;
         const cur = byHandle.get(r.handle);
         if (!cur || r.started > cur.started) byHandle.set(r.handle, r);
       }
@@ -605,7 +614,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
   }, 'agent-board: process check');
 
   /** This host's sessions on a board: rows it serves, live while dsh runs. */
-  const hosted = (b: Board) => b.liveSessions().filter((r) => r.harness === HARNESS && r.mcp_pid === process.pid);
+  const hosted = (b: Board) => b.liveSessions().filter((r) => r.harness === HARNESS && b.linkedTo(r, process.pid));
 
   // Unloading (a reload, or the plugin turned off) ends delivery, so this host's
   // sessions go offline rather than look reachable while dsh runs on; they are

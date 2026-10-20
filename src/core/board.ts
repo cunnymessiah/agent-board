@@ -68,6 +68,8 @@ export interface SessionRow {
   /** The MCP server's and harness's process instances (`pid@started`), when known (see Board.reconcileProcs). */
   mcp_proc?: string | null;
   harness_proc?: string | null;
+  /** 1 when the handle was given explicitly (BOARD_AGENT), not taken from the model. */
+  pinned?: number;
 }
 
 export interface ChannelRow {
@@ -196,6 +198,15 @@ export function procOf(pid: number | null | undefined, started?: number | null):
  */
 function ofMappedHandle(handle: string, mapped: string): boolean {
   return handle === mapped || (handle.startsWith(`${mapped}-`) && /^\d+$/.test(handle.slice(mapped.length + 1)));
+}
+
+/** The process instance a standby entry was written by; undefined for one written before they were kept. */
+function standbyProc(value: string): string | null | undefined {
+  try {
+    return (JSON.parse(value) as { proc?: string | null }).proc;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The start time a stored instance records for `pid`; null if unknown or it names another pid. */
@@ -459,7 +470,8 @@ export class Board {
       this.db
         .prepare(
           `DELETE FROM gone_procs WHERE (pid || '@' || started) NOT IN
-             (SELECT mcp_proc FROM sessions WHERE mcp_proc IS NOT NULL UNION SELECT harness_proc FROM sessions WHERE harness_proc IS NOT NULL)`,
+             (SELECT mcp_proc FROM sessions WHERE mcp_pid IS NOT NULL AND mcp_proc IS NOT NULL
+              UNION SELECT harness_proc FROM sessions WHERE harness_pid IS NOT NULL AND harness_proc IS NOT NULL)`,
         )
         .run();
       return found;
@@ -571,12 +583,13 @@ export class Board {
     this.tx(() => {
       const now = this.now();
       const before = this.session(sessionId);
+      const keepMcp = before && this.mcpAlive(before) ? 1 : 0;
       this.db
         .prepare(
-          `UPDATE sessions SET harness_pid = ?, harness_proc = ?, mcp_pid = CASE WHEN ? THEN mcp_pid END,
+          `UPDATE sessions SET harness_pid = ?, harness_proc = ?, mcp_pid = CASE WHEN ? THEN mcp_pid END, mcp_proc = CASE WHEN ? THEN mcp_proc END,
              started = ?, updated = ? WHERE session_id = ?`,
         )
-        .run(harnessPid, procOf(harnessPid, harnessStarted), before && this.mcpAlive(before) ? 1 : 0, now, now, sessionId);
+        .run(harnessPid, procOf(harnessPid, harnessStarted), keepMcp, keepMcp, now, now, sessionId);
       const s = this.session(sessionId);
       if (s?.harness === 'codex') {
         this.supersedeLocked(sessionId, 'codex', s.handle, s.cwd);
@@ -599,7 +612,10 @@ export class Board {
   setStandby(mcpPid: number, info: Omit<StandbyRow, 'mcpPid'> | null): void {
     const key = `standby:${mcpPid}`;
     if (!info) return this.setMeta(key, null);
-    if (!this.getMeta(key)) this.setMeta(key, JSON.stringify(info));
+    // One left by an earlier process with this pid is replaced (argon's review of e517965..bc1b329, R4).
+    const proc = procOf(mcpPid);
+    const cur = this.getMeta(key);
+    if (!cur || standbyProc(cur) !== proc) this.setMeta(key, JSON.stringify({ ...info, proc }));
   }
 
   /**
@@ -610,11 +626,15 @@ export class Board {
     const out: StandbyRow[] = [];
     for (const row of this.db.prepare("SELECT key, value FROM meta WHERE key LIKE 'standby:%'").all() as { key: string; value: string }[]) {
       const mcpPid = Number(row.key.slice('standby:'.length));
-      if (!pidAlive(mcpPid)) {
+      const { proc, ...entry } = JSON.parse(row.value) as Omit<StandbyRow, 'mcpPid'> & { proc?: string | null };
+      // Exited, or its pid now another process's.
+      if (!this.procAlive(mcpPid, proc)) {
         this.setMeta(row.key, null);
         continue;
       }
-      if (!live.some((s) => s.mcp_pid === mcpPid)) out.push({ mcpPid, ...(JSON.parse(row.value) as Omit<StandbyRow, 'mcpPid'>) });
+      // A session linked to an earlier process with this pid isn't this server's.
+      const serves = (s: SessionRow) => s.mcp_pid === mcpPid && (!proc || !s.mcp_proc || s.mcp_proc === proc);
+      if (!live.some(serves)) out.push({ mcpPid, ...entry });
     }
     return out;
   }
@@ -663,7 +683,7 @@ export class Board {
 
   /** Whether a session's handle is its model's (or a numbered one of it), not one set with BOARD_AGENT. */
   private modelHandled(s: SessionRow): s is SessionRow & { model: string } {
-    return !!s.model && ofMappedHandle(s.handle, this.handleMap.handleFor(s.model));
+    return !s.pinned && !!s.model && ofMappedHandle(s.handle, this.handleMap.handleFor(s.model));
   }
 
   /**
@@ -682,13 +702,15 @@ export class Board {
    *    its model's handle if free, else a numbered one.
    *
    * It never takes a handle from a live session: retiring one is the adapter's
-   * decision. Handles set with BOARD_AGENT, and mapped handles that end in a
-   * number, are left alone. Returns the handle.
+   * decision. Nor does a session that isn't live take one: adapters settle
+   * from their polls too (argon's review of e517965..bc1b329, R2), and one
+   * restarting settles again once it is back. Handles set with BOARD_AGENT are
+   * left alone. Returns the handle.
    */
   settleHandle(sessionId: string): string {
     return this.tx(() => {
       const s = this.session(sessionId);
-      if (!s || !this.modelHandled(s)) return s?.handle ?? '';
+      if (!s || !this.modelHandled(s) || !this.isLive(s)) return s?.handle ?? '';
       const base = this.handleMap.handleFor(s.model);
       const shared = this.heldByOther(s.handle, sessionId);
       if (this.isNumberedHandle(s.handle) && !this.heldByOther(base, sessionId)) {
@@ -764,8 +786,8 @@ export class Board {
       const keepMcp = !input.mcpPid && !!existing && this.mcpAlive(existing);
       this.db
         .prepare(
-          `INSERT INTO sessions (session_id, handle, harness, model, state, cwd, harness_pid, mcp_pid, started, updated, provider, harness_proc, mcp_proc)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO sessions (session_id, handle, harness, model, state, cwd, harness_pid, mcp_pid, started, updated, provider, harness_proc, mcp_proc, pinned)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(session_id) DO UPDATE SET
              harness = excluded.harness,
              model = COALESCE(excluded.model, sessions.model),
@@ -792,6 +814,8 @@ export class Board {
           input.provider ?? null,
           procOf(input.harnessPid, input.harnessStarted),
           keepMcp ? (existing!.mcp_proc ?? null) : procOf(input.mcpPid),
+          // Only a new session's: an existing one keeps what it was given (see setSessionModel).
+          input.handle ? 1 : 0,
         );
       // A resumed session's handle may have been taken, or a base one freed
       // (argon's review #2), and so may a live one's that registers again: a
@@ -921,6 +945,11 @@ export class Board {
       const s = this.session(sessionId);
       if (!s) throw new BoardError(`Unknown session ${sessionId}.`);
       const id = normalizeModel(model);
+      // A handle set with BOARD_AGENT stays whatever model the session reports (argon's review of e517965..bc1b329, R1).
+      if (s.pinned) {
+        if (s.model !== id) this.db.prepare('UPDATE sessions SET model = ?, updated = ? WHERE session_id = ?').run(id, this.now(), sessionId);
+        return { handle: s.handle, previous: null };
+      }
       const mapped = this.handleMap.handleFor(id);
       // Same model under its mapped handle (or a numbered variant like astra-2): nothing to do.
       if (s.model === id && ofMappedHandle(s.handle, mapped)) return { handle: s.handle, previous: null };

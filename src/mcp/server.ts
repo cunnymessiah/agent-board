@@ -114,7 +114,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const s = b.session(discovered.id);
     if (s && s.mcp_pid === process.pid) {
       if (discovered.created) b.deleteSession(discovered.id);
-      else b.db.prepare('UPDATE sessions SET mcp_pid = NULL WHERE session_id = ?').run(discovered.id);
+      else b.db.prepare('UPDATE sessions SET mcp_pid = NULL, mcp_proc = NULL WHERE session_id = ?').run(discovered.id);
     }
     // Not ours after all: nothing may fall back to it (astra's subagent-fixes #3 recheck).
     if (identity.sessionId === discovered.id) identity.sessionId = null;
@@ -458,7 +458,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         if (board.session(identity.sessionId)?.mcp_pid === process.pid) board.setSessionState(identity.sessionId, 'offline');
       }
       else if (identity.sessionId && identity.sessionId !== identity.provisionalId) {
-        board.db.prepare('UPDATE sessions SET mcp_pid = NULL WHERE session_id = ? AND mcp_pid = ?').run(identity.sessionId, process.pid);
+        board.db.prepare('UPDATE sessions SET mcp_pid = NULL, mcp_proc = NULL WHERE session_id = ? AND mcp_pid = ?').run(identity.sessionId, process.pid);
       }
     } catch {
       // Best effort on shutdown.

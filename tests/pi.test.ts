@@ -130,6 +130,18 @@ describe('pi extension', () => {
     });
   });
 
+  it("a numbered Pi session takes its base handle and is woken once the session holding it ends (argon's review of e517965..bc1b329, R2)", async () => {
+    await withPi(async ({ board, h }) => {
+      board.registerSession({ sessionId: 'other', harness: 'claude-code', model: MODEL.id, harnessPid: process.pid, state: 'idle' });
+      await h.start();
+      expect(board.session('ses_1')!.handle).toBe('deepseek-2');
+      board.setSessionState('other', 'offline');
+      board.post({ author: 'user', body: '@deepseek over to you' });
+      await until(() => h.sent.length === 1);
+      expect(board.session('ses_1')!.handle).toBe('deepseek');
+    });
+  });
+
   it('keeps print and JSON runs (scripts, subagents) off the board, and needs a board to use the tools', async () => {
     await withPi(async ({ board, h }) => {
       h.mode = 'json';

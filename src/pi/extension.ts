@@ -142,6 +142,7 @@ export function createExtension(config: Config = {}) {
           b.setSessionModel(id, model.id);
           if (existing.provider !== model.provider) b.setSessionProvider(id, model.provider);
           if (state) b.setSessionState(id, state);
+          b.settleHandle(id);
           return;
         }
         // New, or back after going offline (a resumed session, or Pi restarted).
@@ -181,8 +182,12 @@ export function createExtension(config: Config = {}) {
       recover(b, id);
       if (stoppedAt !== null && Date.now() - stoppedAt >= holdAfterStopMs) stoppedAt = null;
       if (b.paused || stoppedAt !== null) return;
-      const row = b.session(id);
-      if (!row || !b.isLive(row) || !b.claimableCount(row.handle)) return;
+      let row = b.session(id);
+      if (!row || !b.isLive(row)) return;
+      // A numbered session (deepseek-2) takes its base handle once the session
+      // holding it has gone (argon's review of e517965..bc1b329, R2).
+      if (b.settleHandle(id) !== row.handle) row = b.session(id)!;
+      if (!b.claimableCount(row.handle)) return;
       const items = b.claimWakes(row.handle, HARNESS);
       if (!items.length) return;
       const message = wakeMessage(row.handle, items);

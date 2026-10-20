@@ -95,7 +95,9 @@ function unregisteredKey(sessionId: string): string {
 function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.ProcessEnv, state: string | null): SessionRow | null {
   if (!input.session_id) return null;
   const existing = board.session(input.session_id);
-  if (existing) return existing;
+  // A numbered session (opus-2) takes its base handle once the session holding it
+  // has gone, at its next hook or watcher poll, as Codex's do (argon's review of e517965..bc1b329, R2).
+  if (existing) return board.settleHandle(existing.session_id) === existing.handle ? existing : board.session(existing.session_id);
   const model = input.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
   if (!model && !env.BOARD_AGENT) return null;
   // Finding Claude's pid can take a second (PowerShell on Windows), and the

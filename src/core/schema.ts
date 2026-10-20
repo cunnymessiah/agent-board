@@ -166,4 +166,10 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (pid, started)
   );
   `,
+  // v12: a handle given with BOARD_AGENT stays the session's whatever model it
+  // reports; before, the next model report moved it to the model's handle
+  // (argon's review of e517965..bc1b329, R1).
+  `
+  ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+  `,
 ];

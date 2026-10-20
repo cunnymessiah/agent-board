@@ -443,6 +443,21 @@ describe('an interrupted turn (opus review, P2-4)', () => {
   });
 });
 
+describe('a numbered Claude session', () => {
+  it("takes its base handle at its next hook once the session holding it ends (argon's review of e517965..bc1b329, R2)", () => {
+    const { dir, env, board, start } = setup();
+    start('s1');
+    start('s2');
+    expect(withBoard(board, (b) => b.session('s2')!.handle)).toBe('opus-2');
+    sessionEnd({ session_id: 's1', cwd: dir }, env);
+    withBoard(board, (b) => b.post({ author: 'user', body: '@opus anyone?' }));
+    // Its Stop delivers the base handle's mention by continuing the turn.
+    const r = JSON.parse(stop({ session_id: 's2', cwd: dir }, env).stdout!).hookSpecificOutput;
+    expect(r.additionalContext).toMatch(/@opus: new mention from the user/);
+    expect(withBoard(board, (b) => b.session('s2')!.handle)).toBe('opus');
+  });
+});
+
 describe('board init --claude', () => {
   it('merges the MCP server and hooks into existing config, idempotently', () => {
     const root = tempDir();
