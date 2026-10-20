@@ -343,7 +343,8 @@ describe("board doctor's remaining checks (argon's review of 798479c..035e94d)",
       // A stray begin above another plugin's row, then the board's row with a plugin that's gone.
       writeFileSync(patch, `# agent-board:begin\n- id: other\n  name: '${exists}'\n# agent-board:begin\n- insert:\n    - id: agent-board\n      name: '${gone}'\n# agent-board:end\n`);
       expect(await doctorReport(board)).toMatch(/^DeepSeek Harness: FIX: .*loads .*plugin\.ts, which doesn't exist/m);
-      writeFileSync(patch, `# agent-board:begin\n- insert:\n    - id: agent-board\n      name: 'file:not-a-valid-url'\n# agent-board:end\n`);
+      // Not a URL on any platform ('file:x' is one on Linux, file:///x).
+      writeFileSync(patch, `# agent-board:begin\n- insert:\n    - id: agent-board\n      name: 'not a url'\n# agent-board:end\n`);
       expect(await doctorReport(board)).toMatch(/^DeepSeek Harness: FIX: the board's row in .* doesn't name the plugin by file URL/m);
     } finally {
       if (prev === undefined) delete process.env.DSH_HOME;

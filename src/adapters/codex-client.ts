@@ -47,7 +47,11 @@ export class CodexClient extends EventEmitter {
     // cmd.exe looks for a bare command in the current directory before PATH, so a
     // codex.bat in the repo would run instead of Codex (opus review); this turns that off.
     const env = { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' };
-    this.proc = spawn(`${this.codexBin} app-server proxy`, { shell: true, windowsHide: true, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    // Elsewhere the shell execs the command, so this process is the proxy: dash
+    // (Ubuntu's sh) runs a command as its child otherwise, and killing the shell
+    // left the proxy running (found by CI on Ubuntu).
+    const exec = process.platform === 'win32' ? '' : 'exec ';
+    this.proc = spawn(`${exec}${this.codexBin} app-server proxy`, { shell: true, windowsHide: true, env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc.stderr.on('data', (d) => this.emit('stderr', String(d)));
     this.proc.on('exit', () => this.fail(new Error('codex app-server proxy exited')));
     this.proc.on('error', (e) => this.fail(e));

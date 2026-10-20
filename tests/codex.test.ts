@@ -736,7 +736,8 @@ describe('board init --codex', () => {
     const stopCmds = file.hooks.Stop.flatMap((g: any) => g.hooks.map((h: any) => h.command));
     expect(stopCmds).toHaveLength(2);
     expect(stopCmds[1]).toMatch(/index\.ts" hook codex stop$/);
-    expect(r.mcpCommand).toMatch(/^codex mcp add board --env BOARD_HARNESS=codex -- node ".*index\.ts" mcp$/);
+    // Node by name, or by path where that's safe in a shell (macOS, Linux).
+    expect(r.mcpCommand).toMatch(/^codex mcp add board --env BOARD_HARNESS=codex -- (\S*\/)?node ".*index\.ts" mcp$/);
   });
 });
 
@@ -765,7 +766,9 @@ describe('Codex thread discovery (MCP server startup)', () => {
     const otherRepo = thread(uuidAt(t0 - 100), 'F:/other');
     const child = thread(uuidAt(t0 - 50), 'F:/repo', { parentThreadId: mine.id });
     const claimed = (id: string) => id === ended.id; // its session ended on the board
-    expect((await discoverThread(source([ended, otherRepo, child, mine]), 'f:/repo/', t0, claimed))?.id).toBe(mine.id);
+    // A trailing slash, and on Windows (case-insensitive paths) another case, is the same directory.
+    const here = process.platform === 'win32' ? 'f:/repo/' : 'F:/repo/';
+    expect((await discoverThread(source([ended, otherRepo, child, mine]), here, t0, claimed))?.id).toBe(mine.id);
   });
 
   it('fails closed on a resumed old thread next to an unrelated new one (review #1 repro)', async () => {

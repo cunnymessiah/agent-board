@@ -11,7 +11,9 @@ afterEach(() => {
 });
 
 export function tempDir(prefix = 'board-test-'): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  // The long form of the path: a Windows temp dir may be given in 8.3 form
+  // (C:\Users\RUNNER~1, on GitHub's runners) while git reports the long one.
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   return dir;
 }
