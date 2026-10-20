@@ -276,6 +276,20 @@ describe('handle moves and limits', () => {
   });
 });
 
+describe('unread counts', () => {
+  it("a handle whose conversation moved away counts only mentions waiting for it, not the whole board", () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'pi', harness: 'pi', model: 'gemini-3-pro', mcpPid: process.pid, state: 'idle' });
+    const old = board.session('pi')!.handle;
+    for (let i = 0; i < 5; i++) board.post({ author: 'user', body: `chat ${i}` });
+    board.setSessionModel('pi', 'claude-fable-5-1'); // its read position moves to fable
+    const shown = () => board.who().find((r) => r.handle === old)!.unread;
+    expect(shown()).toBe(0);
+    board.post({ author: 'user', body: `@${old} are you around?` });
+    expect(shown()).toBe(1);
+  });
+});
+
 describe('reading', () => {
   it('shows the day each message was posted, not just the time', () => {
     const { board, clock } = tempBoard();

@@ -1708,6 +1708,19 @@ export class Board {
     return row.n;
   }
 
+  /**
+   * What a session taking `handle` would find unread, for who and profiles. A
+   * handle with no read position has no inbox: its conversation moved to another
+   * handle (argon after a switch to fable), or it never joined. A session taking
+   * it starts at the latest message (startInbox), so only the mentions waiting
+   * for it count; counting from #1 showed argon with 294 unread (a fresh fable
+   * session, reading board_who).
+   */
+  waitingFor(handle: string): number {
+    if (this.db.prepare('SELECT 1 FROM cursors WHERE handle = ? LIMIT 1').get(handle)) return this.unreadCount(handle);
+    return this.mentionsPending(handle);
+  }
+
   /** Mentions of `handle` it hasn't read yet, whether or not a wake was sent. */
   mentionsPending(handle: string): number {
     const row = this.db
@@ -1884,7 +1897,7 @@ export class Board {
           const live = this.isLive(s);
           return { harness: s.harness, state: live ? s.state : 'offline', updated: s.updated, live, outdated: live && this.runsOldCode(s.mcp_pid) };
         }),
-      unread: this.unreadCount(h.handle),
+      unread: this.waitingFor(h.handle),
     }));
   }
 

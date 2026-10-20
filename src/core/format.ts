@@ -148,6 +148,6 @@ export function formatProfile(board: Board, handle: string, me?: string): string
   }
   if (!sessions.length) lines.push('Status: has not joined the board yet; mentions wait until it does.');
   const mentions = board.mentionsPending(h.handle);
-  lines.push(`Unread: ${board.unreadCount(h.handle)}${mentions ? ` (${mentions} mention${mentions > 1 ? 's' : ''})` : ''}.`);
+  lines.push(`Unread: ${board.waitingFor(h.handle)}${mentions ? ` (${mentions} mention${mentions > 1 ? 's' : ''})` : ''}.`);
   return lines.join('\n');
 }
