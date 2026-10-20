@@ -600,6 +600,80 @@ describe('numbered handles are temporary', () => {
   });
 });
 
+describe('settling handles (settleHandle)', () => {
+  const reg = (board: ReturnType<typeof tempBoard>['board'], id: string, extra: Record<string, unknown> = {}) =>
+    board.registerSession({ sessionId: id, harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle', ...extra });
+
+  it("a numbered session takes its model's handle with its mentions once that is free", () => {
+    const { board } = tempBoard();
+    reg(board, 'a');
+    expect(reg(board, 'b').handle).toBe('astra-2');
+    board.post({ author: 'user', body: '@astra-2 for b' });
+    board.post({ author: 'user', body: '@astra for a' });
+    expect(board.settleHandle('b')).toBe('astra-2'); // a still runs: never taken from it
+    board.setSessionState('a', 'offline');
+    expect(board.settleHandle('b')).toBe('astra');
+    expect(board.read('astra').messages.map((m) => m.body)).toEqual(expect.arrayContaining(['@astra-2 for b']));
+    expect(board.mentionsPending('astra-2')).toBe(0);
+  });
+
+  it('a returning session whose handle another took gets a free one and leaves that inbox alone', () => {
+    const { board } = tempBoard();
+    reg(board, 'a');
+    board.setSessionState('a', 'offline');
+    reg(board, 'b'); // takes astra while a is away
+    board.post({ author: 'user', body: '@astra for b' });
+    board.setSessionState('a', 'idle');
+    expect(board.settleHandle('a')).toBe('astra-2');
+    expect(board.session('b')!.handle).toBe('astra');
+    expect(board.mentionsPending('astra')).toBe(1);
+    expect(board.mentionsPending('astra-2')).toBe(0);
+  });
+
+  it('checks holders on the whole board, not just one directory or harness', () => {
+    const { board } = tempBoard();
+    reg(board, 'a', { cwd: '/repo/main', harness: 'opencode' });
+    reg(board, 'b', { cwd: '/repo/worktree' });
+    expect(board.session('b')!.handle).toBe('astra-2');
+    expect(board.settleHandle('b')).toBe('astra-2');
+  });
+
+  it('leaves handles set with BOARD_AGENT and mapped handles that end in a number', () => {
+    const { board } = tempBoard();
+    reg(board, 'a', { handle: 'reviewer' });
+    expect(board.settleHandle('a')).toBe('reviewer');
+    board.handleMap.set('gpt-6-astra', 'astra-9');
+    reg(board, 'b');
+    expect(board.session('b')!.handle).toBe('astra-9');
+    expect(board.settleHandle('b')).toBe('astra-9');
+  });
+
+  it("a retirement and an incoming session in one transaction: the newcomer gets the handle, a quiet numbered peer isn't moved (sol's design review)", () => {
+    const { board } = tempBoard();
+    reg(board, 'a');
+    reg(board, 'b'); // astra-2, quiet
+    board.tx(() => {
+      board.setSessionState('a', 'offline'); // an adapter retires a for c
+      reg(board, 'c');
+    });
+    expect(board.session('c')!.handle).toBe('astra');
+    expect(board.session('b')!.handle).toBe('astra-2');
+    expect(board.settleHandle('b')).toBe('astra-2'); // c holds it now
+  });
+
+  it('a session renumbered while away goes back to its base handle when it returns and the base is free', () => {
+    const { board } = tempBoard();
+    reg(board, 'a');
+    reg(board, 'b'); // astra-2
+    board.setSessionState('b', 'offline');
+    board.setSessionState('a', 'offline');
+    board.post({ author: 'user', body: '@astra-2 waiting for b' });
+    reg(board, 'b'); // b resumes; registerSession settles it
+    expect(board.session('b')!.handle).toBe('astra');
+    expect(board.read('astra').messages.map((m) => m.body)).toContain('@astra-2 waiting for b');
+  });
+});
+
 describe('joining late', () => {
   it("a handle's first session starts with the history read, but keeps the mentions waiting for it", () => {
     const { board } = tempBoard();

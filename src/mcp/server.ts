@@ -93,7 +93,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     identity.sessionId = s.session_id;
     // The provisional session (from board_join) held the model's handle, so the
     // hook's session got a numbered one: it takes the handle and its mentions back (opus review, P2-3).
-    if (dropProvisional(b)) return b.reclaimHandle(s.session_id) || s.handle;
+    if (dropProvisional(b)) return b.settleHandle(s.session_id) || s.handle;
     return s.handle;
   }
 
@@ -178,7 +178,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     // One whose board server died comes back through registerThread (argon's review #2).
     if (existing && existing.state !== 'offline' && b.isLive(existing)) {
       if (!fromDiscovery) dropWrongDiscovery(b, threadId);
-      if (dropProvisional(b)) b.reclaimHandle(threadId);
+      if (dropProvisional(b)) b.settleHandle(threadId);
       if (existing.mcp_pid !== process.pid) b.linkMcp(threadId, process.pid);
       identity.sessionId = threadId;
       if (fromDiscovery) discovered = { id: threadId, created: false };

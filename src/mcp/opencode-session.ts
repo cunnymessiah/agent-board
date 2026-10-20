@@ -92,7 +92,7 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
       } else if (existing.mcp_pid !== o.mcpPid) {
         board.linkMcp(s.id, o.mcpPid);
       }
-      board.reclaimHandle(s.id);
+      board.settleHandle(s.id);
       if (board.session(s.id)!.state !== o.state) board.setSessionState(s.id, o.state);
       if (existing.provider !== provider) board.setSessionProvider(s.id, provider);
       return board.session(s.id);

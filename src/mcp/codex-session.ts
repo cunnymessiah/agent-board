@@ -115,6 +115,7 @@ export function registerThread(board: Board, thread: CodexThread, mcpPid: number
       if (thread.model) board.setSessionModel(thread.id, thread.model);
       if (back) board.restartSession(thread.id, harnessPid ?? existing.harness_pid);
       if (existing.state === 'offline') board.setSessionState(thread.id, 'idle');
+      board.settleHandle(thread.id);
       return board.session(thread.id);
     });
   }

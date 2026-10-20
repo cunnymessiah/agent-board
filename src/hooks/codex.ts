@@ -86,7 +86,7 @@ function ensureSession(board: Board, input: CodexHookInput, env: NodeJS.ProcessE
       if (existing.state === 'offline') board.setSessionState(existing.session_id, state);
       // On astra-2 since a thread left loaded after /new held astra: once that one
       // is gone, this takes the handle and its mentions (opus review, P2-5).
-      else board.reclaimHandle(existing.session_id);
+      board.settleHandle(existing.session_id);
       return board.session(existing.session_id);
     });
   }

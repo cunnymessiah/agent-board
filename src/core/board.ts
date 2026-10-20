@@ -436,11 +436,10 @@ export class Board {
   /**
    * A session back in use after a break: a free handle if another took its own,
    * and its model's own handle again if it held a numbered one that is now free
-   * (sol's review of b10b59c, R2). Handles don't change while a session runs.
+   * (sol's review of b10b59c, R2).
    */
   private comeBack(sessionId: string): void {
-    this.reassignHandle(sessionId);
-    this.reclaimHandle(sessionId);
+    this.settleHandle(sessionId);
   }
 
   // --- standby: a harness that is open but has no session yet ---------------
@@ -522,39 +521,42 @@ export class Board {
   }
 
   /**
-   * Gives a session coming back into use a handle no other live session holds:
-   * its model's handle if free again, else a numbered one. Returns the handle.
+   * Settles which handle a session holds, once a presence or model change is
+   * complete (sol's design review, open-design-sol-2026-10-20.md). Every adapter
+   * ends its transition with this rather than picking among separate steps, which
+   * is how a numbered session came to keep its mentions after its base handle
+   * freed (opus review, P2-3 and P2-5). In order:
+   *
+   * 1. A numbered handle the board made up (glm-2) moves to its model's own
+   *    handle once no other live session on the board holds that, with its
+   *    unread mentions: on a resume, after a quiet peer that ran beside it was
+   *    retired (argon's review #3), or once a provisional session left.
+   * 2. A handle no other live session holds is kept.
+   * 3. Otherwise (another took it while this one was away) it gets a free one:
+   *    its model's handle if free, else a numbered one.
+   *
+   * It never takes a handle from a live session: retiring one is the adapter's
+   * decision. Handles set with BOARD_AGENT, and mapped handles that end in a
+   * number, are left alone. Returns the handle.
    */
-  reassignHandle(sessionId: string): string {
+  settleHandle(sessionId: string): string {
     return this.tx(() => {
       const s = this.session(sessionId);
-      if (!s || !this.modelHandled(s) || !this.heldByOther(s.handle, sessionId)) return s?.handle ?? '';
+      if (!s || !this.modelHandled(s)) return s?.handle ?? '';
+      const base = this.handleMap.handleFor(s.model);
+      const shared = this.heldByOther(s.handle, sessionId);
+      if (this.isNumberedHandle(s.handle) && !this.heldByOther(base, sessionId)) {
+        if (shared) this.startInbox(base);
+        this.db.prepare('UPDATE sessions SET handle = ?, updated = ? WHERE session_id = ?').run(base, this.now(), sessionId);
+        if (!shared) this.moveInbox(s.handle, base);
+        this.system(`${s.handle} is now ${base} in this session.`);
+        return base;
+      }
+      if (!shared) return s.handle;
       const next = this.handleForModel(s.model, sessionId);
       this.startInbox(next);
       this.db.prepare('UPDATE sessions SET handle = ?, updated = ? WHERE session_id = ?').run(next, this.now(), sessionId);
       return next;
-    });
-  }
-
-  /**
-   * Moves a session holding a numbered handle (glm-2) to its model's own handle
-   * once no other live session holds that, with its unread mentions: on a resume
-   * (comeBack), and in OpenCode for the session in use, after retiring a quiet
-   * one that ran beside it, which would otherwise keep the handle for good
-   * (argon's review #3).
-   */
-  reclaimHandle(sessionId: string): string {
-    return this.tx(() => {
-      const s = this.session(sessionId);
-      if (!s || !this.modelHandled(s) || !this.isNumberedHandle(s.handle)) return s?.handle ?? '';
-      const base = this.handleMap.handleFor(s.model);
-      if (this.heldByOther(base, sessionId)) return s.handle;
-      const moving = !this.heldByOther(s.handle, sessionId);
-      if (!moving) this.startInbox(base);
-      this.db.prepare('UPDATE sessions SET handle = ?, updated = ? WHERE session_id = ?').run(base, this.now(), sessionId);
-      if (moving) this.moveInbox(s.handle, base);
-      this.system(`${s.handle} is now ${base} in this session.`);
-      return base;
     });
   }
 

@@ -268,7 +268,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         b.linkMcp(id, process.pid);
       }
       b.setSessionState(id, 'working');
-      b.reclaimHandle(id);
+      b.settleHandle(id);
       if (provider && existing.provider !== provider) b.setSessionProvider(id, provider);
     });
   }
@@ -659,10 +659,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
             b.linkMcp(a.id, process.pid);
             b.setSessionState(a.id, a.status === 'running' ? 'working' : 'idle');
           }
-          for (const a of agents) {
-            b.reassignHandle(a.id);
-            b.reclaimHandle(a.id);
-          }
+          for (const a of agents) b.settleHandle(a.id);
           b.setMeta(suspendedKey(process.pid), null);
         }),
       );
