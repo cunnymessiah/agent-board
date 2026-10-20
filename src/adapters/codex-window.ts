@@ -54,7 +54,12 @@ export function recordWindow(board: Board, threadId: string, serverStarted: numb
 export function checkWindow(board: Board, threadId: string, windows: () => StartedProc[] = codexWindows): boolean {
   const w = board.codexWindow(threadId);
   if (!w) return false;
-  if (w.gone || !pidAlive(w.pid)) return true;
+  if (w.gone) return true;
+  if (!pidAlive(w.pid)) {
+    // Recorded, so a process later given the pid doesn't reopen it (argon's review of 51cd8fc, R2).
+    board.markWindowGone(threadId, w);
+    return true;
+  }
   if (w.started === null) return false;
   let list: StartedProc[];
   try {

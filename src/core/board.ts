@@ -562,7 +562,6 @@ export class Board {
       for (const row of this.db.prepare("SELECT key, value FROM meta WHERE key LIKE 'standby:%'").all() as { key: string; value: string }[]) {
         const pid = Number(row.key.slice('standby:'.length));
         const now = starts.get(pid);
-        if (now === undefined) continue;
         let entry: { proc?: string | null; since?: number };
         try {
           entry = JSON.parse(row.value);
@@ -570,6 +569,15 @@ export class Board {
           continue;
         }
         const started = startedOf(pid, entry.proc);
+        if (now === undefined) {
+          // Exited: gone now, before another process given the pid brings it back
+          // (argon's review of 51cd8fc, R1), unless it may be one begun since the listing.
+          const begun = started ?? entry.since;
+          if (pidAlive(pid) || typeof begun !== 'number' || begun > listedAt - SAME_PROC_MS) continue;
+          this.setMeta(row.key, null);
+          found++;
+          continue;
+        }
         // Without its instance (an entry from before they were kept): the server had started by `since`.
         const other =
           started !== null
@@ -577,6 +585,16 @@ export class Board {
             : typeof entry.since === 'number' && now > entry.since + SAME_PROC_MS;
         if (!other) continue;
         this.setMeta(row.key, null);
+        found++;
+      }
+      // A Codex window that exited is recorded gone too, or a process given its
+      // pid would reopen it (argon's review of 51cd8fc, R2).
+      for (const row of this.db.prepare("SELECT key FROM meta WHERE key LIKE 'codex-window:%'").all() as { key: string }[]) {
+        const thread = row.key.slice('codex-window:'.length);
+        const w = this.codexWindow(thread);
+        if (!w || w.gone || starts.has(w.pid) || pidAlive(w.pid)) continue;
+        if (w.started !== null && w.started > listedAt - SAME_PROC_MS) continue;
+        this.markWindowGone(thread, w);
         found++;
       }
       this.db
@@ -638,10 +656,27 @@ export class Board {
     }
   }
 
-  /** Whether a thread's known Codex window has exited (or its pid now belongs to another process). */
+  /**
+   * Whether a thread's known Codex window has exited (or its pid now belongs to
+   * another process). Found exited, it's recorded gone, so a process later given
+   * its pid doesn't reopen it (argon's review of 51cd8fc, R2).
+   */
   codexWindowClosed(threadId: string): boolean {
     const w = this.codexWindow(threadId);
-    return w !== null && (w.gone || !pidAlive(w.pid));
+    if (w === null) return false;
+    if (w.gone) return true;
+    if (pidAlive(w.pid)) return false;
+    this.markWindowGone(threadId, w);
+    return true;
+  }
+
+  /** Records a thread's Codex window as gone; a busy board leaves it for the next look. */
+  markWindowGone(threadId: string, w: CodexWindow): void {
+    try {
+      this.setMeta(codexWindowKey(threadId), JSON.stringify({ pid: w.pid, started: w.started, gone: true }));
+    } catch {
+      // Recorded next time: this was a read.
+    }
   }
 
   sessions(): SessionRow[] {

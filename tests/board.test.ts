@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, formatPost, formatRead, formatUnreadPeek, formatWho, normalizeClaim } from '../src/core/index.ts';
+import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatWho, normalizeClaim } from '../src/core/index.ts';
 import { claimAction } from '../src/tools/actions.ts';
 import { join_, tempBoard } from './helpers.ts';
 
@@ -1146,6 +1146,25 @@ describe('reused pids (process instances)', () => {
     board.db.prepare("UPDATE sessions SET mcp_proc = NULL, harness_proc = NULL, updated = ? WHERE session_id = 'new'").run(listedAt + 1000);
     expect(board.reconcileProcs(starts, listedAt)).toBe(0);
     expect(board.session('new')).toMatchObject({ mcp_proc: null, harness_proc: null });
+  });
+
+  it("an exited waiting server's entry goes, and an exited Codex window is recorded gone (argon's review of 51cd8fc)", () => {
+    const { board } = tempBoard();
+    const dead = 2 ** 22 + 19;
+    const listedAt = Date.now();
+    const starts = new Map([[process.pid, SELF_STARTED]]);
+    // R1: a waiting server that has exited, and one recorded since the listing.
+    board.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run(`standby:${dead}`, JSON.stringify({ harness: 'codex', harnessPid: 1, cwd: '/repo', since: listedAt - hour, proc: `${dead}@${listedAt - hour}` }));
+    board.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run(`standby:${dead + 1}`, JSON.stringify({ harness: 'codex', harnessPid: 1, cwd: '/repo', since: listedAt + 1000 }));
+    // R2: two threads' windows that have exited, one to be found by a read, one by the reconciler.
+    board.setMeta(codexWindowKey('t1'), JSON.stringify({ pid: dead, started: listedAt - hour }));
+    board.setMeta(codexWindowKey('t2'), JSON.stringify({ pid: dead + 2, started: listedAt - hour }));
+    expect(board.codexWindowClosed('t1')).toBe(true);
+    expect(board.codexWindow('t1')).toMatchObject({ gone: true });
+    expect(board.reconcileProcs(starts, listedAt)).toBe(2); // the standby entry and t2's window
+    expect(board.getMeta(`standby:${dead}`)).toBeNull();
+    expect(board.getMeta(`standby:${dead + 1}`)).not.toBeNull();
+    expect(board.codexWindow('t2')).toMatchObject({ gone: true });
   });
 
   it("a standby entry left by an earlier process with the pid is replaced, and doesn't count that one's sessions (argon's review, R4)", () => {
