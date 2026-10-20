@@ -132,12 +132,17 @@ export interface ClaimArgs {
  * The note a claim or release posts. Paths go in code spans, so a path like
  * `fixtures/@all.json` never mentions anyone (sol's review of 0b7155b, C2).
  */
-function claimNote(max: number, verb: string, paths: string[], note: string, after: string): string {
-  // Within the board's length cap, whatever the paths and note: a note over it
-  // would fail and undo the claim (sol's review of b14ffc3, C3). The note's own
-  // text takes at most half; then as many paths as fit, and a count of the rest.
-  const half = Math.floor(max / 2);
-  const said = note.length > half ? note.slice(0, half - 1) + '…' : note;
+function claimNote(max: number, verb: string, paths: string[], note: string, takenFrom: string[] = []): string {
+  // Within the board's length cap, whatever the paths, note and takeovers: a note
+  // over it would fail and undo the claim (sol's reviews of b14ffc3 and 030801e,
+  // C3). Takeovers name their holders, or count them when that's long; the note
+  // gets the room left beside the shortest form (a count of paths), at most half
+  // the cap; then as many paths as fit, and a count of the rest.
+  const named = takenFrom.length ? ` (taking over from offline ${takenFrom.map((h) => '`@' + h + '`').join(', ')})` : '';
+  const after = named.length > max / 4 ? ` (taking over from ${takenFrom.length} offline members)` : named;
+  const count = `${verb} ${paths.length} path${paths.length > 1 ? 's' : ''} (board_who lists them)`;
+  const room = Math.min(Math.floor(max / 2), max - count.length - after.length - ' for .'.length);
+  const said = room <= 1 ? '' : note.length > room ? note.slice(0, room - 1) + '…' : note;
   const tail = `${said ? ` for ${said}` : ''}${after}.`;
   const more = (n: number) => (n ? ` and ${n} more (board_who lists them)` : '');
   const code = paths.map((p) => '`' + p.replace(/`/g, '') + '`');
@@ -149,7 +154,7 @@ function claimNote(max: number, verb: string, paths: string[], note: string, aft
     list = next;
     shown++;
   }
-  if (!shown) return `${verb} ${code.length} path${code.length > 1 ? 's' : ''} (board_who lists them)${tail}`;
+  if (!shown) return `${count}${tail}`;
   return `${verb} ${list}${more(code.length - shown)}${tail}`;
 }
 
@@ -159,13 +164,12 @@ export function claimAction(b: Board, handle: string, { action, paths, note, cha
   const text = b.tx(() => {
     if (action === 'claim') {
       const taken = b.claim(handle, list, note?.trim() || null);
-      const over = taken.length ? ` (taking over from offline ${[...new Set(taken.map((t) => '`@' + t.from + '`'))].join(', ')})` : '';
-      const body = claimNote(b.limits.maxChars, 'Claiming', [...new Set(list.map(normalizeClaim).filter(Boolean))], note?.trim() ?? '', over);
+      const body = claimNote(b.limits.maxChars, 'Claiming', [...new Set(list.map(normalizeClaim).filter(Boolean))], note?.trim() ?? '', [...new Set(taken.map((t) => t.from))]);
       return formatPost(b.post({ author: handle, body, channel }));
     }
     const gone = b.release(handle, list.length ? list : undefined);
     if (!gone.length) return list.length ? 'You held no claims on those.' : 'You held no claims.';
-    return formatPost(b.post({ author: handle, body: claimNote(b.limits.maxChars, 'Done with', gone, '', ''), channel }));
+    return formatPost(b.post({ author: handle, body: claimNote(b.limits.maxChars, 'Done with', gone, ''), channel }));
   });
   return text + unreadPeek(b, handle);
 }

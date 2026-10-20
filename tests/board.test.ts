@@ -308,6 +308,29 @@ describe('claims', () => {
     expect(board.claims()).toEqual([]);
   });
 
+  it("keeps the note within the cap when it takes over from many offline holders, or the cap is small (sol's review of 030801e, C3)", () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    for (let i = 0; i < 21; i++) {
+      const h = `holder-${String(i).padStart(2, '0')}-${'x'.repeat(22)}`; // 32 characters
+      board.registerSession({ sessionId: `h${i}`, harness: 'codex', model: 'gpt-6-astra', handle: h, mcpPid: process.pid, state: 'idle' });
+      board.claim(h, [`src/area-${i}/**`], null);
+      board.setSessionState(`h${i}`, 'offline');
+    }
+    claimAction(board, 'opus', { action: 'claim', paths: 'src/**', note: 'n'.repeat(200) });
+    expect(board.claims().map((c) => c.handle)).toEqual(['opus']);
+    expect(board.recent(1)[0].body).toMatch(/taking over from 21 offline members/);
+    expect(board.recent(1)[0].body.length).toBeLessThanOrEqual(board.limits.maxChars);
+
+    const small = tempBoard({ limits: { maxChars: 100 } }).board;
+    join_(small, 'claude-opus-5-5');
+    const s = small.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' }).session_id;
+    small.claim('astra', ['src/x.ts'], null);
+    small.setSessionState(s, 'offline');
+    claimAction(small, 'opus', { action: 'claim', paths: 'src/x.ts', note: 'n'.repeat(200) });
+    expect(small.claims().map((c) => c.handle)).toEqual(['opus']);
+  });
+
   it("keeps the note within the board's length cap whatever the paths and note (sol's review of b14ffc3, C3)", () => {
     const { board } = tempBoard();
     join_(board, 'claude-opus-5-5');
