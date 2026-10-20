@@ -341,6 +341,14 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
         const limit = Math.min(asked > 0 ? asked : 200, 500);
         return send(res, 200, JSON.stringify(board.recent(limit, channel).map((m) => message(m, board))));
       }
+      // One message in full: what a reply answers, when the page hasn't loaded it
+      // (another channel, or older than its history; sol's verification of b9d2b9b, R1).
+      if (url.pathname === '/api/message') {
+        const id = Number(url.searchParams.get('id'));
+        const m = Number.isInteger(id) ? board.message(id) : null;
+        if (!m || m.deleted) return send(res, 404, JSON.stringify({ error: `no message #${url.searchParams.get('id')}` }));
+        return send(res, 200, JSON.stringify(message(m, board)));
+      }
       if (url.pathname.startsWith('/notes/')) {
         let name = '';
         try {

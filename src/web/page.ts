@@ -913,32 +913,55 @@ ${SPRITE}
   // The message a reply answers: who said what, and a click goes to it.
   // The server sends what it answers, as the page may not have it: another
   // channel, or older than the history loaded (sol's review of 02acc1b).
+  // A loaded copy is the current one (edits and deletes redraw it); the server's
+  // summary covers one not loaded (sol's verification of b9d2b9b, R2).
   function replyLine(m) {
     if (!m.replyTo) return [];
     const loaded = msgs.find((x) => x.id === m.replyTo);
-    const to = m.reply || (loaded && { id: loaded.id, author: loaded.author, channel: loaded.channel, body: loaded.body });
-    const said = (full) => {
-      if (!to || !to.author) return to ? ' (deleted)' : '';
-      const where = to.channel && to.channel !== channel ? ' in #' + to.channel : '';
-      const body = full || to.body.length <= 80 ? to.body : to.body.slice(0, 79) + '…';
-      return ' ' + to.author + where + ': ' + body;
+    const changed = latest.get(m.replyTo); // an edit or delete seen since, in any channel
+    const now = loaded || (changed && newer(changed, m.reply) ? changed : null) || m.reply;
+    const to = now && now.deleted ? { author: '' } : now;
+    const said = (t, full) => {
+      if (!t || !t.author) return t ? ' (deleted)' : '';
+      const where = t.channel && t.channel !== channel ? ' in #' + t.channel : '';
+      const body = full || t.body.length <= 80 ? t.body : t.body.slice(0, 79) + '…';
+      return ' ' + t.author + where + ': ' + body;
     };
-    const line = node('div', 'reply', '↪ #' + m.replyTo + said(false));
+    const line = node('div', 'reply', '↪ #' + m.replyTo + said(to, false));
     line.title = 'Go to #' + m.replyTo;
+    const find = () => el('log').querySelector('[data-id="' + m.replyTo + '"]');
     line.addEventListener('click', async () => {
-      const find = () => el('log').querySelector('[data-id="' + m.replyTo + '"]');
-      let row = find();
-      if (!row && to && to.channel && to.channel !== channel) {
-        await loadChannel(to.channel);
-        row = find();
-      }
+      if (line.className === 'reply open') return;
+      const row = find();
       if (row) {
         row.scrollIntoView({ block: 'center' });
         return;
       }
-      // Older than the history loaded: shown here in full rather than nothing.
-      line.textContent = '↪ #' + m.replyTo + said(true);
+      // Not shown here (another channel, or older than the history loaded): the
+      // whole message, read from the board, opens in place; a link goes to its
+      // channel (sol's verification of b9d2b9b, R1).
+      let full = null;
+      try {
+        const res = await fetch('/api/message?id=' + m.replyTo);
+        if (res.ok) full = await res.json();
+      } catch {
+        // The summary will do.
+      }
+      const t = full || to;
+      line.replaceChildren('↪ #' + m.replyTo + said(t, true));
       line.className = 'reply open';
+      if (t && t.channel && t.channel !== channel) {
+        const go = node('a', 'reply-go', 'open #' + t.channel);
+        go.href = '#' + t.channel;
+        go.addEventListener('click', async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          await loadChannel(t.channel);
+          const r = find();
+          if (r) r.scrollIntoView({ block: 'center' });
+        });
+        line.append(' ', go);
+      }
     });
     return [line];
   }
@@ -1827,6 +1850,8 @@ ${SPRITE}
       const m = JSON.parse(e.data);
       noteChange(m);
       if (m.channel === channel) applyChange(m);
+      // Edited or deleted elsewhere, but answered here: the reply lines show it now.
+      else if (msgs.some((x) => x.replyTo === m.id)) rerender();
     });
   }
   start();

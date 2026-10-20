@@ -61,6 +61,11 @@ describe('board web', () => {
     board.post({ author: 'opus', body: 'answering there', replyTo: general[0].id + 1 });
     const reply = JSON.parse((await get(port, '/api/messages?channel=general')).body).at(-1);
     expect(reply).toMatchObject({ replyTo: general[0].id + 1, reply: { author: 'opus', channel: 'auth', body: 'in auth' } });
+    // And one message in full, for a reply line to open; none that is deleted or never was.
+    expect(JSON.parse((await get(port, `/api/message?id=${general[0].id + 1}`)).body)).toMatchObject({ author: 'opus', channel: 'auth', body: 'in auth' });
+    expect((await get(port, '/api/message?id=9999')).status).toBe(404);
+    board.deleteMessage(general[0].id + 1);
+    expect((await get(port, `/api/message?id=${general[0].id + 1}`)).status).toBe(404);
   });
 
   it("history takes only a positive limit, capped; anything else is the default (deepseek's review #10 and re-verify)", async () => {

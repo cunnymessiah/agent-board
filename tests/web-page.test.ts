@@ -78,6 +78,8 @@ async function loadPage(
     storageDenied?: boolean;
     state?: Record<string, unknown>;
     receipts?: Record<string, string[]>;
+    /** What /api/message answers, by id. */
+    messages?: Record<number, unknown>;
   } = {},
 ) {
   const heldFiles: (() => void)[] = [];
@@ -129,6 +131,10 @@ async function loadPage(
     if (url === '/api/upload') {
       uploads.push({ headers: init!.headers, body: init!.body });
       return json({ path: '.board/attachments/20261013-031500-ab12-shot.png' });
+    }
+    if (url.startsWith('/api/message?id=')) {
+      const m = (opts.messages ?? {})[Number(url.split('=')[1])];
+      return m ? json(m) : Promise.resolve({ ok: false, status: 404, json: async () => ({ error: 'no message' }) });
     }
     if (url.startsWith('/api/receipts?id=')) return json({ seenBy: ((opts.receipts ?? {}) as Record<string, string[]>)[url.split('=')[1]] ?? [] });
     if (opts.forbidPosts && init?.headers) return Promise.resolve({ ok: false, status: 403, json: async () => ({ error: 'forbidden' }) });
@@ -389,19 +395,43 @@ describe('web page messages', () => {
     const old = 'x'.repeat(100);
     const older = { ...msg(3, 'opus', 'agreed', 1_010_000), replyTo: 1, reply: { id: 1, author: 'user', channel: 'general', body: old } };
     const elsewhere = { ...msg(4, 'opus', 'see there', 1_020_000), replyTo: 2, reply: { id: 2, author: 'astra', channel: 'auth', body: 'token check' } };
-    const { byId } = await loadPage([older, elsewhere]);
+    // Longer than the summary the server sends with a reply: the click reads it whole (sol's verification of b9d2b9b, R1).
+    const whole = old + ' and the rest, past the summary';
+    const { byId } = await loadPage([older, elsewhere], {
+      messages: { 1: { ...msg(1, 'user', whole), rev: 0 }, 2: { ...msg(2, 'astra', 'token check'), channel: 'auth', rev: 0 } },
+    });
     const line = (id: number) => byId.get('log')!.querySelector(`[data-id="${id}"]`)!.querySelector('.reply')!;
     expect(line(3).textContent).toBe(`↪ #1 user: ${'x'.repeat(79)}…`);
     expect(line(4).textContent).toBe('↪ #2 astra in #auth: token check');
-    // Older than the history loaded: the click opens it in full.
+    // Older than the history loaded: the click opens it in full, read from the board.
     line(3).fire('click');
     for (let i = 0; i < 5; i++) await flush();
-    expect(line(3).textContent).toBe(`↪ #1 user: ${old}`);
+    expect(line(3).textContent).toBe(`↪ #1 user: ${whole}`);
     expect(line(3).className).toBe('reply open');
-    // In another channel: the click goes to that channel.
+    // In another channel: opened here too, with a link to that channel; this one stays shown.
     line(4).fire('click');
     for (let i = 0; i < 5; i++) await flush();
+    expect(line(4).textContent).toBe('↪ #2 astra in #auth: token check open #auth');
+    expect(byId.get('input')!.placeholder).toBe('Message #general  ( / for commands)');
+    line(4).querySelector('.reply-go')!.fire('click', { preventDefault() {}, stopPropagation() {} });
+    for (let i = 0; i < 5; i++) await flush();
     expect(byId.get('input')!.placeholder).toBe('Message #auth  ( / for commands)');
+  });
+
+  it("a reply line follows the answered message's edits and deletes, loaded here or in another channel (sol's verification of b9d2b9b, R2)", async () => {
+    const asked = { ...msg(1, 'user', 'which channel?'), rev: 0 };
+    const answer = { ...msg(2, 'opus', 'auth', 1_010_000), replyTo: 1, reply: { id: 1, author: 'user', channel: 'general', body: 'which channel?' } };
+    const crossed = { ...msg(3, 'opus', 'see there', 1_020_000), replyTo: 9, reply: { id: 9, author: 'astra', channel: 'auth', body: 'token check' } };
+    const { byId, emit } = await loadPage([asked, answer, crossed]);
+    const line = (id: number) => byId.get('log')!.querySelector(`[data-id="${id}"]`)!.querySelector('.reply')!;
+    emit('change', { ...asked, body: 'which channel for the parser?', edited: 5, rev: 8 });
+    for (let i = 0; i < 3; i++) await flush();
+    expect(line(2).textContent).toBe('↪ #1 user: which channel for the parser?');
+    emit('change', { ...asked, body: '', deleted: true, rev: 9 });
+    emit('change', { id: 9, author: 'astra', channel: 'auth', body: 'token check, now with expiry', rev: 10, mentions: [], kind: 'chat', ts: 1 });
+    for (let i = 0; i < 3; i++) await flush();
+    expect(line(2).textContent).toBe('↪ #1 (deleted)');
+    expect(line(3).textContent).toBe('↪ #9 astra in #auth: token check, now with expiry');
   });
 
   it('suggests no /init when only a fix by hand updates the setup', async () => {
