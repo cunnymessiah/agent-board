@@ -194,6 +194,26 @@ describe("a thread's Codex window, closed (argon's review of fae6df4)", () => {
   });
 });
 
+describe('Codex thread registration, a reused pid', () => {
+  it("a new board server with its predecessor's pid relinks the thread to itself (sol's review of 6ad9c63, R2)", () => {
+    const { open, dir } = setup();
+    const b = open();
+    try {
+      b.registerSession({ sessionId: 'th-1', harness: 'codex', model: 'gpt-6-astra', cwd: dir, mcpPid: process.pid, state: 'idle' });
+      // The old server had this pid; it exited and its instance was found gone.
+      b.db.prepare('UPDATE sessions SET mcp_proc = ? WHERE session_id = ?').run(`${process.pid}@${Date.now() - 3600_000}`, 'th-1');
+      expect(b.reconcileProcs(new Map([[process.pid, Date.now() - 60_000]]), Date.now())).toBe(1);
+      expect(b.mcpAlive(b.session('th-1')!)).toBe(false);
+      const row = registerThread(b, { id: 'th-1', cwd: dir, model: 'gpt-6-astra', status: { type: 'idle' }, parentThreadId: null }, process.pid, process.ppid)!;
+      expect(row.mcp_pid).toBe(process.pid);
+      expect(b.mcpAlive(row)).toBe(true);
+      expect(b.linkedTo(row, process.pid)).toBe(true);
+    } finally {
+      b.close();
+    }
+  });
+});
+
 describe('Codex client', () => {
   it("gives up on a proxy that never upgrades the connection, rather than hang (deepseek's project review)", async () => {
     const fixture = fileURLToPath(new URL('./fixtures/fake-codex-daemon.mjs', import.meta.url));

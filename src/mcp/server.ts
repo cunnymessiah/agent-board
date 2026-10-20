@@ -5,13 +5,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
-import { Board, BoardError, ancestors, checkModelId, pidAlive, processStarts, resolveRoom, startupCode } from '../core/index.ts';
+import { Board, BoardError, RECONCILE_LOCK, ancestors, checkModelId, pidAlive, reconcileRooms, resolveRoom, startupCode } from '../core/index.ts';
 import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const VERSION = '0.1.0';
-/** The board meta lock of the server that checks the room's recorded processes (see reconcile). */
-const RECONCILE_LOCK = 'reconciler';
 
 /** A tool call from a Codex subagent's thread: refused outright, never treated as unknown identity. */
 class SubagentCall extends BoardError {
@@ -91,7 +89,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       b.sessionForHarnessPids(harness, identity.candidatePids(false)) ??
       b.sessionForHarnessPids(harness, identity.candidatePids(true));
     if (!s) return null;
-    if (s.mcp_pid !== process.pid) b.linkMcp(s.session_id, process.pid);
+    if (!b.linkedTo(s, process.pid)) b.linkMcp(s.session_id, process.pid);
     identity.sessionId = s.session_id;
     // The provisional session (from board_join) held the model's handle, so the
     // hook's session got a numbered one: it takes the handle and its mentions back (opus review, P2-3).
@@ -181,7 +179,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     if (existing && existing.state !== 'offline' && b.isLive(existing)) {
       if (!fromDiscovery) dropWrongDiscovery(b, threadId);
       if (dropProvisional(b)) b.settleHandle(threadId);
-      if (existing.mcp_pid !== process.pid) b.linkMcp(threadId, process.pid);
+      if (!b.linkedTo(existing, process.pid)) b.linkMcp(threadId, process.pid);
       identity.sessionId = threadId;
       if (fromDiscovery) discovered = { id: threadId, created: false };
       return b.session(threadId)?.handle ?? existing.handle;
@@ -569,22 +567,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     setInterval(tick, 2000).unref();
   }
 
-  // Pids are reused (often, on Windows), so a session's recorded process could
-  // be another program now. Once a minute one board server per room lists the
-  // process table and records the instances that are gone (Board.reconcileProcs),
-  // here rather than in a hook or tool call: it takes about a second on Windows.
+  // Records which sessions' processes are gone though their pids live on in others.
   const reconcile = async () => {
     try {
-      const b = await getBoard();
-      const mine = String(process.pid);
-      const ours = b.tx(() => {
-        if (b.lockedByOther(RECONCILE_LOCK, mine)) return false;
-        b.takeLock(RECONCILE_LOCK, mine);
-        return true;
-      });
-      if (!ours) return;
-      const listedAt = Date.now();
-      const gone = b.reconcileProcs(await processStarts(), listedAt);
+      const gone = await reconcileRooms([await getBoard()]);
       if (gone) debug('procs-gone', { gone });
     } catch (e) {
       debug('reconcile-error', { error: (e as Error).message });

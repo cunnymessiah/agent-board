@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Board, BoardError, NoRoomError, type WakeItem, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
+import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type WakeItem, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
 import { SUBAGENT_REFUSAL, TOOLS, channelAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 
 /**
@@ -165,6 +165,7 @@ export function createExtension(config: Config = {}) {
       guard('closing the board', () => {
         for (const u of lost) b.releaseWakes(u.handle, u.items);
         b.unregisterProcess();
+        b.releaseLock(RECONCILE_LOCK, String(process.pid));
         b.close();
       });
     }
@@ -230,6 +231,7 @@ export function createExtension(config: Config = {}) {
         current = { board, id: ctx.sessionManager.getSessionId(), cwd: ctx.cwd };
         if (ctx.model) join(ctx.model, 'idle');
         let failing = false;
+        let checked = Date.now();
         timer = setInterval(() => {
           try {
             deliver();
@@ -238,6 +240,11 @@ export function createExtension(config: Config = {}) {
             // Logged once per run of failures, not every second.
             if (!failing) warn(`agent-board: delivery failed: ${(e as Error).message}`);
             failing = true;
+          }
+          // A room with only Pi sessions has no board MCP server to notice reused pids.
+          if (current && Date.now() - checked >= 60_000) {
+            checked = Date.now();
+            reconcileRooms([current.board]).catch((e: Error) => warn(`agent-board: process check failed: ${e.message}`));
           }
         }, pollMs);
         timer.unref?.();

@@ -111,7 +111,7 @@ export function registerThread(board: Board, thread: CodexThread, mcpPid: number
     // handle taken meanwhile (argon's review #2).
     const back = existing.state === 'offline' || !board.isLive(existing);
     return board.tx(() => {
-      if (existing.mcp_pid !== mcpPid) board.linkMcp(thread.id, mcpPid);
+      if (!board.linkedTo(existing, mcpPid)) board.linkMcp(thread.id, mcpPid);
       if (thread.model) board.setSessionModel(thread.id, thread.model);
       if (back) board.restartSession(thread.id, harnessPid ?? existing.harness_pid);
       if (existing.state === 'offline') board.setSessionState(thread.id, 'idle');

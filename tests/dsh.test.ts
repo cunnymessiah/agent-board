@@ -390,6 +390,30 @@ describe('dsh plugin', () => {
     }
   });
 
+  it("after a restart, wakes a session whose old host's pid another process now holds (sol's review of 6ad9c63, R1)", async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));
+    const roomsFile = join(tempDir(), 'rooms.json');
+    let h = host(10, undefined, { roomsFile });
+    try {
+      await h.request(h.agent('ses_a', dir));
+      h.dispose(); // dsh quits
+      // Its pid now belongs to another live process, which the process check has found.
+      const reused = process.ppid;
+      hostExited(board, reused);
+      const was = `${reused}@${Date.now() - 3600_000}`;
+      board.db.prepare('UPDATE sessions SET harness_proc = ?, mcp_proc = ?').run(was, was);
+      expect(board.reconcileProcs(new Map([[reused, Date.now() - 60_000]]), Date.now())).toBe(1);
+      h = host(10, new Map(), { roomsFile, saved: new Map([['ses_a', dir]]) });
+      board.post({ author: 'user', body: '@deepseek you there?' });
+      await until(() => h.agents.get('ses_a')?.followups.length === 1);
+      expect(board.session('ses_a')).toMatchObject({ handle: 'deepseek', mcp_pid: process.pid });
+    } finally {
+      h.dispose();
+      board.close();
+    }
+  });
+
   it('after a restart, loads only the newest session of a handle, and gives up on one that fails to load', async () => {
     const dir = tempDir();
     const board = Board.open(resolveRoom(dir, {}, { create: 'always' }));

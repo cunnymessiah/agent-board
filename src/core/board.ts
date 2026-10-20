@@ -9,7 +9,7 @@ import type { MessageRow } from './render.ts';
 import { type Room, boardExcludePattern, excludeFromGit } from './room.ts';
 import { codeStamp, startupCode } from './code.ts';
 import { unknownCommits } from './git.ts';
-import { SAME_PROC_MS, SELF_STARTED } from './process.ts';
+import { SAME_PROC_MS, SELF_STARTED, processStarts } from './process.ts';
 import { MIGRATIONS } from './schema.ts';
 
 export const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -144,6 +144,39 @@ export interface CodexWindow {
   pid: number;
   started: number | null;
   gone: boolean;
+}
+
+/** The board meta lock of the process that checks a room's recorded processes (see reconcileRooms). */
+export const RECONCILE_LOCK = 'reconciler';
+
+/**
+ * Pids are reused (often, on Windows), so a session's recorded process could be
+ * another program now. Run about once a minute by every long-lived board process
+ * (MCP servers, the dsh plugin): for each board whose check no other live process
+ * holds, lists the process table once and records the instances that are gone
+ * (Board.reconcileProcs). Listing takes about a second on Windows, so it never
+ * runs in a hook or tool call. Returns how many were found gone.
+ */
+export async function reconcileRooms(boards: Board[], owner: string = String(process.pid)): Promise<number> {
+  const ours = boards.filter((b) =>
+    b.tx(() => {
+      if (b.lockedByOther(RECONCILE_LOCK, owner)) return false;
+      b.takeLock(RECONCILE_LOCK, owner);
+      return true;
+    }),
+  );
+  if (!ours.length) return 0;
+  const listedAt = Date.now();
+  const starts = await processStarts();
+  let gone = 0;
+  for (const b of ours) {
+    try {
+      gone += b.reconcileProcs(starts, listedAt);
+    } catch {
+      // Closed meanwhile (its harness unloaded us): nothing to record.
+    }
+  }
+  return gone;
 }
 
 /**
@@ -392,8 +425,8 @@ export class Board {
     return this.tx(() => {
       let found = 0;
       const add = this.db.prepare('INSERT OR IGNORE INTO gone_procs (pid, started) VALUES (?, ?)');
+      // Offline ones too: dsh brings one back for a mention only if its host is gone.
       for (const s of this.sessions()) {
-        if (s.state === 'offline') continue;
         for (const [pid, proc] of [[s.mcp_pid, s.mcp_proc], [s.harness_pid, s.harness_proc]] as const) {
           const started = pid === null ? null : startedOf(pid, proc);
           if (started === null || started > listedAt - SAME_PROC_MS) continue;
@@ -487,6 +520,16 @@ export class Board {
   }
 
   /** Records which board MCP server process serves a session. */
+  /**
+   * Whether a session is linked to the MCP server `mcpPid` as it runs now, not to
+   * an earlier process that had its pid: that one's instance would later be
+   * found gone, ending a session this server still serves (sol's review of
+   * 6ad9c63, R2). If not, call linkMcp.
+   */
+  linkedTo(s: SessionRow, mcpPid: number): boolean {
+    return s.mcp_pid === mcpPid && (s.mcp_proc ?? null) === procOf(mcpPid);
+  }
+
   linkMcp(sessionId: string, mcpPid: number): void {
     this.db.prepare('UPDATE sessions SET mcp_pid = ?, mcp_proc = ?, updated = ? WHERE session_id = ?').run(mcpPid, procOf(mcpPid), this.now(), sessionId);
   }

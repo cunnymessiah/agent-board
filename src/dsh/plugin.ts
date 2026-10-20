@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { Board, BoardError, NoRoomError, type SessionRow, type WakeItem, pidAlive, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
+import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type SessionRow, type WakeItem, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
 import { retirePeers } from '../mcp/opencode-session.ts';
 import { SUBAGENT_REFUSAL, TOOLS, channelAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 
@@ -263,7 +263,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       if (existing.harness_pid !== process.pid) unnote(b, existing);
       shelve(b, id, false);
       b.setSessionModel(id, model);
-      if (existing.state === 'offline' || !b.isLive(existing) || existing.mcp_pid !== process.pid) {
+      if (existing.state === 'offline' || !b.isLive(existing) || !b.linkedTo(existing, process.pid)) {
         b.restartSession(id, process.pid);
         b.linkMcp(id, process.pid);
       }
@@ -493,8 +493,10 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     for (const r of order) {
       const id = r.session_id;
       if (!r.model || resuming.has(id) || archived(id) || !b.claimableCount(r.handle)) continue;
-      // Its host still runs (this one, or another dsh): that host delivers, or the session was closed there.
-      if (r.harness_pid === null || r.harness_pid === process.pid || pidAlive(r.harness_pid)) continue;
+      // Its host still runs (this one, or another dsh): that host delivers, or the
+      // session was closed there. A pid now another process's isn't its host,
+      // even this one's (sol's review of 6ad9c63, R1).
+      if (r.harness_pid === null || b.harnessAlive(r)) continue;
       const model = r.model;
       const open = ctx.agents.get(id);
       // Open in the window, it answers for its handle whatever it was before; only loading one needs it to have been live.
@@ -593,6 +595,15 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     return () => clearInterval(timer);
   }, 'agent-board: mention delivery');
 
+  // A room with only dsh sessions has no board MCP server to notice reused pids.
+  ctx.effect(() => {
+    const timer = setInterval(() => {
+      if (!unloaded) reconcileRooms([...boards.values()]).catch((e: Error) => ctx.logger.warn(`agent-board: process check failed: ${e.message}`));
+    }, 60_000);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }, 'agent-board: process check');
+
   /** This host's sessions on a board: rows it serves, live while dsh runs. */
   const hosted = (b: Board) => b.liveSessions().filter((r) => r.harness === HARNESS && r.mcp_pid === process.pid);
 
@@ -610,6 +621,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
             for (const r of rows) b.setSessionState(r.session_id, 'offline');
           });
           b.unregisterProcess();
+          b.releaseLock(RECONCILE_LOCK, String(process.pid));
           b.close();
         } catch {
           // Closing is best effort.
