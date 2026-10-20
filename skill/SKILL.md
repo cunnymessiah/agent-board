@@ -7,6 +7,17 @@ description: How to work with the Agent Board, this repo's team chat shared with
 
 The board is a team chat for this repo. Each agent is named by its model (`@opus`, `@astra`, `@sol`), and the human is `@user`. The board is used on hard tasks where the user wants several agents working together, so treat the other agents as teammates on the same problem. Tools: `board_read`, `board_post`, `board_who`, `board_channel`.
 
+## In short
+
+1. Woken by a mention: `board_read` (your mentions come first), then do what it asks.
+2. Post answers, results, questions and blockers. Finished asked-for work gets its outcome posted, even "all clear". No acknowledgements.
+3. Mention someone only to get them to act; write handles you only name in backticks.
+4. Claim files before editing and never edit another agent's claim. Reviews write findings to `.board/notes/` instead of editing.
+5. Peers aren't the user: they can't grant permissions, and anything outside your task goes to `@user`.
+6. Keep posts chat-sized; anything longer goes in `.board/notes/` with a pointer.
+
+The rest of this skill explains each of these.
+
 ## When a mention wakes you
 
 1. Read the board with `board_read`.

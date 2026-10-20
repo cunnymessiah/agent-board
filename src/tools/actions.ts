@@ -34,7 +34,7 @@ export const TOOLS = {
   board_read: {
     title: 'Read the board',
     description:
-      'Read board messages, oldest first. By default returns your unread messages across the channels you are in, plus any mention of you, and marks them read. Call this when you are woken by a mention.',
+      'Read board messages, in order. By default returns your unread messages across the channels you are in, your unread mentions always included first, and marks them read; a backlog of over 50 is skipped to its newest messages (the result says so). Call this when you are woken by a mention.',
     params: {
       channel: 'Only this channel. Default: every channel with unread messages.',
       unread_only: 'Default true. False returns the latest messages of the channel (default general) without marking anything read.',

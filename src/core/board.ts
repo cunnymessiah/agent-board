@@ -115,7 +115,12 @@ export interface ReadResult {
   messages: MessageRow[];
   remainingUnread: number;
   mentionsPending: number;
+  /** Older unread messages passed over as a stale backlog (marked read without being shown). */
+  skipped?: number;
 }
+
+/** More unread messages than this (besides mentions) and board_read skips to the newest. */
+export const STALE_BACKLOG = 50;
 
 export interface WakeItem {
   message: MessageRow;
@@ -1629,7 +1634,8 @@ export class Board {
   private unreadWhere(channel?: string): string {
     const undelivered = `EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.handle = $me
       AND d.status IN ('pending', 'sent', 'suppressed'))`;
-    const afterCursor = 'm.id > COALESCE(k.last_read_id, 0)';
+    // A message already shown (a mention read ahead of the backlog) isn't unread again once the cursor reaches it.
+    const afterCursor = 'm.id > COALESCE(k.last_read_id, 0) AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.message_id = m.id AND r.handle = $me)';
     const member = `(m.channel = 'general' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel = m.channel AND cm.handle = $me))`;
     return `FROM messages m
       JOIN channels c ON c.name = m.channel
@@ -1840,14 +1846,38 @@ export class Board {
     }
 
     return this.tx(() => {
-      const params: Record<string, string | number> = { $me: handle, $limit: limit };
+      const params: Record<string, string | number> = { $me: handle };
       if (channel) params.$channel = channel;
-      const messages = this.db
-        .prepare(`SELECT m.* ${this.unreadWhere(channel)} ORDER BY m.id LIMIT $limit`)
-        .all(params) as unknown as MessageRow[];
+      const where = this.unreadWhere(channel);
+      const mention = `EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.handle = $me AND d.status IN ('pending', 'sent', 'suppressed'))`;
+      // Mentions first, wherever they are: a woken agent sees what woke it
+      // rather than the oldest of a backlog (a fresh fable session's review).
+      const mentions = this.db.prepare(`SELECT m.* ${where} AND ${mention} ORDER BY m.id LIMIT $limit`).all({ ...params, $limit: limit }) as unknown as MessageRow[];
+      const rest = `${where} AND NOT ${mention}`;
+      const room = limit - mentions.length;
+      const backlog = room > 0 ? (this.db.prepare(`SELECT COUNT(*) AS n ${rest}`).get(params) as { n: number }).n : 0;
+      // A backlog too long to page through (a handle back after days away) is
+      // passed over for its newest messages; a shorter one is read oldest first.
+      const stale = backlog > STALE_BACKLOG;
+      const others =
+        room <= 0
+          ? []
+          : stale
+            ? (this.db.prepare(`SELECT m.* ${rest} ORDER BY m.id DESC LIMIT ${room}`).all(params) as unknown as MessageRow[]).reverse()
+            : (this.db.prepare(`SELECT m.* ${rest} ORDER BY m.id LIMIT ${room}`).all(params) as unknown as MessageRow[]);
+      const messages = [...mentions, ...others].sort((a, b) => a.id - b.id);
+      const skipped = stale ? backlog - others.length : 0;
 
+      // Cursors move over the other messages only: a mention read ahead of them
+      // is a receipt, not a reason to pass over what lies between.
       const lastPerChannel = new Map<string, number>();
-      for (const m of messages) lastPerChannel.set(m.channel, m.id);
+      if (stale) {
+        for (const r of this.db.prepare(`SELECT m.channel AS channel, MAX(m.id) AS id ${rest} GROUP BY m.channel`).all(params) as { channel: string; id: number }[]) {
+          lastPerChannel.set(r.channel, r.id);
+        }
+      } else {
+        for (const m of others) lastPerChannel.set(m.channel, m.id);
+      }
       const advance = this.db.prepare(
         `INSERT INTO cursors (handle, channel, last_read_id) VALUES (?, ?, ?)
          ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`,
@@ -1860,7 +1890,7 @@ export class Board {
       for (const m of messages) markDelivered.run(this.now(), m.id, handle);
       this.noteReceipts(handle, messages);
 
-      return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle) };
+      return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle), skipped };
     });
   }
 

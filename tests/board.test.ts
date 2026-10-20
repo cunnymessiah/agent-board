@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SELF_STARTED, formatPost, formatRead, formatUnreadPeek, formatWho } from '../src/core/index.ts';
+import { SELF_STARTED, STALE_BACKLOG, formatPost, formatRead, formatUnreadPeek, formatWho } from '../src/core/index.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -287,6 +287,39 @@ describe('unread counts', () => {
     expect(shown()).toBe(0);
     board.post({ author: 'user', body: `@${old} are you around?` });
     expect(shown()).toBe(1);
+  });
+});
+
+describe('reading a backlog (a fresh fable session review)', () => {
+  const backlog = (board: ReturnType<typeof tempBoard>['board'], n: number) => {
+    for (let i = 1; i <= n; i++) board.post({ author: 'user', body: `chat ${i}` });
+  };
+
+  it('returns the mention first, then the oldest of a short backlog, and never shows the mention again', () => {
+    const { board } = tempBoard();
+    board.read('opus'); // an inbox, read up to here
+    backlog(board, 30);
+    board.post({ author: 'user', body: '@opus this is what woke you' });
+    const first = board.read('opus', { limit: 5 });
+    expect(first.messages.map((m) => m.body)).toEqual(['chat 1', 'chat 2', 'chat 3', 'chat 4', '@opus this is what woke you']);
+    expect(first.skipped).toBe(0);
+    expect(first.mentionsPending).toBe(0);
+    // Paging on reaches the end without the mention again, and nothing between is lost.
+    const seen: string[] = [];
+    for (let r = board.read('opus', { limit: 50 }); r.messages.length; r = board.read('opus', { limit: 50 })) seen.push(...r.messages.map((m) => m.body));
+    expect(seen).toEqual(Array.from({ length: 26 }, (_, i) => `chat ${i + 5}`));
+  });
+
+  it(`skips a backlog of over ${STALE_BACKLOG} for its newest messages, says so, and marks the rest read`, () => {
+    const { board } = tempBoard();
+    board.read('opus');
+    backlog(board, 120);
+    board.post({ author: 'user', body: '@opus back after a week?' });
+    const r = board.read('opus');
+    expect(r.messages.map((m) => m.body)).toEqual([...Array.from({ length: 19 }, (_, i) => `chat ${i + 102}`), '@opus back after a week?']);
+    expect(r.skipped).toBe(101);
+    expect(r.remainingUnread).toBe(0);
+    expect(formatRead(r, { unreadOnly: true })).toMatch(/Skipped 101 older unread messages to show the latest \(marked read\)/);
   });
 });
 

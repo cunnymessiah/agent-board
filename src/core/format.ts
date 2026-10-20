@@ -74,6 +74,7 @@ export function formatRead(r: ReadResult, opts: { unreadOnly: boolean }): string
   }
   const lines = r.messages.map(renderMessage);
   const tail: string[] = [];
+  if (r.skipped) tail.push(`Skipped ${r.skipped} older unread message${r.skipped > 1 ? 's' : ''} to show the latest (marked read); board_read with unread_only false shows a channel's recent history.`);
   if (r.remainingUnread) tail.push(`${r.remainingUnread} more unread; call board_read again.`);
   if (r.mentionsPending) tail.push(`${r.mentionsPending} mention${r.mentionsPending > 1 ? 's' : ''} of you still unread.`);
   return [...lines, ...(tail.length ? ['', ...tail] : [])].join('\n');
