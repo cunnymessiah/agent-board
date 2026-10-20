@@ -810,6 +810,16 @@ describe('reused pids (process instances)', () => {
     expect(board.standby()).toMatchObject([{ mcpPid: process.pid, harness: 'codex' }]);
   });
 
+  it("a waiting server's entry goes once its pid is another process's, with or without its instance (sol's verification of d714429, G2)", () => {
+    const { board } = tempBoard();
+    const info = { harness: 'codex', harnessPid: 1, cwd: '/repo' };
+    board.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run(`standby:${other}`, JSON.stringify({ ...info, since: Date.now() - hour, proc: `${other}@${Date.now() - hour}` }));
+    board.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run(`standby:${process.pid}`, JSON.stringify({ ...info, since: Date.now() - hour })); // from before instances were kept
+    expect(board.reconcileProcs(new Map([[other, Date.now() - 60_000], [process.pid, Date.now() - 60_000]]), Date.now())).toBe(2);
+    expect(board.getMeta(`standby:${other}`)).toBeNull();
+    expect(board.getMeta(`standby:${process.pid}`)).toBeNull();
+  });
+
   it('a verdict is dropped once no session links that pid any more', () => {
     const { board } = tempBoard();
     board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: other, state: 'idle' });

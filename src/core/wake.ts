@@ -25,15 +25,18 @@ function sender(m: WakeItem['message']): string {
  */
 export function renderWake(handle: string, items: WakeItem[]): string {
   if (!items.length) throw new Error('renderWake needs at least one item');
+  // The action is never cut: long names shorten the head instead (sol's verification of 895f181, W1).
+  const fit = (head: string, action: string) => {
+    const room = WAKE_MAX - action.length - 1;
+    return `${head.length > room ? head.slice(0, room - 1) + '…' : head} ${action}`;
+  };
   if (items.length === 1) {
     const m = items[0].message;
-    return `[board] @${handle}: new mention from ${sender(m)} in #${m.channel}. ${ACTION}`.slice(0, WAKE_MAX);
+    return fit(`[board] @${handle}: new mention from ${sender(m)} in #${m.channel}.`, ACTION);
   }
   const from = [...new Set(items.map((i) => sender(i.message)))].join(', ');
   const channels = [...new Set(items.map((i) => '#' + i.message.channel))].join(', ');
-  const head = `[board] @${handle}: ${items.length} new mentions from ${from} in ${channels}.`;
-  const room = WAKE_MAX - ACTION_MANY.length - 1;
-  return `${head.length > room ? head.slice(0, room - 1) + '…' : head} ${ACTION_MANY}`;
+  return fit(`[board] @${handle}: ${items.length} new mentions from ${from} in ${channels}.`, ACTION_MANY);
 }
 
 const NOTICE_LABEL = '[Agent Board notice, not typed by the user]';

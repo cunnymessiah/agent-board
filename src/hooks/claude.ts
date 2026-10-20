@@ -98,8 +98,11 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
   // In use again without a SessionStart (after SessionEnd, or Claude's process
   // gone): it restarts as the Codex hooks' sessions do, so it is live before its
   // handle is settled and never shares one with a session that took it meanwhile
-  // (argon's review of 3bbbcc6, F1). The watcher (no state) waits for SessionStart instead.
-  if (existing && state !== null && (existing.state === 'offline' || !board.isLive(existing))) {
+  // (argon's review of 3bbbcc6, F1). Its recorded Claude process being gone counts
+  // even while a live board server keeps the row live (sol's verification, G3).
+  // The watcher (no state) waits for SessionStart instead.
+  const back = existing && (existing.state === 'offline' || !board.isLive(existing) || (existing.harness_pid !== null && !board.harnessAlive(existing)));
+  if (existing && state !== null && back) {
     const harness = claudeProc(env);
     return board.tx(() => {
       board.restartSession(existing.session_id, harness?.pid ?? null, harness?.started ?? null);
@@ -213,7 +216,9 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
       sessionId: input.session_id,
       harness: HARNESS,
       model,
-      handle: existing ? null : env.BOARD_AGENT || null,
+      // Given again for an existing session too: one registered before handles were
+      // pinned gets pinned (sol's verification of d714429, G1).
+      handle: env.BOARD_AGENT || null,
       cwd: input.cwd ?? null,
       harnessPid: harness?.pid ?? null,
       harnessStarted: harness?.started ?? null,
@@ -296,6 +301,7 @@ export function modelSwitch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
   try {
     const s = sessionOf(board, input);
     if (!s) return sessionStart({ ...input, model: input.to_model }, env);
+    if (env.BOARD_AGENT) board.pinHandle(s.session_id, env.BOARD_AGENT);
     const r = board.setSessionModel(s.session_id, input.to_model);
     if (!r.previous) return ok();
     return ok(context('PostModelSwitch', `Agent Board: you are now @${r.handle} (was @${r.previous}); your unread mentions moved with you.`));

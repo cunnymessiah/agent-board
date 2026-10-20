@@ -81,6 +81,7 @@ function ensureSession(board: Board, input: CodexHookInput, env: NodeJS.ProcessE
     const back = existing.state === 'offline' || !board.isLive(existing) || (existing.harness_pid !== null && !board.harnessAlive(existing));
     const codex = back ? findAncestor(CODEX_EXE) : null;
     return board.tx(() => {
+      if (env.BOARD_AGENT) board.pinHandle(existing.session_id, env.BOARD_AGENT);
       if (input.model) board.setSessionModel(existing.session_id, input.model);
       if (back) board.restartSession(existing.session_id, codex?.pid ?? null, codex?.started ?? null);
       if (existing.state === 'offline') board.setSessionState(existing.session_id, state);

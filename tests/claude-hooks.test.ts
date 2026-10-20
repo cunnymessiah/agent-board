@@ -473,6 +473,36 @@ describe('a Claude session used again without SessionStart', () => {
   });
 });
 
+describe("sol's verification of d714429", () => {
+  it('G1: a BOARD_AGENT session registered before handles were pinned keeps its handle through SessionStart on compaction', () => {
+    const { dir, env, board } = setup();
+    const agentEnv = { ...env, BOARD_AGENT: 'reviewer' };
+    sessionStart({ session_id: 'r', cwd: dir, model: 'claude-opus-5-5', source: 'startup' }, agentEnv);
+    withBoard(board, (b) => b.db.prepare("UPDATE sessions SET pinned = 0 WHERE session_id = 'r'").run()); // as v12 migrated it
+    sessionStart({ session_id: 'r', cwd: dir, model: 'claude-opus-5-5', source: 'compact' }, agentEnv);
+    expect(withBoard(board, (b) => b.session('r'))).toMatchObject({ handle: 'reviewer', pinned: 1 });
+  });
+
+  it("G3: a prompt restarts a session whose Claude process is gone even while a live board server keeps it live", () => {
+    const { dir, env, board, start } = setup();
+    start('s');
+    withBoard(board, (b) => {
+      b.db.prepare("UPDATE sessions SET harness_pid = ?, harness_proc = NULL WHERE session_id = 's'").run(0x7ffffff0);
+      b.linkMcp('s', process.pid);
+      expect(b.isLive(b.session('s')!)).toBe(true); // the board server masks it
+    });
+    promptSubmit({ session_id: 's', cwd: dir, prompt: 'resumed' }, env);
+    expect(withBoard(board, (b) => b.session('s')!.harness_pid)).toBe(process.pid);
+  });
+
+  it("W1: the wake's instruction survives the longest valid names", () => {
+    const long = 'a'.repeat(32);
+    const text = renderWake(long, [{ message: { id: 1, ts: 0, channel: 'c'.repeat(32), author: 'b'.repeat(32), via_subagent: 0, body: '', mentions: '[]', kind: 'chat' }, attempts: 0 }]);
+    expect(text.length).toBeLessThanOrEqual(WAKE_MAX);
+    expect(text).toMatch(/post the outcome, even if all clear\.$/);
+  });
+});
+
 describe('board init --claude', () => {
   it('merges the MCP server and hooks into existing config, idempotently', () => {
     const root = tempDir();

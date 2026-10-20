@@ -467,6 +467,29 @@ export class Board {
           if (add.run(pid, started).changes) found++;
         }
       }
+      // A board server waiting without a session has no session row to judge it
+      // by: its entry goes once its pid is another process's, or it would keep a
+      // second waiting server from being told apart (sol's verification of d714429, G2).
+      for (const row of this.db.prepare("SELECT key, value FROM meta WHERE key LIKE 'standby:%'").all() as { key: string; value: string }[]) {
+        const pid = Number(row.key.slice('standby:'.length));
+        const now = starts.get(pid);
+        if (now === undefined) continue;
+        let entry: { proc?: string | null; since?: number };
+        try {
+          entry = JSON.parse(row.value);
+        } catch {
+          continue;
+        }
+        const started = startedOf(pid, entry.proc);
+        // Without its instance (an entry from before they were kept): the server had started by `since`.
+        const other =
+          started !== null
+            ? started <= listedAt - SAME_PROC_MS && Math.abs(now - started) > SAME_PROC_MS
+            : typeof entry.since === 'number' && now > entry.since + SAME_PROC_MS;
+        if (!other) continue;
+        this.setMeta(row.key, null);
+        found++;
+      }
       this.db
         .prepare(
           `DELETE FROM gone_procs WHERE (pid || '@' || started) NOT IN
@@ -762,6 +785,7 @@ export class Board {
   }): SessionRow {
     return this.tx(() => {
       const existing = this.session(input.sessionId);
+      if (existing && input.handle) this.pinHandle(input.sessionId, input.handle);
       if (existing && input.model && !input.handle) {
         this.setSessionModel(input.sessionId, input.model);
       }
@@ -940,6 +964,17 @@ export class Board {
    * mentions and read positions move with it (it is the same conversation),
    * unless another live session still holds the old handle.
    */
+  /**
+   * Pins a session's handle as given by hand (BOARD_AGENT), if the session still
+   * holds `handle`. Harnesses call it whenever BOARD_AGENT is set, so a session
+   * registered before pins were kept gets one before its next model report
+   * (sol's verification of d714429, G1). One whose handle has since changed is
+   * left alone: nothing says that one was set by hand.
+   */
+  pinHandle(sessionId: string, handle: string): void {
+    this.db.prepare('UPDATE sessions SET pinned = 1 WHERE session_id = ? AND handle = ? AND pinned = 0').run(sessionId, handle.toLowerCase());
+  }
+
   setSessionModel(sessionId: string, model: string): { handle: string; previous: string | null } {
     return this.tx(() => {
       const s = this.session(sessionId);
