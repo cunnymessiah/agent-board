@@ -230,22 +230,35 @@ export class OpencodeSync {
    * running: one from before it restarted rejoins when used (sol's review of 2579383, O1).
    */
   private reopen(): void {
-    const closed = new Set(this.board.metaKeys(CLOSED_PREFIX).map((k) => k.slice(CLOSED_PREFIX.length)));
-    if (!closed.size) return;
-    const here = this.board
-      .sessions()
-      .filter((r) => closed.has(r.session_id) && r.harness === HARNESS && r.cwd && samePath(r.cwd, this.directory) && (this.board.linkedTo(r, this.mcpPid) || !this.board.mcpAlive(r)));
-    if (!here.length) return;
-    const back = here.filter((r) => r.state === 'offline' && this.sameService(r));
-    // All back before any settles: one settling first would take the handle
-    // of one still offline, glm-2 taking glm (argon's review of 08e6baf..cbdea12, R2).
-    this.board.tx(() => {
-      for (const r of back) {
+    if (!this.board.metaKeys(CLOSED_PREFIX).length) return;
+    // Chosen inside the transaction: another server relinking a session
+    // meanwhile mustn't be overwritten by a stale choice (sol's review of a9902a1, O2).
+    const back = this.board.tx(() => {
+      const rows = new Map(this.board.sessions().map((r) => [r.session_id, r]));
+      const chosen: SessionRow[] = [];
+      for (const key of this.board.metaKeys(CLOSED_PREFIX)) {
+        const r = rows.get(key.slice(CLOSED_PREFIX.length));
+        // Its session forgotten: nothing to bring back (O3).
+        if (!r) {
+          this.board.setMeta(key, null);
+          continue;
+        }
+        if (r.harness !== HARNESS || !r.cwd || !samePath(r.cwd, this.directory)) continue;
+        if (!this.board.linkedTo(r, this.mcpPid) && this.board.mcpAlive(r)) continue; // its own server is there to do it
+        if (r.state === 'offline' && this.sameService(r)) chosen.push(r);
+        // Settled otherwise: back already, or its service gone (it rejoins when used).
+        // Another live service's session keeps its record for that service's server (O1).
+        else if (r.state !== 'offline' || !this.board.harnessAlive(r)) this.board.setMeta(key, null);
+      }
+      // All back before any settles: one settling first would take the handle
+      // of one still offline, glm-2 taking glm (argon's review of 08e6baf..cbdea12, R2).
+      for (const r of chosen) {
         this.board.linkMcp(r.session_id, this.mcpPid);
         this.board.setSessionState(r.session_id, 'idle');
       }
-      for (const r of back) this.board.settleHandle(r.session_id);
-      for (const r of here) this.board.setMeta(closedKey(r.session_id), null);
+      for (const r of chosen) this.board.settleHandle(r.session_id);
+      for (const r of chosen) this.board.setMeta(closedKey(r.session_id), null);
+      return chosen;
     });
     for (const r of back) this.log(`opencode: a window opened; @${r.handle} session ${r.session_id} back`);
   }
@@ -346,11 +359,12 @@ export class OpencodeSync {
         this.log(`opencode: @${r.handle} session ${r.session_id} is gone; marked offline`);
       }
     }
-    // One deleted while no window was open isn't one to bring back.
+    // One deleted while no window was open isn't one to bring back; only this
+    // service's listing says so of its own sessions (sol's review of a9902a1, O1).
     for (const key of this.board.metaKeys(CLOSED_PREFIX)) {
       const id = key.slice(CLOSED_PREFIX.length);
       const r = this.board.session(id);
-      if (r && r.cwd && samePath(r.cwd, this.directory) && !listed.has(id)) this.board.setMeta(key, null);
+      if (r && r.cwd && samePath(r.cwd, this.directory) && r.harness_pid === this.api.pid && !listed.has(id)) this.board.setMeta(key, null);
     }
   }
 

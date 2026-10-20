@@ -409,6 +409,23 @@ describe('OpenCode windows (the user, live)', () => {
     expect(board.metaKeys('opencode-closed:')).toEqual([]);
   });
 
+  it("leaves another running service's closed session to that service, and drops the record of a forgotten one (sol's review of a9902a1, O1, O3)", async () => {
+    const { board } = tempBoard();
+    const oc = new FakeOpencode();
+    const sync = new OpencodeSync(board, oc, DIR, oc.t, { windows: async () => [4242], windowCheckMs: 0 });
+    // A session another live OpenCode service served, taken offline with its windows.
+    board.registerSession({ sessionId: 'ses_other', harness: 'opencode', model: 'kimi-k3', mcpPid: 2 ** 22 + 19, harnessPid: process.ppid, cwd: DIR, state: 'offline' });
+    board.setMeta('opencode-closed:ses_other', '1');
+    // And one the user removed from the board with /forget.
+    board.registerSession({ sessionId: 'ses_gone', harness: 'opencode', model: 'glm-5.3', mcpPid: 2 ** 22 + 19, harnessPid: oc.pid, cwd: DIR, state: 'offline' });
+    board.setMeta('opencode-closed:ses_gone', '1');
+    board.deleteSession('ses_gone');
+    expect(board.getMeta('opencode-closed:ses_gone')).toBeNull();
+    await sync.tick(); // this service lists neither
+    expect(board.session('ses_other')!.state).toBe('offline');
+    expect(board.metaKeys('opencode-closed:')).toEqual(['opencode-closed:ses_other']);
+  });
+
   it("a session used in a window opened since the last check isn't taken offline on stale news (argon's review, R1)", async () => {
     const { board } = tempBoard();
     const oc = new FakeOpencode();
