@@ -37,10 +37,13 @@ function openFor(input: ClaudeHookInput, env: NodeJS.ProcessEnv): Board {
   return Board.open(resolveRoom(input.cwd || env.CLAUDE_PROJECT_DIR || process.cwd(), env, { create: 'never' }));
 }
 
-/** The claude process this hook runs under: `CLAUDE_PID` when Claude Code sets it, else the process tree. */
-export function claudePid(env: NodeJS.ProcessEnv = process.env): number | null {
-  if (env.CLAUDE_PID && /^\d+$/.test(env.CLAUDE_PID)) return Number(env.CLAUDE_PID);
-  return findAncestor(CLAUDE_EXE)?.pid ?? null;
+/**
+ * The claude process this hook runs under: `CLAUDE_PID` when Claude Code sets it,
+ * else the process tree, which also says when it started.
+ */
+export function claudeProc(env: NodeJS.ProcessEnv = process.env): { pid: number; started?: number } | null {
+  if (env.CLAUDE_PID && /^\d+$/.test(env.CLAUDE_PID)) return { pid: Number(env.CLAUDE_PID) };
+  return findAncestor(CLAUDE_EXE);
 }
 
 /**
@@ -99,7 +102,7 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
   // watcher runs alongside SessionStart: if that registered the session
   // meanwhile, its state stands (an idle session left 'working' is never
   // woken; argon's review #1).
-  const harnessPid = claudePid(env);
+  const harness = claudeProc(env);
   const key = unregisteredKey(input.session_id);
   return board.tx(() => {
     const now = board.session(input.session_id!);
@@ -114,7 +117,8 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
       model,
       handle: env.BOARD_AGENT || null,
       cwd: input.cwd ?? null,
-      harnessPid,
+      harnessPid: harness?.pid ?? null,
+      harnessStarted: harness?.started ?? null,
       state: initial,
     });
   });
@@ -189,13 +193,15 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
       // A fresh session (or /clear) has no transcript yet; the Stop hook registers it after the first response.
       return ok(context('SessionStart', 'Agent Board: this repo has a board shared with other agents and the user (tools: board_read, board_post, board_who, board_channel). You will be registered on it after your first response.'));
     }
+    const harness = claudeProc(env);
     const s = board.registerSession({
       sessionId: input.session_id,
       harness: HARNESS,
       model,
       handle: existing ? null : env.BOARD_AGENT || null,
       cwd: input.cwd ?? null,
-      harnessPid: claudePid(env),
+      harnessPid: harness?.pid ?? null,
+      harnessStarted: harness?.started ?? null,
       // Compaction fires SessionStart too, often mid-turn: the session is as busy
       // as it was, and calling it idle would let a watcher wake it mid-turn
       // (deepseek's project review #2).

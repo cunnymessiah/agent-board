@@ -1,6 +1,6 @@
 import { appendFileSync, closeSync, existsSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
-import { Board, type SessionRow, findAncestor, pidAlive, renderWakePrompt, resolveRoom } from '../core/index.ts';
+import { Board, type SessionRow, findAncestor, renderWakePrompt, resolveRoom } from '../core/index.ts';
 import { forgetWindow, windowClosed } from '../adapters/codex-window.ts';
 import { type HookResult, isHumanPrompt } from './claude.ts';
 
@@ -78,11 +78,11 @@ function ensureSession(board: Board, input: CodexHookInput, env: NodeJS.ProcessE
     // under and restart it, so the board MCP server waiting in standby can find
     // it (see Board.sessionJoinedFor). A session whose Codex process was never
     // found isn't looked up again on every hook (argon's review #9).
-    const back = existing.state === 'offline' || !board.isLive(existing) || (existing.harness_pid !== null && !pidAlive(existing.harness_pid));
-    const harnessPid = back ? (findAncestor(CODEX_EXE)?.pid ?? null) : null;
+    const back = existing.state === 'offline' || !board.isLive(existing) || (existing.harness_pid !== null && !board.harnessAlive(existing));
+    const codex = back ? findAncestor(CODEX_EXE) : null;
     return board.tx(() => {
       if (input.model) board.setSessionModel(existing.session_id, input.model);
-      if (back) board.restartSession(existing.session_id, harnessPid);
+      if (back) board.restartSession(existing.session_id, codex?.pid ?? null, codex?.started ?? null);
       if (existing.state === 'offline') board.setSessionState(existing.session_id, state);
       // On astra-2 since a thread left loaded after /new held astra: once that one
       // is gone, this takes the handle and its mentions (opus review, P2-5).
@@ -98,7 +98,7 @@ function ensureSession(board: Board, input: CodexHookInput, env: NodeJS.ProcessE
   // A new Codex session replaces older ones of the same model in this directory:
   // the daemon keeps threads loaded after their TUI exits, and SessionEnd may
   // not fire, so without this the board would keep waking an abandoned thread.
-  const harnessPid = findAncestor(CODEX_EXE)?.pid ?? null;
+  const codex = findAncestor(CODEX_EXE);
   // One write transaction: handles.json is only changed under the board's write
   // lock, so two processes can't both add a model and lose one (kimi review #4).
   return board.tx(() => {
@@ -110,7 +110,8 @@ function ensureSession(board: Board, input: CodexHookInput, env: NodeJS.ProcessE
       model,
       handle: env.BOARD_AGENT || null,
       cwd: input.cwd ?? null,
-      harnessPid,
+      harnessPid: codex?.pid ?? null,
+      harnessStarted: codex?.started ?? null,
       state,
     });
   });

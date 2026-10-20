@@ -5,11 +5,13 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
-import { Board, BoardError, ancestors, checkModelId, pidAlive, resolveRoom, startupCode } from '../core/index.ts';
+import { Board, BoardError, ancestors, checkModelId, pidAlive, processStarts, resolveRoom, startupCode } from '../core/index.ts';
 import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const VERSION = '0.1.0';
+/** The board meta lock of the server that checks the room's recorded processes (see reconcile). */
+const RECONCILE_LOCK = 'reconciler';
 
 /** A tool call from a Codex subagent's thread: refused outright, never treated as unknown identity. */
 class SubagentCall extends BoardError {
@@ -449,6 +451,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       if (!board) return;
       board.setStandby(process.pid, null);
       board.unregisterProcess();
+      board.releaseLock(RECONCILE_LOCK, String(process.pid));
       if (board.session(identity.provisionalId)) board.setSessionState(identity.provisionalId, 'offline');
       // Codex runs one board MCP server per thread, so our exit means the thread
       // closed: if we still serve it. One we let go (a corrected discovery) or
@@ -565,6 +568,29 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     };
     setInterval(tick, 2000).unref();
   }
+
+  // Pids are reused (often, on Windows), so a session's recorded process could
+  // be another program now. Once a minute one board server per room lists the
+  // process table and records the instances that are gone (Board.reconcileProcs),
+  // here rather than in a hook or tool call: it takes about a second on Windows.
+  const reconcile = async () => {
+    try {
+      const b = await getBoard();
+      const mine = String(process.pid);
+      const ours = b.tx(() => {
+        if (b.lockedByOther(RECONCILE_LOCK, mine)) return false;
+        b.takeLock(RECONCILE_LOCK, mine);
+        return true;
+      });
+      if (!ours) return;
+      const listedAt = Date.now();
+      const gone = b.reconcileProcs(await processStarts(), listedAt);
+      if (gone) debug('procs-gone', { gone });
+    } catch (e) {
+      debug('reconcile-error', { error: (e as Error).message });
+    }
+  };
+  setInterval(reconcile, 60_000).unref();
 
   await server.connect(new StdioServerTransport());
 }

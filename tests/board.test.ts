@@ -685,6 +685,72 @@ describe('settling handles (settleHandle)', () => {
   });
 });
 
+describe('reused pids (process instances)', () => {
+  const hour = 3600_000;
+  // A live pid that isn't ours, so its instance is only what a test records.
+  const other = process.ppid;
+  const setProc = (board: ReturnType<typeof tempBoard>['board'], id: string, col: 'mcp_proc' | 'harness_proc', pid: number, started: number) =>
+    board.db.prepare(`UPDATE sessions SET ${col} = ? WHERE session_id = ?`).run(`${pid}@${started}`, id);
+
+  it("a session whose MCP server's pid another process now holds isn't live, and frees its handle", () => {
+    const { board } = tempBoard();
+    const was = Date.now() - hour;
+    board.registerSession({ sessionId: 'old', harness: 'codex', model: 'gpt-6-astra', mcpPid: other, state: 'idle' });
+    setProc(board, 'old', 'mcp_proc', other, was);
+    // Still that process: nothing changes.
+    expect(board.reconcileProcs(new Map([[other, was + 1000]]), Date.now())).toBe(0);
+    expect(board.isLive(board.session('old')!)).toBe(true);
+    // The pid now belongs to a process that started a minute ago.
+    expect(board.reconcileProcs(new Map([[other, Date.now() - 60_000]]), Date.now())).toBe(1);
+    expect(board.isLive(board.session('old')!)).toBe(false);
+    expect(board.registerSession({ sessionId: 'new', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' }).handle).toBe('astra');
+  });
+
+  it("only that pid's evidence goes: a Claude session whose harness still runs stays live (sol's design review)", () => {
+    const { board } = tempBoard();
+    const s = board.registerSession({ sessionId: 'c', harness: 'claude-code', model: 'claude-opus-5-5', harnessPid: process.pid, mcpPid: other, state: 'idle' });
+    expect(s.harness_proc).toMatch(new RegExp(`^${process.pid}@\\d+$`)); // our own start, known without asking the OS
+    setProc(board, 'c', 'mcp_proc', other, Date.now() - hour);
+    const starts = new Map([[other, Date.now() - 60_000], [process.pid, Number(s.harness_proc!.split('@')[1])]]);
+    expect(board.reconcileProcs(starts, Date.now())).toBe(1);
+    expect(board.mcpAlive(board.session('c')!)).toBe(false);
+    expect(board.isLive(board.session('c')!)).toBe(true);
+  });
+
+  it("doesn't judge an instance recorded after the listing, and a relinked session isn't touched by an old verdict (sol's design review)", () => {
+    const { board } = tempBoard();
+    const listedAt = Date.now() - 30_000;
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: other, state: 'idle' });
+    // Linked to this pid's new process after the listing was read: the listing shows the old one.
+    setProc(board, 'a', 'mcp_proc', other, Date.now());
+    expect(board.reconcileProcs(new Map([[other, listedAt - hour]]), listedAt)).toBe(0);
+    expect(board.isLive(board.session('a')!)).toBe(true);
+    // A verdict on an older instance, then the session relinks to a new server.
+    setProc(board, 'a', 'mcp_proc', other, Date.now() - hour);
+    expect(board.reconcileProcs(new Map([[other, Date.now() - 60_000]]), Date.now())).toBe(1);
+    board.linkMcp('a', process.pid);
+    expect(board.isLive(board.session('a')!)).toBe(true);
+    board.reconcileProcs(new Map([[process.pid, Date.now()]]), Date.now() - hour); // prunes the unreferenced verdict
+    expect(board.db.prepare('SELECT COUNT(*) AS n FROM gone_procs').get()).toEqual({ n: 0 });
+  });
+
+  it('an instance naming another pid (an older board process changed mcp_pid alone) is not used', () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.db.prepare('UPDATE sessions SET mcp_pid = ? WHERE session_id = ?').run(other, 'a'); // as v10 code would
+    expect(board.reconcileProcs(new Map([[other, Date.now() - 60_000]]), Date.now())).toBe(0);
+    expect(board.isLive(board.session('a')!)).toBe(true);
+  });
+
+  it("an empty listing (one that failed) changes nothing", () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: other, state: 'idle' });
+    setProc(board, 'a', 'mcp_proc', other, Date.now() - hour);
+    expect(board.reconcileProcs(new Map(), Date.now())).toBe(0);
+    expect(board.isLive(board.session('a')!)).toBe(true);
+  });
+});
+
 describe('joining late', () => {
   it("a handle's first session starts with the history read, but keeps the mentions waiting for it", () => {
     const { board } = tempBoard();

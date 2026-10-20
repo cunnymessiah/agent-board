@@ -1,30 +1,77 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
+import { promisify } from 'node:util';
 
 export interface ProcInfo {
   pid: number;
   ppid: number;
   name: string;
+  /** When it started (ms since the epoch), where the process table says (Windows). */
+  started?: number;
+}
+
+/**
+ * When this process started, in ms since the epoch: an estimate, taken as the
+ * module loads (so a later clock change doesn't move it), within a second or so
+ * of what the OS records. Process ids are reused, so a pid is recorded with its
+ * start time: a pid that later shows another start time is another process.
+ */
+export const SELF_STARTED = Math.round(Date.now() - process.uptime() * 1000);
+
+/** How far apart two readings of one process's start time may be (an estimate against the OS's, or `ps`'s whole seconds). */
+export const SAME_PROC_MS = 5000;
+
+/** `Get-CimInstance Win32_Process` piped into this prints pid, parent pid, start (UTC, ISO) and name, tab-separated. */
+const CIM_ROW =
+  'ForEach-Object { $c = if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString(\'o\') } else { \'\' }; "$($_.ProcessId)`t$($_.ParentProcessId)`t$c`t$($_.Name)" }';
+
+function parseCim(out: string): Map<number, ProcInfo> {
+  const table = new Map<number, ProcInfo>();
+  for (const line of out.split(/\r?\n/)) {
+    const [pid, ppid, at, name] = line.split('\t');
+    if (!pid || !ppid) continue;
+    const started = at ? Date.parse(at) : NaN;
+    table.set(Number(pid), { pid: Number(pid), ppid: Number(ppid), name: name ?? '', ...(Number.isFinite(started) ? { started } : {}) });
+  }
+  return table;
 }
 
 function windowsTable(): Map<number, ProcInfo> {
-  const out = execFileSync(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name)" }',
-    ],
-    { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 },
-  );
-  const table = new Map<number, ProcInfo>();
-  for (const line of out.split(/\r?\n/)) {
-    const [pid, ppid, name] = line.split('\t');
-    if (pid && ppid) table.set(Number(pid), { pid: Number(pid), ppid: Number(ppid), name: name ?? '' });
+  const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Get-CimInstance Win32_Process | ${CIM_ROW}`], {
+    encoding: 'utf8',
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: 15_000,
+  });
+  return parseCim(out);
+}
+
+/**
+ * Every running process's start time, by pid, read without blocking (the
+ * Windows process table takes about a second). Throws when it can't be read.
+ */
+export async function processStarts(): Promise<Map<number, number>> {
+  const run = promisify(execFile);
+  const starts = new Map<number, number>();
+  if (process.platform === 'win32') {
+    const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Get-CimInstance Win32_Process | ${CIM_ROW}`], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 30_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    for (const p of parseCim(stdout).values()) if (p.started !== undefined) starts.set(p.pid, p.started);
+    return starts;
   }
-  return table;
+  // lstart is the start the kernel recorded, unlike now minus etime, which a clock change moves.
+  const { stdout } = await run('ps', ['-A', '-o', 'pid=,lstart='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 16 * 1024 * 1024 });
+  for (const line of stdout.split('\n')) {
+    const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+    const started = m ? Date.parse(m[2]) : NaN;
+    if (m && Number.isFinite(started)) starts.set(Number(m[1]), started);
+  }
+  return starts;
 }
 
 function unixInfo(pid: number): ProcInfo | null {

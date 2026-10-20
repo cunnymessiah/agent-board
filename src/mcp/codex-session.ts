@@ -1,6 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import type { CodexThread } from '../adapters/codex-client.ts';
-import { type Board, type SessionRow, pidAlive } from '../core/index.ts';
+import { type Board, type SessionRow } from '../core/index.ts';
 
 export interface ThreadSource {
   listLoaded(): Promise<string[]>;
@@ -55,7 +55,7 @@ export function samePath(a: string, b: string): boolean {
  */
 export function claimedElsewhere(board: Board, threadId: string, mcpPid: number): boolean {
   const s = board.session(threadId);
-  return !!s && s.state !== 'offline' && s.mcp_pid !== null && s.mcp_pid !== mcpPid && pidAlive(s.mcp_pid);
+  return !!s && s.state !== 'offline' && s.mcp_pid !== null && s.mcp_pid !== mcpPid && board.mcpAlive(s);
 }
 
 /**

@@ -9,6 +9,7 @@ import type { MessageRow } from './render.ts';
 import { type Room, boardExcludePattern, excludeFromGit } from './room.ts';
 import { codeStamp, startupCode } from './code.ts';
 import { unknownCommits } from './git.ts';
+import { SAME_PROC_MS, SELF_STARTED } from './process.ts';
 import { MIGRATIONS } from './schema.ts';
 
 export const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -64,6 +65,9 @@ export interface SessionRow {
   updated: number;
   /** Who serves the model, when the harness reports it (OpenCode's provider id). */
   provider: string | null;
+  /** The MCP server's and harness's process instances (`pid@started`), when known (see Board.reconcileProcs). */
+  mcp_proc?: string | null;
+  harness_proc?: string | null;
 }
 
 export interface ChannelRow {
@@ -140,6 +144,22 @@ export interface CodexWindow {
   pid: number;
   started: number | null;
   gone: boolean;
+}
+
+/**
+ * A process instance as stored: `pid@started`, or null when its start time is
+ * unknown. Our own process's is known without asking the OS.
+ */
+export function procOf(pid: number | null | undefined, started?: number | null): string | null {
+  if (!pid) return null;
+  const at = started ?? (pid === process.pid ? SELF_STARTED : null);
+  return at === null ? null : `${pid}@${Math.round(at)}`;
+}
+
+/** The start time a stored instance records for `pid`; null if unknown or it names another pid. */
+function startedOf(pid: number, proc: string | null | undefined): number | null {
+  const m = proc ? /^(\d+)@(\d+)$/.exec(proc) : null;
+  return m && Number(m[1]) === pid ? Number(m[2]) : null;
 }
 
 export function pidAlive(pid: number | null | undefined): boolean {
@@ -320,11 +340,68 @@ export class Board {
     // OpenCode: the directory's board MCP server polls the service and delivers
     // wakes, so a session is reachable only while that server runs (web review
     // OpenCode #3); the service outliving it proves nothing.
-    if (s.harness === 'opencode') return s.mcp_pid !== null && pidAlive(s.mcp_pid);
-    if (s.mcp_pid !== null && pidAlive(s.mcp_pid)) return true;
+    if (s.harness === 'opencode') return this.mcpAlive(s);
+    if (this.mcpAlive(s)) return true;
     if (s.harness === 'codex') return s.mcp_pid === null;
-    if (s.harness_pid !== null) return pidAlive(s.harness_pid);
+    if (s.harness_pid !== null) return this.harnessAlive(s);
     return s.mcp_pid === null;
+  }
+
+  /** Whether the session's MCP server runs: its pid is alive and isn't a known-gone instance's. */
+  mcpAlive(s: SessionRow): boolean {
+    return this.procAlive(s.mcp_pid, s.mcp_proc);
+  }
+
+  /** Whether the session's harness process runs (see mcpAlive). */
+  harnessAlive(s: SessionRow): boolean {
+    return this.procAlive(s.harness_pid, s.harness_proc);
+  }
+
+  /**
+   * A pid is a live process unless the instance recorded for it (`proc`, when
+   * it names this pid) was found gone: Windows reuses pids. Reads only what
+   * reconcileProcs recorded; the process table is too slow to list here.
+   */
+  private procAlive(pid: number | null, proc: string | null | undefined): boolean {
+    if (!pidAlive(pid)) return false;
+    const started = startedOf(pid!, proc);
+    if (started === null) return true;
+    return !this.db.prepare('SELECT 1 FROM gone_procs WHERE pid = ? AND started = ?').get(pid, started);
+  }
+
+  /**
+   * Records which recorded process instances are gone, from one listing of the
+   * process table (`starts`: start time by pid, read at `listedAt`): a live
+   * session's pid now held by a process that started at another time. Only
+   * instances begun before the listing are judged (one recorded since could be
+   * the process now holding the pid), and a verdict names the instance, not a
+   * session, so one relinked meanwhile is unaffected (sol's design review).
+   * Verdicts no session refers to any more are dropped. Returns how many were recorded.
+   */
+  reconcileProcs(starts: Map<number, number>, listedAt: number): number {
+    if (!starts.size) return 0; // an empty table is a failed read, not every process gone
+    return this.tx(() => {
+      let found = 0;
+      const add = this.db.prepare('INSERT OR IGNORE INTO gone_procs (pid, started) VALUES (?, ?)');
+      for (const s of this.sessions()) {
+        if (s.state === 'offline') continue;
+        for (const [pid, proc] of [[s.mcp_pid, s.mcp_proc], [s.harness_pid, s.harness_proc]] as const) {
+          const started = pid === null ? null : startedOf(pid, proc);
+          if (started === null || started > listedAt - SAME_PROC_MS) continue;
+          const now = starts.get(pid!);
+          // Exited (pidAlive tells that), or still the same process.
+          if (now === undefined || Math.abs(now - started) <= SAME_PROC_MS) continue;
+          if (add.run(pid, started).changes) found++;
+        }
+      }
+      this.db
+        .prepare(
+          `DELETE FROM gone_procs WHERE (pid || '@' || started) NOT IN
+             (SELECT mcp_proc FROM sessions WHERE mcp_proc IS NOT NULL UNION SELECT harness_proc FROM sessions WHERE harness_proc IS NOT NULL)`,
+        )
+        .run();
+      return found;
+    });
   }
 
   /**
@@ -402,7 +479,7 @@ export class Board {
 
   /** Records which board MCP server process serves a session. */
   linkMcp(sessionId: string, mcpPid: number): void {
-    this.db.prepare('UPDATE sessions SET mcp_pid = ?, updated = ? WHERE session_id = ?').run(mcpPid, this.now(), sessionId);
+    this.db.prepare('UPDATE sessions SET mcp_pid = ?, mcp_proc = ?, updated = ? WHERE session_id = ?').run(mcpPid, procOf(mcpPid), this.now(), sessionId);
   }
 
   deleteSession(sessionId: string): void {
@@ -418,12 +495,16 @@ export class Board {
    * abandoned threads, as a new one would, and otherwise the session gets a free
    * one, so two live sessions never share an inbox (argon's review #2).
    */
-  restartSession(sessionId: string, harnessPid: number | null): void {
+  restartSession(sessionId: string, harnessPid: number | null, harnessStarted: number | null = null): void {
     this.tx(() => {
       const now = this.now();
+      const before = this.session(sessionId);
       this.db
-        .prepare('UPDATE sessions SET harness_pid = ?, mcp_pid = CASE WHEN ? THEN mcp_pid END, started = ?, updated = ? WHERE session_id = ?')
-        .run(harnessPid, pidAlive(this.session(sessionId)?.mcp_pid) ? 1 : 0, now, now, sessionId);
+        .prepare(
+          `UPDATE sessions SET harness_pid = ?, harness_proc = ?, mcp_pid = CASE WHEN ? THEN mcp_pid END,
+             started = ?, updated = ? WHERE session_id = ?`,
+        )
+        .run(harnessPid, procOf(harnessPid, harnessStarted), before && this.mcpAlive(before) ? 1 : 0, now, now, sessionId);
       const s = this.session(sessionId);
       if (s?.harness === 'codex') {
         this.supersedeLocked(sessionId, 'codex', s.handle, s.cwd);
@@ -491,7 +572,7 @@ export class Board {
         s.harness === w.harness &&
         s.harness_pid === w.harnessPid &&
         s.started >= w.since &&
-        (s.mcp_pid === null || s.mcp_pid === w.mcpPid || !pidAlive(s.mcp_pid)),
+        (s.mcp_pid === null || s.mcp_pid === w.mcpPid || !this.mcpAlive(s)),
     );
     return matches.length === 1 ? matches[0] : null;
   }
@@ -586,6 +667,8 @@ export class Board {
     handle?: string | null;
     cwd?: string | null;
     harnessPid?: number | null;
+    /** When the harness process started, if known (our own process's always is). */
+    harnessStarted?: number | null;
     mcpPid?: number | null;
     state?: string;
     provider?: string | null;
@@ -613,18 +696,23 @@ export class Board {
         this.startInbox(handle!);
       }
       const t = this.now();
+      // Keep a linked MCP server only while it is alive: a dead pid left by an
+      // ungraceful exit would otherwise hide a resumed session (review #3).
+      const keepMcp = !input.mcpPid && !!existing && this.mcpAlive(existing);
       this.db
         .prepare(
-          `INSERT INTO sessions (session_id, handle, harness, model, state, cwd, harness_pid, mcp_pid, started, updated, provider)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO sessions (session_id, handle, harness, model, state, cwd, harness_pid, mcp_pid, started, updated, provider, harness_proc, mcp_proc)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(session_id) DO UPDATE SET
              harness = excluded.harness,
              model = COALESCE(excluded.model, sessions.model),
              provider = COALESCE(excluded.provider, sessions.provider),
              state = excluded.state,
              cwd = COALESCE(excluded.cwd, sessions.cwd),
+             harness_proc = CASE WHEN excluded.harness_pid IS NULL THEN sessions.harness_proc ELSE excluded.harness_proc END,
              harness_pid = COALESCE(excluded.harness_pid, sessions.harness_pid),
              mcp_pid = excluded.mcp_pid,
+             mcp_proc = excluded.mcp_proc,
              updated = excluded.updated`,
         )
         .run(
@@ -635,12 +723,12 @@ export class Board {
           input.state ?? existing?.state ?? 'unknown',
           input.cwd ?? null,
           input.harnessPid ?? null,
-          // Keep a linked MCP server only while it is alive: a dead pid left by an
-          // ungraceful exit would otherwise hide a resumed session (review #3).
-          input.mcpPid ?? (existing?.mcp_pid && pidAlive(existing.mcp_pid) ? existing.mcp_pid : null),
+          keepMcp ? existing!.mcp_pid : (input.mcpPid ?? null),
           existing?.started ?? t,
           t,
           input.provider ?? null,
+          procOf(input.harnessPid, input.harnessStarted),
+          keepMcp ? (existing!.mcp_proc ?? null) : procOf(input.mcpPid),
         );
       if (returning) this.comeBack(input.sessionId);
       return this.session(input.sessionId)!;
@@ -1553,7 +1641,7 @@ export class Board {
         s.harness === harness &&
         s.handle === handle &&
         (s.cwd ?? null) === (cwd ?? null) &&
-        !(s.mcp_pid !== null && pidAlive(s.mcp_pid)),
+        !this.mcpAlive(s),
     );
     for (const s of stale) this.setSessionState(s.session_id, 'offline');
     return stale.length;

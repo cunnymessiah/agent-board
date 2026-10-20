@@ -152,4 +152,18 @@ export const MIGRATIONS: string[] = [
   INSERT OR IGNORE INTO handle_history (name, owner, until_id)
     SELECT old, handle, (SELECT COALESCE(MAX(id), 0) FROM messages) FROM handle_renames;
   `,
+  // v11: which process instance a session's pids are (pid@start), and the
+  // instances found gone since, so a reused pid doesn't keep a session live
+  // (the Opus project review; open-design-*-2026-10-20.md). The pid is part of
+  // the value: v10 processes still running change mcp_pid alone, and a value
+  // naming another pid is then simply not used.
+  `
+  ALTER TABLE sessions ADD COLUMN mcp_proc TEXT;
+  ALTER TABLE sessions ADD COLUMN harness_proc TEXT;
+  CREATE TABLE gone_procs (
+    pid      INTEGER NOT NULL,
+    started  INTEGER NOT NULL,
+    PRIMARY KEY (pid, started)
+  );
+  `,
 ];
