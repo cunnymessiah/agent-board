@@ -15,15 +15,19 @@ export interface MessageRow {
   rev?: number;
 }
 
-function hhmm(ts: number): string {
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** `Oct 20 14:03`, local time. The day matters: a board outlives a session, so a read can reach back days. */
+export function stamp(ts: number): string {
   const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `${MONTHS[d.getMonth()]} ${d.getDate()} ${hm}`;
 }
 
-/** `#42 14:03 [#auth] opus → @astra: review done, findings in .board/notes/auth-review.md` */
+/** `#42 Oct 20 14:03 [#auth] opus → @astra: review done, findings in .board/notes/auth-review.md` */
 export function renderMessage(m: MessageRow): string {
   const mentions = JSON.parse(m.mentions) as string[];
   const author = m.kind === 'system' ? '[system]' : m.via_subagent ? `${m.author} (subagent)` : m.author;
   const to = mentions.length ? ` → ${mentions.map((h) => '@' + h).join(' ')}` : '';
-  return `#${m.id} ${hhmm(m.ts)} [#${m.channel}] ${author}${to}: ${m.body}${m.edited ? ' (edited)' : ''}`;
+  return `#${m.id} ${stamp(m.ts)} [#${m.channel}] ${author}${to}: ${m.body}${m.edited ? ' (edited)' : ''}`;
 }

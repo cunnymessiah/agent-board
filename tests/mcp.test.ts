@@ -90,7 +90,7 @@ describe('MCP server', () => {
     expect(post.text).toMatch(/Created channel #auth\.\nAdded to #auth \(mentioned\): @astra\.\nWill wake: @astra\./);
 
     const read = await call(astra, 'board_read');
-    expect(read.text).toMatch(/^#1 \d\d:\d\d \[#auth\] opus → @astra: @astra auth split out here$/);
+    expect(read.text).toMatch(/^#1 [A-Z][a-z]{2} \d{1,2} \d\d:\d\d \[#auth\] opus → @astra: @astra auth split out here$/);
     expect((await call(astra, 'board_read')).text).toBe('No unread messages.');
 
     // A correction without a mention, after astra has read the request and started

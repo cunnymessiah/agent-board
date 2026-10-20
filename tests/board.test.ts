@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatPost, formatUnreadPeek, formatWho } from '../src/core/index.ts';
+import { formatPost, formatRead, formatUnreadPeek, formatWho } from '../src/core/index.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -277,6 +277,17 @@ describe('handle moves and limits', () => {
 });
 
 describe('reading', () => {
+  it('shows the day each message was posted, not just the time', () => {
+    const { board, clock } = tempBoard();
+    clock.t = new Date(2026, 9, 18, 9, 5).getTime(); // local time, as rendered
+    board.post({ author: 'user', body: 'from monday' });
+    clock.t = new Date(2026, 9, 20, 23, 30).getTime();
+    board.post({ author: 'user', body: 'from today' });
+    const text = formatRead(board.read('opus'), { unreadOnly: true });
+    expect(text).toContain('#1 Oct 18 09:05 [#general] user: from monday');
+    expect(text).toContain('#2 Oct 20 23:30 [#general] user: from today');
+  });
+
   it('returns unread messages across channels, oldest first, and advances per-channel cursors', () => {
     const { board } = tempBoard();
     board.createChannel('auth');
