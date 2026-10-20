@@ -12,6 +12,9 @@ import { samePath } from './codex-session.ts';
  */
 
 const HARNESS = 'opencode';
+/** Board meta marking a session taken offline when the last OpenCode window closed. */
+const CLOSED_PREFIX = 'opencode-closed:';
+const closedKey = (sessionId: string) => CLOSED_PREFIX + sessionId;
 
 type CallExtra = { _meta?: Record<string, unknown> } | undefined;
 
@@ -163,8 +166,6 @@ export class OpencodeSync {
   private windowsCheckedAt = -Infinity;
   /** Whether an OpenCode window is open; null until known (or when it can't be told). */
   private windowsOpen: boolean | null = null;
-  /** Sessions taken offline when the last window closed, back when one opens. */
-  private closedWithWindows = new Set<string>();
 
   constructor(board: Board, api: OpencodeApi, directory: string, startedAt: number, opts: SyncOptions & { mcpPid?: number } = {}) {
     this.board = board;
@@ -208,25 +209,45 @@ export class OpencodeSync {
     if (this.windowsOpen === false) {
       for (const r of mine()) {
         if (!this.board.isLive(r)) continue;
-        this.board.setSessionState(r.session_id, 'offline');
-        this.closedWithWindows.add(r.session_id);
+        this.board.tx(() => {
+          this.board.setSessionState(r.session_id, 'offline');
+          this.board.setMeta(closedKey(r.session_id), '1');
+        });
         this.log(`opencode: no OpenCode window open; @${r.handle} session ${r.session_id} marked offline`);
       }
       return false;
     }
-    if (this.windowsOpen && this.closedWithWindows.size) {
-      // Only from the service still running: one from before it restarted rejoins when used (sol's review of 2579383, O1).
-      const back = mine().filter((r) => this.closedWithWindows.has(r.session_id) && r.state === 'offline' && this.sameService(r));
-      // All back before any settles: one settling first would take the handle
-      // of one still offline, glm-2 taking glm (argon's review of 08e6baf..cbdea12, R2).
-      this.board.tx(() => {
-        for (const r of back) this.board.setSessionState(r.session_id, 'idle');
-        for (const r of back) this.board.settleHandle(r.session_id);
-      });
-      for (const r of back) this.log(`opencode: a window opened; @${r.handle} session ${r.session_id} back`);
-      this.closedWithWindows.clear();
-    }
+    if (this.windowsOpen) this.reopen();
     return true;
+  }
+
+  /**
+   * Brings back this directory's sessions taken offline when the last window
+   * closed, now one is open. Recorded in the board, not this server: the service
+   * may start a new board server with the window, and that one has to bring them
+   * back too, taking over those whose server has gone (seen live: kimi stayed
+   * offline after a window reopened, until prompted). Only from the service still
+   * running: one from before it restarted rejoins when used (sol's review of 2579383, O1).
+   */
+  private reopen(): void {
+    const closed = new Set(this.board.metaKeys(CLOSED_PREFIX).map((k) => k.slice(CLOSED_PREFIX.length)));
+    if (!closed.size) return;
+    const here = this.board
+      .sessions()
+      .filter((r) => closed.has(r.session_id) && r.harness === HARNESS && r.cwd && samePath(r.cwd, this.directory) && (this.board.linkedTo(r, this.mcpPid) || !this.board.mcpAlive(r)));
+    if (!here.length) return;
+    const back = here.filter((r) => r.state === 'offline' && this.sameService(r));
+    // All back before any settles: one settling first would take the handle
+    // of one still offline, glm-2 taking glm (argon's review of 08e6baf..cbdea12, R2).
+    this.board.tx(() => {
+      for (const r of back) {
+        this.board.linkMcp(r.session_id, this.mcpPid);
+        this.board.setSessionState(r.session_id, 'idle');
+      }
+      for (const r of back) this.board.settleHandle(r.session_id);
+      for (const r of here) this.board.setMeta(closedKey(r.session_id), null);
+    });
+    for (const r of back) this.log(`opencode: a window opened; @${r.handle} session ${r.session_id} back`);
   }
 
   /**
@@ -317,13 +338,19 @@ export class OpencodeSync {
     }
   }
 
-  /** Live board sessions of this directory that OpenCode no longer lists were deleted. */
+  /** Board sessions of this directory that OpenCode no longer lists were deleted. */
   private markGone(listed: Set<string>): void {
     for (const r of this.board.liveSessions()) {
       if (r.harness === HARNESS && r.cwd && samePath(r.cwd, this.directory) && !listed.has(r.session_id)) {
         this.board.setSessionState(r.session_id, 'offline');
         this.log(`opencode: @${r.handle} session ${r.session_id} is gone; marked offline`);
       }
+    }
+    // One deleted while no window was open isn't one to bring back.
+    for (const key of this.board.metaKeys(CLOSED_PREFIX)) {
+      const id = key.slice(CLOSED_PREFIX.length);
+      const r = this.board.session(id);
+      if (r && r.cwd && samePath(r.cwd, this.directory) && !listed.has(id)) this.board.setMeta(key, null);
     }
   }
 

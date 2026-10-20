@@ -420,6 +420,11 @@ export class Board {
     return row?.value ?? null;
   }
 
+  /** The meta keys starting with `prefix` (taken literally, not as a LIKE pattern). */
+  metaKeys(prefix: string): string[] {
+    return (this.db.prepare('SELECT key FROM meta WHERE substr(key, 1, ?) = ? ORDER BY key').all(prefix.length, prefix) as { key: string }[]).map((r) => r.key);
+  }
+
   setMeta(key: string, value: string | null): void {
     if (value === null) this.db.prepare('DELETE FROM meta WHERE key = ?').run(key);
     else this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);

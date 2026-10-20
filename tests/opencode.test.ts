@@ -382,6 +382,33 @@ describe('OpenCode windows (the user, live)', () => {
     expect(oc.prompts.map((p) => p.id)).toEqual(['ses_1']);
   });
 
+  it('brings them back when the window that reopens comes with a new board server, the old one gone (seen live: kimi stayed offline)', async () => {
+    const { board } = tempBoard();
+    const oc = new FakeOpencode();
+    let open: number[] = [4242];
+    const first = new OpencodeSync(board, oc, DIR, oc.t, { windows: async () => open, windowCheckMs: 0 });
+    oc.session('ses_1', 'kimi-k3');
+    oc.session('ses_2', 'glm-5.3');
+    oc.use('ses_1', 'hi');
+    oc.use('ses_2', 'hi');
+    await first.tick();
+    open = []; // the last window closes
+    await first.tick();
+    expect(board.session('ses_1')!.state).toBe('offline');
+    // The old server exits; deleted meanwhile, glm's session isn't one to bring back.
+    board.db.prepare("UPDATE sessions SET mcp_pid = ?, mcp_proc = NULL WHERE session_id IN ('ses_1', 'ses_2')").run(2 ** 22 + 19);
+    oc.sessions.delete('ses_2');
+    board.post({ author: 'user', body: '@kimi are you back?' });
+    open = [4243]; // a window opens, and the service starts a new board server
+    const second = new OpencodeSync(board, oc, DIR, oc.t + 1000, { windows: async () => open, windowCheckMs: 0, mcpPid: process.ppid });
+    await second.tick();
+    expect(board.session('ses_1')).toMatchObject({ state: 'working', mcp_pid: process.ppid }); // back, and woken at once
+    expect(board.isLive(board.session('ses_1')!)).toBe(true);
+    expect(oc.prompts.map((p) => p.id)).toEqual(['ses_1']); // the mention was delivered
+    expect(board.isLive(board.session('ses_2')!)).toBe(false);
+    expect(board.metaKeys('opencode-closed:')).toEqual([]);
+  });
+
   it("a session used in a window opened since the last check isn't taken offline on stale news (argon's review, R1)", async () => {
     const { board } = tempBoard();
     const oc = new FakeOpencode();
