@@ -596,15 +596,23 @@ describe('board init --claude', () => {
     expect(readFileSync(path, 'utf8')).toBe(`# Notes\n<!-- agent-board:end -->\nmine\n\n${INSTRUCTION_BLOCK}\nafter\n`);
   });
 
-  it("replaces a hook whose board checkout moved away, but not a user's own (deepseek's project review #7)", () => {
+  it("replaces the hooks of a board checkout that moved away, told by the install's record, but not a user's own (deepseek's project review #7, sol's review of 107180e, H1)", () => {
     const root = tempDir();
+    const record = join(tempDir(), 'installed-hooks.json');
     mkdirSync(join(root, '.claude'));
-    const gone = `node "${join(tempDir(), 'moved', 'src', 'cli', 'index.ts').replace(/\\/g, '/')}" hook stop`;
-    const mine = 'node "C:/my-project/tools/cli/index.js" hook stop';
-    writeFileSync(join(root, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [gone, mine].map((command) => ({ type: 'command', command })) }] } }));
-    installClaude(root, join(root, 'src', 'cli', 'index.ts'));
+    // A user's own tools, one in the same layout whose checkout is away.
+    const mine = ['node "C:/my-project/tools/cli/index.js" hook stop', `node "${join(tempDir(), 'away', 'src', 'cli', 'index.ts').replace(/\\/g, '/')}" hook stop`];
+    writeFileSync(join(root, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: [{ hooks: mine.map((command) => ({ type: 'command', command })) }] } }));
+    // Installed from a checkout that then moves (neither path exists, so only the record tells).
+    installClaude(root, join(tempDir(), 'old', 'src', 'cli', 'index.ts'), null, record);
+    installClaude(root, join(tempDir(), 'new', 'src', 'cli', 'index.ts'), null, record);
     const settings = JSON.parse(readFileSync(join(root, '.claude', 'settings.local.json'), 'utf8'));
-    expect(settings.hooks.Stop.flatMap((g: any) => g.hooks.map((h: any) => h.command))).toEqual([mine, expect.stringMatching(/src\/cli\/index\.ts" hook stop$/), expect.stringMatching(/hook watch$/)]);
+    const commands = Object.values(settings.hooks).flatMap((groups: any) => groups.flatMap((g: any) => g.hooks.map((h: any) => h.command)));
+    expect(commands.filter((c: string) => c.includes('/old/'))).toEqual([]);
+    expect(settings.hooks.Stop.flatMap((g: any) => g.hooks.map((h: any) => h.command))).toEqual([...mine, expect.stringMatching(/new\/src\/cli\/index\.ts" hook stop$/), expect.stringMatching(/hook watch$/)]);
+    // Without a record (an install from before it), a gone CLI's hooks stay: board doctor names them.
+    installClaude(root, join(tempDir(), 'newer', 'src', 'cli', 'index.ts'));
+    expect(readFileSync(join(root, '.claude', 'settings.local.json'), 'utf8')).toContain('/new/src/cli/index.ts');
   });
 
   it("refuses a checkout path a hook shell would read, and runs the installing Node where its path is safe to (deepseek's project review #7)", () => {

@@ -143,25 +143,65 @@ function writeAtomic(path: string, text: string): void {
 const HOOK_EVENTS = ['session-start', 'prompt-submit', 'stop', 'model-switch', 'session-end', 'idle', 'watch', 'pre-tool'];
 
 /**
- * Whether a hook entry's command is one of ours, so reruns replace instead of
- * duplicating: this CLI's entry point, or a `board` command, running `hook <event>`.
- * Not any command that merely ends that way (a user's own dashboard hook stop).
+ * Whether a hook command runs the board's CLI: one an earlier install recorded
+ * (`known`), a `board` command, this CLI's entry point, or another checkout of
+ * the board (moved, or built to dist/), told by the board core beside it.
+ * Another project's own tools/cli/index.js isn't (astra's subagent-fixes #5),
+ * nor is one whose CLI is gone and that no install recorded: nothing tells it
+ * from a user's own tool, waiting for its checkout to return (sol's review of 107180e, H1).
  */
-function isBoardHook(h: { command?: string }, entry: string): boolean {
-  const c = h.command ?? '';
-  if (!HOOK_EVENTS.some((e) => c.endsWith(` hook ${e}`) || c.endsWith(` hook codex ${e}`))) return false;
+export function runsBoard(c: string, known: ReadonlySet<string> = new Set(), entry?: string): boolean {
+  if (known.has(c)) return true;
   if (/(^|[\s"'/\\])(agent-)?board(\.cmd|\.exe)?["']?\s+hook\s/.test(c)) return true;
-  // A CLI by path: this one, or another checkout of the board (moved, or built
-  // to dist/), told by the board core beside it. Another project's own
-  // tools/cli/index.js stays (astra's subagent-fixes #5).
   const path = boardHookPath(c);
   if (!path) return false;
   if (path === entry) return true;
-  if (['ts', 'js'].some((ext) => existsSync(join(dirname(path), '..', 'core', `board.${ext}`)) && existsSync(join(dirname(path), `setup.${ext}`)))) return true;
-  // A checkout that moved or was deleted leaves nothing to tell it by; a hook in
-  // the board's own layout (src/cli/index.ts, dist/cli/index.js) whose CLI is
-  // gone fails at every event anyway (deepseek's project review #7).
-  return /\/(src\/cli\/index\.ts|dist\/cli\/index\.js)$/.test(path) && !existsSync(path);
+  return ['ts', 'js'].some((ext) => existsSync(join(dirname(path), '..', 'core', `board.${ext}`)) && existsSync(join(dirname(path), `setup.${ext}`)));
+}
+
+/**
+ * Whether a hook entry is one of ours, so reruns replace instead of duplicating:
+ * the board's CLI running `hook <event>`. Not any command that merely ends that
+ * way (a user's own dashboard hook stop).
+ */
+function isBoardHook(h: { command?: string }, entry: string, known: ReadonlySet<string>): boolean {
+  const c = h.command ?? '';
+  if (!HOOK_EVENTS.some((e) => c.endsWith(` hook ${e}`) || c.endsWith(` hook codex ${e}`))) return false;
+  return runsBoard(c, known, entry);
+}
+
+/**
+ * The hook commands `board init` wrote, by config file, kept in the board's
+ * folder: once a checkout moves, its hooks are told by this record rather than by
+ * their look, so a rerun replaces them and leaves a user's own alone (deepseek's
+ * project review #7, sol's review of 107180e, H1).
+ */
+export function hookRecord(room: Room): string {
+  return join(room.dir, 'installed-hooks.json');
+}
+
+export function installedHooks(record: string | undefined, config: string): Set<string> {
+  if (!record) return new Set();
+  try {
+    const list = JSON.parse(readFileSync(record, 'utf8'))[resolve(config)];
+    return new Set(Array.isArray(list) ? list.filter((c): c is string => typeof c === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function recordHooks(record: string | undefined, config: string, hooks: Record<string, HookGroup>): void {
+  if (!record) return;
+  let all: Record<string, unknown> = {};
+  try {
+    const read = JSON.parse(readFileSync(record, 'utf8'));
+    if (isObject(read)) all = read;
+  } catch {
+    // None yet, or unreadable: start it again.
+  }
+  const commands = Object.values(hooks).flatMap((g) => g.hooks.map((h) => h.command)).filter((c): c is string => typeof c === 'string');
+  all[resolve(config)] = [...new Set(commands)];
+  writeJson(record, all);
 }
 
 /** The CLI a hook command runs, by its quoted path, when it runs one at `.../cli/index.ts` or `.js`. */
@@ -169,13 +209,13 @@ export function boardHookPath(command: string): string | null {
   return /"([^"]+[\\/]cli[\\/]index\.(?:ts|js))"/.exec(command)?.[1].replace(/\\/g, '/') ?? null;
 }
 
-function mergeHooks(existing: Record<string, unknown>, ours: Record<string, HookGroup>, path: string, entry: string): Record<string, HookGroup[]> {
+function mergeHooks(existing: Record<string, unknown>, ours: Record<string, HookGroup>, path: string, entry: string, known: ReadonlySet<string>): Record<string, HookGroup[]> {
   const out = { ...existing } as Record<string, HookGroup[]>;
   for (const [event, group] of Object.entries(ours)) {
     if (out[event] !== undefined && !Array.isArray(out[event])) throw new BoardError(`hooks.${event} in ${path} should be a list; fix it and rerun.`);
     const groups: HookGroup[] = out[event] ?? [];
     const kept = groups
-      .map((g) => ({ ...g, hooks: (g.hooks ?? []).filter((h) => !isBoardHook(h as { command?: string }, entry)) }))
+      .map((g) => ({ ...g, hooks: (g.hooks ?? []).filter((h) => !isBoardHook(h as { command?: string }, entry, known)) }))
       .filter((g) => g.hooks.length);
     out[event] = [...kept, group];
   }
@@ -188,18 +228,20 @@ function mergeHooks(existing: Record<string, unknown>, ours: Record<string, Hook
  * Returns the `codex mcp add` command for the MCP server, which lives in the
  * user's Codex config rather than the repo.
  */
-export function installCodex(root: string, entry?: string): { files: string[]; mcpCommand: string } {
+export function installCodex(root: string, entry?: string, record?: string): { files: string[]; mcpCommand: string } {
   const cli = cliCommand(entry);
   const path = join(root, '.codex', 'hooks.json');
   const file = readJson(path);
   const run = (event: string) => `${cli.shell} hook codex ${event}`;
-  file.hooks = mergeHooks(section(file, 'hooks', path), {
+  const ours: Record<string, HookGroup> = {
     SessionStart: { hooks: [{ type: 'command', command: run('session-start'), timeout: 30 }] },
     UserPromptSubmit: { hooks: [{ type: 'command', command: run('prompt-submit'), timeout: 15 }] },
     Stop: { hooks: [{ type: 'command', command: run('stop'), timeout: 15 }] },
     SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 3 }] },
-  }, path, cli.args[0]);
+  };
+  file.hooks = mergeHooks(section(file, 'hooks', path), ours, path, cli.args[0], installedHooks(record, path));
   writeJson(path, file);
+  recordHooks(record, path, ours);
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
   const mcpCommand = `codex mcp add board --env BOARD_HARNESS=codex -- ${cli.shell} mcp`;
@@ -253,6 +295,13 @@ export function stripJsonc(text: string): string {
  * Rewriting a JSONC file with comments would drop them, so one without the
  * server is refused with the entry to add by hand (deepseek's project review #13).
  */
+/** JSON with object keys sorted, so equal values compare equal whatever their key order. */
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+  if (isObject(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`;
+  return JSON.stringify(v) ?? 'undefined';
+}
+
 function opencodeConfig(root: string, entry?: string): { path: string; config: Record<string, any>; write: boolean } {
   const cli = cliCommand(entry);
   const jsonc = join(root, 'opencode.jsonc');
@@ -262,17 +311,19 @@ function opencodeConfig(root: string, entry?: string): { path: string; config: R
   const config = readJson(path, plain);
   const board = { type: 'local', command: [cli.node, ...cli.args, 'mcp'], environment: { BOARD_HARNESS: 'opencode' } };
   const servers = section(section(config, 'mcp', path), 'servers', path);
-  // Every comment starts with a / that stripping blanked; a trailing comma is no loss.
-  if (![...text].some((c, i) => c === '/' && plain[i] !== '/')) {
+  // Every comment starts with a / that stripping blanked; a trailing comma is no
+  // loss. By UTF-16 index, as stripping keeps them: an emoji before a URL mustn't
+  // shift them (sol's review of 107180e, J2).
+  let commented = false;
+  for (let i = 0; i < text.length && !commented; i++) commented = text[i] === '/' && plain[i] !== '/';
+  if (!commented) {
     config.$schema ??= 'https://opencode.ai/config.json';
     servers.board = board;
     return { path, config, write: true };
   }
-  if (JSON.stringify(servers.board) === JSON.stringify(board)) return { path, config, write: false };
-  throw new BoardError(
-    `${path} has comments, which rewriting it would drop. Add the board server to its "mcp" → "servers" by hand and rerun:
-"board": ${JSON.stringify(board)}`,
-  );
+  // The same entry whatever the order of its keys (J1).
+  if (canonical(servers.board) === canonical(board)) return { path, config, write: false };
+  throw new BoardError(`${path} has comments, which rewriting it would drop. Add the board server to its "mcp" → "servers" by hand and rerun:\n"board": ${JSON.stringify(board)}`);
 }
 
 /**
@@ -346,7 +397,7 @@ type HookGroup = { matcher?: string; hooks: Record<string, unknown>[] };
  * `.claude/settings.local.json` (machine-specific: it holds absolute paths),
  * preserving every unrelated entry.
  */
-export function installClaude(root: string, entry?: string, gitCommonDir: string | null = null): string[] {
+export function installClaude(root: string, entry?: string, gitCommonDir: string | null = null, record?: string): string[] {
   const cli = cliCommand(entry);
   const changed: string[] = [];
 
@@ -374,7 +425,7 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
     // The board's tools refuse a subagent's call (the server alone can't tell who calls).
     PreToolUse: { matcher: 'mcp__board__.*', hooks: [{ type: 'command', command: run('pre-tool'), timeout: 10 }] },
   };
-  settings.hooks = mergeHooks(hooks, ours, settingsPath, cli.args[0]);
+  settings.hooks = mergeHooks(hooks, ours, settingsPath, cli.args[0], installedHooks(record, settingsPath));
 
   writeJson(mcpPath, mcp);
   // Machine-specific (absolute CLI path): keep it out of git if we created it;
@@ -382,6 +433,7 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
   if (created) excludeFromGit(gitCommonDir, '/.mcp.json');
   changed.push(mcpPath);
   writeJson(settingsPath, settings);
+  recordHooks(record, settingsPath, ours);
   changed.push(settingsPath);
 
   changed.push(installSkill(join(root, '.claude', 'skills')));
@@ -454,11 +506,11 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
   // An OpenCode config it can't take stops the run before anything is written.
   if (which.includes('opencode')) opencodeConfig(dest, entry);
   if (which.includes('claude')) {
-    for (const f of installClaude(dest, entry, room.gitCommonDir)) lines.push(`Wrote ${f}`);
+    for (const f of installClaude(dest, entry, room.gitCommonDir, hookRecord(room))) lines.push(`Wrote ${f}`);
     lines.push('Claude Code: restart it in this repo (and approve the board MCP server) to load the hooks.');
   }
   if (which.includes('codex')) {
-    const r = installCodex(dest, entry);
+    const r = installCodex(dest, entry, hookRecord(room));
     for (const f of r.files) lines.push(`Wrote ${f}`);
     if (!codexHasBoard()) lines.push(`Codex: add the board MCP server once (it's per user, not per repo):\n  ${r.mcpCommand}`);
     lines.push('Codex: restart it in this repo and trust the board hooks once with /hooks.');

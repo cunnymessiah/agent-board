@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Board } from '../src/core/index.ts';
 import { doctorReport } from '../src/cli/doctor.ts';
-import { CLI_ENTRY, installClaude, installOpencode } from '../src/cli/setup.ts';
+import { CLI_ENTRY, hookRecord, installClaude, installOpencode } from '../src/cli/setup.ts';
 import { COMMANDS, runCommand, runSlash, shortenWritten } from '../src/web/commands.ts';
 import { join_, tempBoard, tempDir } from './helpers.ts';
 
@@ -203,7 +203,7 @@ describe("board doctor checks the board's own entries (deepseek's project review
     expect(text).not.toMatch(/FIX:.*(settings\.local|opencode)/);
 
     const entry = join(root, 'src', 'cli', 'index.ts');
-    installClaude(root, entry);
+    installClaude(root, entry, null, hookRecord(board.room)); // as board init does: its hooks recorded
     installOpencode(root, entry);
     text = await doctorReport(board);
     expect(text).toMatch(/^Claude Code: FIX: board hooks in .*: they run .*src\/cli\/index\.ts, which doesn't exist\. Rerun board init --claude\.$/m);
@@ -239,5 +239,52 @@ describe("board doctor checks the board's own entries (deepseek's project review
     const broken = run(board.room.root, { BOARD_ROOM_DIR: board.room.root });
     expect(broken.stdout).toMatch(/Claude Code: FIX:/);
     expect(broken.status).toBe(1);
+  });
+});
+
+describe("board doctor verifies the wiring, not its look (sol's review of 107180e)", () => {
+  it('D1: refuses echo hooks and malformed MCP entries, and checks matchers and watchers', async () => {
+    const { board } = tempBoard();
+    const root = board.room.root;
+    mkdirSync(join(root, '.claude'));
+    const echo = Object.fromEntries(['SessionStart:session-start', 'UserPromptSubmit:prompt-submit', 'Stop:stop', 'PostModelSwitch:model-switch', 'SessionEnd:session-end', 'Notification:idle', 'PreToolUse:pre-tool'].map((e) => {
+      const [event, cmd] = e.split(':');
+      return [event, [{ hooks: [{ type: 'command', command: `echo hook ${cmd}` }] }]];
+    }));
+    writeFileSync(join(root, '.claude', 'settings.local.json'), JSON.stringify({ hooks: echo }));
+    writeFileSync(join(root, '.mcp.json'), JSON.stringify({ mcpServers: { board: { command: process.execPath, args: [] } } }));
+    writeFileSync(join(root, 'opencode.json'), JSON.stringify({ mcp: { servers: { board: {} } } }));
+    let text = await doctorReport(board);
+    expect(text).toMatch(/FIX: the board MCP server in .*\.mcp\.json doesn't run the board CLI's mcp command/);
+    expect(text).toMatch(/FIX: no board hooks; rerun board init --claude\./);
+    expect(text).toMatch(/^OpenCode: {4}FIX: the board MCP server in .*opencode\.json isn't a local server/m);
+
+    // A real install, then its matchers and watchers changed.
+    const entry = join(root, 'src', 'cli', 'index.ts');
+    mkdirSync(dirname(entry), { recursive: true });
+    writeFileSync(entry, '');
+    writeFileSync(join(root, '.claude', 'settings.local.json'), '{}');
+    installClaude(root, entry, null, hookRecord(board.room));
+    expect(await doctorReport(board)).toMatch(/^Claude Code: board hooks in /m);
+    const path = join(root, '.claude', 'settings.local.json');
+    const settings = JSON.parse(readFileSync(path, 'utf8'));
+    settings.hooks.PreToolUse[0].matcher = 'Bash';
+    settings.hooks.Stop[0].hooks = settings.hooks.Stop[0].hooks.filter((h: any) => !h.command.endsWith('hook watch'));
+    writeFileSync(path, JSON.stringify(settings));
+    text = await doctorReport(board);
+    expect(text).toMatch(/Stop has no wake watcher; PreToolUse runs it for a matcher other than mcp__board__\.\*/);
+  });
+
+  it("D2: a Codex version check that can't run is a failure to fix", async () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'c', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    const prev = process.env.BOARD_CODEX_BIN;
+    process.env.BOARD_CODEX_BIN = `"${process.execPath}" -e "process.exit(1)"`; // never the real codex
+    try {
+      expect(await doctorReport(board)).toMatch(/^Codex: {7}FIX: could not run `codex app-server daemon version`/m);
+    } finally {
+      if (prev === undefined) delete process.env.BOARD_CODEX_BIN;
+      else process.env.BOARD_CODEX_BIN = prev;
+    }
   });
 });

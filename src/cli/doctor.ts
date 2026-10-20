@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { assertSafeCodexCommand } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
-import { boardHookPath, codexHasBoard, dshHome, piAgentDir, stripJsonc } from './setup.ts';
+import { boardHookPath, codexHasBoard, dshHome, hookRecord, installedHooks, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
 
 /**
  * `codex app-server daemon version`, or null when it can't be read. Asynchronous,
@@ -49,17 +49,19 @@ export async function doctorReport(board: Board): Promise<string> {
     `Limits:      posts told ${board.targetChars} chars (${board.limits.maxChars} accepted), ${board.uncapped ? 'agent ping cap off (board cap on to restore it)' : `${board.limits.loopLimit} agent pings per human post, ${board.limits.rateLimit} pings/hour`}`,
     `Live:        ${live.length ? live.map((s) => `@${s.handle} (${s.harness}, ${s.state})`).join(', ') : 'no live agent sessions'}`,
     `Failed:      ${failed.length ? failed.map((f) => `#${f.message_id} → @${f.handle} after ${f.attempts} attempts`).join(', ') : 'no failed deliveries'}`,
-    `Claude Code: ${claudeCheck(tree)}`,
+    `Claude Code: ${claudeCheck(tree, installedHooks(hookRecord(room), join(tree, '.claude', 'settings.local.json')))}`,
   ];
   const codexSessions = board.sessions().filter((s) => s.harness === 'codex');
   const wakerPid = board.getMeta('waker');
-  const codexHooks = hookCheck(join(tree, '.codex', 'hooks.json'), CODEX_HOOKS, '--codex');
+  const codexPath = join(tree, '.codex', 'hooks.json');
+  const codexHooks = hookCheck(codexPath, CODEX_HOOKS, '--codex', installedHooks(hookRecord(room), codexPath));
   lines.push(`Codex hooks: ${codexHooks.text}${codexHooks.installed && !codexHasBoard() ? `\n             FIX: Codex has no board MCP server; ${'`board init --codex`'} prints the command to add it.` : ''}`);
   // Codex's daemon only matters to a repo that uses Codex.
   const usesCodex = codexHooks.installed || codexSessions.length > 0;
   const versions = usesCodex ? await codexVersions() : null;
   if (!usesCodex) lines.push('Codex:       not checked (no Codex hooks or sessions here)');
-  else if (!versions) lines.push('Codex:       could not run `codex app-server daemon version`; is Codex installed and on PATH?');
+  // Wakes need it: a failure to fix, like the others (sol's review of 107180e, D2).
+  else if (!versions) lines.push('Codex:       FIX: could not run `codex app-server daemon version`; is Codex installed and on PATH?');
   else {
     lines.push(`Codex:       daemon ${versions.status ?? 'unknown'}, app-server ${versions.appServerVersion ?? '?'}, CLI ${versions.cliVersion ?? '?'}`);
     if (versions.status !== 'running') lines.push('             FIX: start it with `codex app-server daemon start` (wakes need the shared daemon).');
@@ -110,72 +112,101 @@ export async function doctorReport(board: Board): Promise<string> {
   return lines.join('\n');
 }
 
-/** The hooks `board init` writes, by event, as the command each one ends with. */
-const CLAUDE_HOOKS: Record<string, string> = {
-  SessionStart: 'hook session-start',
-  UserPromptSubmit: 'hook prompt-submit',
-  Stop: 'hook stop',
-  PostModelSwitch: 'hook model-switch',
-  SessionEnd: 'hook session-end',
-  Notification: 'hook idle',
-  PreToolUse: 'hook pre-tool',
+/**
+ * The hooks `board init` writes, by event: the command each one ends with, the
+ * matcher its group needs, and whether the group also runs the wake watcher.
+ */
+interface HookSpec {
+  end: string;
+  matcher?: string;
+  watch?: boolean;
+}
+const CLAUDE_HOOKS: Record<string, HookSpec> = {
+  SessionStart: { end: 'hook session-start', watch: true },
+  UserPromptSubmit: { end: 'hook prompt-submit' },
+  Stop: { end: 'hook stop', watch: true },
+  PostModelSwitch: { end: 'hook model-switch' },
+  SessionEnd: { end: 'hook session-end' },
+  Notification: { end: 'hook idle', matcher: 'idle_prompt', watch: true },
+  PreToolUse: { end: 'hook pre-tool', matcher: 'mcp__board__.*' },
 };
-const CODEX_HOOKS: Record<string, string> = {
-  SessionStart: 'hook codex session-start',
-  UserPromptSubmit: 'hook codex prompt-submit',
-  Stop: 'hook codex stop',
-  SessionEnd: 'hook codex session-end',
+const CODEX_HOOKS: Record<string, HookSpec> = {
+  SessionStart: { end: 'hook codex session-start' },
+  UserPromptSubmit: { end: 'hook codex prompt-submit' },
+  Stop: { end: 'hook codex stop' },
+  SessionEnd: { end: 'hook codex session-end' },
 };
+
+const isObj = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** A JSON (or JSONC) object from a file: {} when there is none, null when it can't be read as one. */
 function readObject(path: string): Record<string, any> | null {
   try {
     const value = JSON.parse(stripJsonc(readText(path)).trim() || '{}');
-    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : null;
+    return isObj(value) ? value : null;
   } catch {
     return null;
   }
 }
 
 /**
- * What a hooks file holds of the board's hooks: each event's entry, and that the
- * CLI it runs exists, rather than only that the file does (deepseek's project
- * review #9). `installed` is whether it has any.
+ * What a hooks file holds of the board's hooks: each event's entry running the
+ * board's CLI, in a group with the matcher it needs and the wake watcher where
+ * there is one, and that the CLI exists; rather than only that the file does
+ * (deepseek's project review #9), or that some command ends like ours (sol's
+ * review of 107180e, D1). `installed` is whether it has any.
  */
-function hookCheck(path: string, expected: Record<string, string>, flag: string): { text: string; installed: boolean } {
+function hookCheck(path: string, expected: Record<string, HookSpec>, flag: string, known: ReadonlySet<string>): { text: string; installed: boolean } {
   const file = readObject(path);
   if (!file) return { text: `FIX: ${path} isn't a valid JSON object`, installed: false };
-  const hooks = typeof file.hooks === 'object' && file.hooks ? file.hooks : {};
-  const commands = (event: string): string[] =>
-    (Array.isArray(hooks[event]) ? hooks[event] : [])
-      .flatMap((g: any) => (Array.isArray(g?.hooks) ? g.hooks : []))
-      .map((h: any) => (typeof h?.command === 'string' ? h.command : ''));
-  const ours = Object.entries(expected).map(([event, end]) => ({ event, found: commands(event).filter((c) => c.endsWith(` ${end}`)) }));
-  const found = ours.filter((o) => o.found.length);
-  if (!found.length) return { text: `not installed (board init ${flag})`, installed: false };
-  const gone = [...new Set(found.flatMap((o) => o.found.map(boardHookPath)).filter((p): p is string => !!p && !existsSync(p)))];
-  const missing = ours.filter((o) => !o.found.length).map((o) => o.event);
-  const problems = [
-    gone.length ? `they run ${gone.join(', ')}, which doesn't exist` : '',
-    missing.length ? `none for ${missing.join(', ')}` : '',
-  ].filter(Boolean);
+  const hooks = isObj(file.hooks) ? file.hooks : {};
+  const groups = (event: string): Record<string, any>[] => (Array.isArray(hooks[event]) ? hooks[event].filter(isObj) : []);
+  const entries = (g: Record<string, any>): Record<string, any>[] => (Array.isArray(g.hooks) ? g.hooks.filter(isObj) : []);
+  const gone = new Set<string>();
+  // The board's, or one whose CLI is gone (named below, whoever's it is).
+  const ours = (h: Record<string, any>, end: string): boolean => {
+    if (h.type !== 'command' || typeof h.command !== 'string' || !h.command.endsWith(` ${end}`)) return false;
+    const cli = boardHookPath(h.command);
+    if (cli && !existsSync(cli)) {
+      gone.add(cli);
+      return true;
+    }
+    return runsBoard(h.command, known);
+  };
+  const missing: string[] = [];
+  const problems: string[] = [];
+  for (const [event, spec] of Object.entries(expected)) {
+    const found = groups(event).filter((g) => entries(g).some((h) => ours(h, spec.end)));
+    if (!found.length) {
+      missing.push(event);
+      continue;
+    }
+    const matched = spec.matcher === undefined ? found : found.filter((g) => g.matcher === spec.matcher);
+    if (!matched.length) problems.push(`${event} runs it for a matcher other than ${spec.matcher}`);
+    else if (spec.watch && !matched.some((g) => entries(g).some((h) => ours(h, 'hook watch') && h.asyncRewake === true))) problems.push(`${event} has no wake watcher`);
+  }
+  if (missing.length === Object.keys(expected).length) return { text: `not installed (board init ${flag})`, installed: false };
+  if (gone.size) problems.unshift(`they run ${[...gone].join(', ')}, which doesn't exist`);
+  if (missing.length) problems.push(`none for ${missing.join(', ')}`);
   if (problems.length) return { text: `FIX: board hooks in ${path}: ${problems.join('; ')}. Rerun board init ${flag}.`, installed: true };
   return { text: `board hooks in ${path}${flag === '--codex' ? '; trust them once with /hooks in Codex' : ''}`, installed: true };
 }
 
-/** An MCP server entry's CLI, when it runs one by path that doesn't exist. */
-function goneCli(args: unknown): string | null {
-  const path = Array.isArray(args) ? args.find((a) => typeof a === 'string' && /[\\/]cli[\\/]index\.[jt]s$/.test(a)) : undefined;
-  return path && !existsSync(path) ? path : null;
+/** What's wrong with a board MCP server entry, given as its program and arguments; null when it runs the board's `mcp` command from a CLI that exists (D1). */
+function mcpProblem(command: unknown, args: unknown): string | null {
+  if (typeof command !== 'string' || !command || !Array.isArray(args)) return "isn't a command with its arguments";
+  const i = args.findIndex((a) => typeof a === 'string' && /[\/]cli[\/]index\.[jt]s$/.test(a));
+  if (i < 0 || args[i + 1] !== 'mcp') return "doesn't run the board CLI's mcp command";
+  return existsSync(args[i]) ? null : `runs ${args[i]}, which doesn't exist`;
 }
 
-function claudeCheck(tree: string): string {
-  const hooks = hookCheck(join(tree, '.claude', 'settings.local.json'), CLAUDE_HOOKS, '--claude');
+function claudeCheck(tree: string, known: ReadonlySet<string>): string {
+  const hooks = hookCheck(join(tree, '.claude', 'settings.local.json'), CLAUDE_HOOKS, '--claude', known);
   const mcpPath = join(tree, '.mcp.json');
   const server = readObject(mcpPath)?.mcpServers?.board;
   if (!server) return hooks.installed ? `${hooks.text}\n             FIX: no board MCP server in ${mcpPath}; rerun board init --claude.` : hooks.text;
-  const gone = goneCli(server.args);
-  const mcp = gone ? `FIX: the board MCP server in ${mcpPath} runs ${gone}, which doesn't exist; rerun board init --claude.` : `board MCP server in ${mcpPath}`;
+  const problem = isObj(server) ? mcpProblem(server.command, server.args) : "isn't an object";
+  const mcp = problem ? `FIX: the board MCP server in ${mcpPath} ${problem}; rerun board init --claude.` : `board MCP server in ${mcpPath}`;
   return hooks.installed ? `${hooks.text}\n             ${mcp}` : `${mcp}\n             FIX: no board hooks; rerun board init --claude.`;
 }
 
@@ -185,9 +216,10 @@ function opencodeCheck(tree: string): string {
   const config = readObject(path);
   if (!config) return `FIX: ${path} isn't a valid JSON object`;
   const server = config.mcp?.servers?.board;
-  if (!server) return 'not installed (board init --opencode)';
-  const gone = goneCli(server.command);
-  return gone ? `FIX: the board MCP server in ${path} runs ${gone}, which doesn't exist; rerun board init --opencode.` : `board MCP server in ${path}`;
+  if (server === undefined) return 'not installed (board init --opencode)';
+  const command = isObj(server) && Array.isArray(server.command) ? server.command : null;
+  const problem = !isObj(server) || server.type !== 'local' ? "isn't a local server" : !command ? "has no command list" : mcpProblem(command[0], command.slice(1));
+  return problem ? `FIX: the board MCP server in ${path} ${problem}; rerun board init --opencode.` : `board MCP server in ${path}`;
 }
 
 /** A file's text, or '' when it can't be read. */

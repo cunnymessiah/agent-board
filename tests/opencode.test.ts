@@ -582,6 +582,15 @@ describe('board init --opencode', () => {
     writeFileSync(path, done);
     installOpencode(root, entry);
     expect(readFileSync(path, 'utf8')).toBe(done);
+    // The same entry with its keys in another order is the same entry (sol's review of 107180e, J1).
+    const reordered = text.replace('"servers": {}', `"servers": { "board": ${JSON.stringify({ environment: board.environment, command: board.command, type: board.type })} }`);
+    writeFileSync(path, reordered);
+    installOpencode(root, entry);
+    expect(readFileSync(path, 'utf8')).toBe(reordered);
+    // An emoji before a URL is no comment (J2).
+    writeFileSync(path, '{"instructions":["docs/😀.md"],"$schema":"https://opencode.ai/config.json"}');
+    installOpencode(root, entry);
+    expect(JSON.parse(readFileSync(path, 'utf8')).mcp.servers.board).toEqual(board);
     // Without comments (a trailing comma is fine), it's rewritten as before.
     writeFileSync(path, '{ "model": "zai/glm-5.3", "url": "https://opencode.ai/x", }');
     installOpencode(root, entry);
