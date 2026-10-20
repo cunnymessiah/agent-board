@@ -195,12 +195,12 @@ export function claimAction(b: Board, handle: string, { action, paths, note, cha
   const text = b.tx(() => {
     if (action === 'claim') {
       const taken = b.claim(handle, list, note?.trim() || null);
-      const body = claimNote(b.limits.maxChars, 'Claiming', [...new Set(list.map(normalizeClaim).filter(Boolean))], note?.trim() ?? '', [...new Set(taken.map((t) => t.from))]);
+      const body = claimNote(b.targetChars, 'Claiming', [...new Set(list.map(normalizeClaim).filter(Boolean))], note?.trim() ?? '', [...new Set(taken.map((t) => t.from))]);
       return formatPost(b.post({ author: handle, body, channel }));
     }
     const gone = b.release(handle, list.length ? list : undefined);
     if (!gone.length) return list.length ? 'You held no claims on those.' : 'You held no claims.';
-    return formatPost(b.post({ author: handle, body: claimNote(b.limits.maxChars, 'Done with', gone, ''), channel }));
+    return formatPost(b.post({ author: handle, body: claimNote(b.targetChars, 'Done with', gone, ''), channel }));
   });
   return text + unreadPeek(b, handle);
 }

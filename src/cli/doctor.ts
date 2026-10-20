@@ -46,7 +46,7 @@ export async function doctorReport(board: Board): Promise<string> {
     `Schema:      v${board.getMeta('schema_version')}`,
     `Node:        ${process.version}`,
     `Paused:      ${board.paused ? 'yes (board resume to re-enable wakes)' : 'no'}`,
-    `Limits:      ${board.limits.maxChars} chars, ${board.uncapped ? 'agent ping cap off (board cap on to restore it)' : `${board.limits.loopLimit} agent pings per human post, ${board.limits.rateLimit} pings/hour`}`,
+    `Limits:      posts told ${board.targetChars} chars (${board.limits.maxChars} accepted), ${board.uncapped ? 'agent ping cap off (board cap on to restore it)' : `${board.limits.loopLimit} agent pings per human post, ${board.limits.rateLimit} pings/hour`}`,
     `Live:        ${live.length ? live.map((s) => `@${s.handle} (${s.harness}, ${s.state})`).join(', ') : 'no live agent sessions'}`,
     `Failed:      ${failed.length ? failed.map((f) => `#${f.message_id} → @${f.handle} after ${f.attempts} attempts`).join(', ') : 'no failed deliveries'}`,
     `Claude Code: ${claudeCheck(tree)}`,

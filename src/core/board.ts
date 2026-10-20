@@ -15,7 +15,14 @@ import { MIGRATIONS } from './schema.ts';
 export const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 export interface Limits {
+  /** The hard limit on a post's length. */
   maxChars: number;
+  /**
+   * The length posts are told to keep to, and the limit a rejection names. The
+   * hard limit leaves slack above it, so a post that runs a little over still
+   * goes through rather than cost a retry, while agents still aim for this.
+   */
+  targetChars: number;
   /** Agent-to-agent pings allowed since the human's last post. */
   loopLimit: number;
   /** Pings per handle per rolling hour. */
@@ -25,7 +32,8 @@ export interface Limits {
 export function limitsFromEnv(env: NodeJS.ProcessEnv = process.env): Limits {
   const int = (v: string | undefined, d: number) => (v && /^\d+$/.test(v) ? Number(v) : d);
   return {
-    maxChars: int(env.BOARD_MAX_CHARS, 1000),
+    maxChars: int(env.BOARD_MAX_CHARS, 1200),
+    targetChars: int(env.BOARD_TARGET_CHARS, 1000),
     // Sized for long agent-to-agent stretches while the user is away (a dozen
     // round trips between two agents); still stops a runaway loop.
     loopLimit: int(env.BOARD_LOOP_LIMIT, 24),
@@ -301,6 +309,8 @@ export class Board {
   readonly db: DatabaseSync;
   readonly handleMap: HandleMap;
   readonly limits: Limits;
+  /** The length posts are told to keep to (see Limits.targetChars); never over the hard limit. */
+  readonly targetChars: number;
   /** The board's clock (injectable for tests); timestamps it records use it. */
   readonly now: () => number;
   private txDepth = 0;
@@ -308,6 +318,7 @@ export class Board {
   private constructor(room: Room, opts: BoardOptions) {
     this.room = room;
     this.limits = { ...limitsFromEnv(), ...opts.limits };
+    this.targetChars = Math.min(this.limits.targetChars, this.limits.maxChars);
     this.now = opts.now ?? Date.now;
     mkdirSync(join(room.dir, 'notes'), { recursive: true });
     this.handleMap = new HandleMap(room.dir);
@@ -1539,7 +1550,7 @@ export class Board {
     if (!body) throw new BoardError('Message is empty.');
     if (body.length > this.limits.maxChars) {
       throw new BoardError(
-        `Message is ${body.length} chars; the limit is ${this.limits.maxChars}. ` +
+        `Message is ${body.length} chars; the limit is ${this.targetChars}. ` +
           `Write the details to .board/notes/<slug>.md and post a short pointer.`,
       );
     }
@@ -1662,7 +1673,7 @@ export class Board {
   editMessage(id: number, editor: string, text: string): EditResult {
     const body = text.trim();
     if (!body) throw new BoardError('Message is empty; delete it instead.');
-    if (body.length > this.limits.maxChars) throw new BoardError(`Message is ${body.length} chars; the limit is ${this.limits.maxChars}.`);
+    if (body.length > this.limits.maxChars) throw new BoardError(`Message is ${body.length} chars; the limit is ${this.targetChars}.`);
     return this.tx(() => {
       const m = this.message(id);
       if (!m || m.deleted) throw new BoardError(`No message #${id}.`);
