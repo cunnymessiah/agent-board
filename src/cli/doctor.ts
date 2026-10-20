@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { assertSafeCodexCommand } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
-import { DSH_BEGIN, DSH_END, type StaleItem, blocksOf, boardHookLaunch, codexHasBoard, dshHome, hookRecord, initFor, staleSetup, installedHooks, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
+import { DSH_BEGIN, DSH_END, type StaleItem, blocksOf, boardHookLaunch, codexHasBoard, dshHome, hookRecord, initFor, staleSetup, staleText, installedHooks, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
 
 /**
  * `codex app-server daemon version`, or null when it can't be read. Asynchronous,
@@ -265,7 +265,8 @@ function dshCheck(patch: string): string {
 export function setupLine(items: StaleItem[]): string {
   if (!items.length) return 'matches what board init writes';
   const which = initFor(items);
-  return `FIX: older than what board init writes now: ${items.map((i) => i.what).join('; ')}. Run board init ${which.map((h) => `--${h}`).join(' ')} (or /init ${which.join(' ')} in the web view), then restart those sessions.`;
+  const run = which.length ? ` Run board init ${which.map((h) => `--${h}`).join(' ')} (or /init ${which.join(' ')} in the web view), then restart those sessions.` : '';
+  return `FIX: older than what board init writes now: ${items.map(staleText).join('; ')}.${run}`;
 }
 
 /** A file's text, or '' when it can't be read. */

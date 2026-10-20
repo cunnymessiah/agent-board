@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { join, sep } from 'node:path';
 import { type Board, BoardError, type MessageRow, formatPost, harnessName, isGitDir, modelMaker, standbyName, worktreeOf } from '../core/index.ts';
-import { initFor, staleSetup } from '../cli/setup.ts';
+import { initFor, staleSetup, staleText } from '../cli/setup.ts';
 import { COMMANDS, runSlash } from './commands.ts';
 import { FileError, MAX_UPLOAD, readRepoFile, saveAttachment } from './files.ts';
 import { PAGE, favicon } from './page.ts';
@@ -264,7 +264,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
     setupAt = Date.now();
     try {
       const items = staleSetup(board.room, tree);
-      setup = { items: items.map((i) => i.what), init: initFor(items) };
+      setup = { items: items.map(staleText), init: initFor(items) };
     } catch {
       // Unreadable now: the last result stands.
     }

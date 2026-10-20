@@ -365,7 +365,9 @@ function opencodeConfig(root: string, entry?: string): { path: string; config: R
     return { path, config, write: true };
   }
   // The same entry whatever the order of its keys (J1).
-  if (canonical(servers.board) === canonical(board)) return { path, config, write: false };
+  // Whichever Node it names: that's the user's choice, and the rest of init can go on (sol's review of 6050301, S3).
+  const anyNode = (e: unknown) => (isObject(e) && Array.isArray(e.command) && isNode(e.command[0]) ? canonical({ ...e, command: e.command.slice(1) }) : canonical(e));
+  if (anyNode(servers.board) === anyNode(board)) return { path, config, write: false };
   throw new BoardError(`${path} has comments, which rewriting it would drop. Add the board server to its "mcp" → "servers" by hand and rerun:\n"board": ${JSON.stringify(board)}`);
 }
 
@@ -558,6 +560,8 @@ export const CLI_ENTRY = fileURLToPath(new URL(`./index${extname(fileURLToPath(i
 export interface StaleItem {
   what: string;
   init: HarnessName[];
+  /** When no init can update it as things are: what to do by hand. */
+  manual?: string;
 }
 
 /**
@@ -590,23 +594,30 @@ export function staleSetup(room: Room, tree: string, entry: string = CLI_ENTRY, 
   // A hook as compared: where it runs and what, but not by which Node or checkout.
   const signature = (event: string, g: Record<string, any>, h: Record<string, any>) => {
     const c = String(h.command);
-    return JSON.stringify([event, g.matcher ?? null, h.type, c.slice(c.lastIndexOf(' hook ')), h.timeout ?? null, h.asyncRewake ?? null]);
+    // Both background flags: an async PreToolUse hook can't deny a subagent's call (sol's review of 6050301, S2).
+    return JSON.stringify([event, g.matcher ?? null, h.type, c.slice(c.lastIndexOf(' hook ')), h.timeout ?? null, h.async === true, h.asyncRewake === true]);
+  };
+  // Counted, not just seen: a second checkout's copy of a hook is one init removes (S1).
+  const tally = (into: Map<string, { event: string; n: number }>, event: string, s: string) => {
+    const t = into.get(s) ?? { event, n: 0 };
+    t.n++;
+    into.set(s, t);
   };
   const hookDiff = (path: string, ours: Record<string, HookGroup>): { installed: boolean; events: string[] } => {
     const hooks = object(path).hooks;
-    const have = new Map<string, string>();
+    const have = new Map<string, { event: string; n: number }>();
     for (const [event, groups] of Object.entries(isObject(hooks) ? hooks : {})) {
       for (const g of Array.isArray(groups) ? groups.filter(isObject) : []) {
         for (const h of Array.isArray(g.hooks) ? g.hooks.filter(isObject) : []) {
-          if (typeof h.command === 'string' && runsBoard(h.command, known)) have.set(signature(event, g, h), event);
+          if (typeof h.command === 'string' && runsBoard(h.command, known)) tally(have, event, signature(event, g, h));
         }
       }
     }
-    const want = new Map<string, string>();
-    for (const [event, g] of Object.entries(ours)) for (const h of g.hooks) want.set(signature(event, g, h), event);
+    const want = new Map<string, { event: string; n: number }>();
+    for (const [event, g] of Object.entries(ours)) for (const h of g.hooks) tally(want, event, signature(event, g, h));
     const events = new Set<string>();
-    for (const [s, e] of want) if (!have.has(s)) events.add(e);
-    for (const [s, e] of have) if (!want.has(s)) events.add(e);
+    for (const [s, w] of want) if (have.get(s)?.n !== w.n) events.add(w.event);
+    for (const [s, h] of have) if (!want.has(s)) events.add(h.event);
     return { installed: have.size > 0, events: [...events] };
   };
   // An MCP entry as compared: its Node and CLI left out.
@@ -646,21 +657,49 @@ export function staleSetup(room: Room, tree: string, entry: string = CLI_ENTRY, 
   if (codex.events.length && codex.installed) items.push({ what: `the hooks for ${codex.events.join(', ')} in ${codexPath.replace(/\\/g, '/')}`, init: ['codex'] });
   const ocFile = ['opencode.json', 'opencode.jsonc'].find((f) => existsSync(join(tree, f)));
   const ocEntry = ocFile ? object(join(tree, ocFile)).mcp?.servers?.board : undefined;
-  if (ocEntry !== undefined && mcpShape(ocEntry, 'command') !== mcpShape(opencodeMcp(cli), 'command')) items.push({ what: `the board MCP server in ${ocFile}`, init: ['opencode'] });
-  const repoLevel: HarnessName[] = [...(codex.installed ? (['codex'] as const) : []), ...(ocEntry !== undefined ? (['opencode'] as const) : [])];
+  // An OpenCode config board init won't rewrite (its comments) stops `init --opencode`
+  // before it updates anything: that entry is a fix by hand, and the shared files are
+  // another harness's to update (sol's review of 6050301, S3).
+  let ocBlocked = false;
+  if (ocEntry !== undefined) {
+    try {
+      opencodeConfig(tree, entry);
+    } catch (e) {
+      if (!(e instanceof BoardError)) throw e;
+      ocBlocked = true;
+    }
+  }
+  if (ocBlocked) items.push({ what: `the board MCP server in ${ocFile}`, init: [], manual: 'it has comments, which board init keeps: add the entry board init --opencode prints by hand' });
+  else if (ocEntry !== undefined && mcpShape(ocEntry, 'command') !== mcpShape(opencodeMcp(cli), 'command')) items.push({ what: `the board MCP server in ${ocFile}`, init: ['opencode'] });
+  const repoLevel: HarnessName[] = [...(codex.installed ? (['codex'] as const) : []), ...(ocEntry !== undefined && !ocBlocked ? (['opencode'] as const) : [])];
   const machineWide: HarnessName[] = [];
   if (blocksOf(text(join(dshHome(env), 'cordis.patch.yml')) ?? '', DSH_BEGIN, DSH_END).some((b) => /id:\s*['"]?agent-board/.test(b))) machineWide.push('dsh');
   const pi = object(join(piAgentDir(env), 'settings.json')).extensions;
   if (Array.isArray(pi) && pi.some((e) => typeof e === 'string' && /[\\/]pi[\\/]extension\.[jt]s$/.test(e))) machineWide.push('pi');
   const agents = [...repoLevel, ...machineWide];
-  if (agents.length) items.push(blockItem('AGENTS.md', agents, repoLevel.length > 0), skillItem('.agents/skills', agents, repoLevel.length > 0));
+  // Set up here: Codex or OpenCode is, or an init left its block in AGENTS.md (dsh and
+  // Pi are machine-wide, so only that tells): then the skill belongs here too (S4).
+  const here = repoLevel.length > 0 || ocEntry !== undefined || blocksOf(text(join(tree, 'AGENTS.md')) ?? '', BLOCK_BEGIN, BLOCK_END).length > 0;
+  if (agents.length || ocEntry !== undefined) {
+    // Only OpenCode's init would update them, and it's blocked: after its entry is fixed.
+    const after = (i: StaleItem | null): StaleItem | null => (i && !i.init.length ? { ...i, manual: `board init --opencode updates it once ${ocFile}'s board entry is fixed` } : i);
+    items.push(after(blockItem('AGENTS.md', agents, repoLevel.length > 0 || ocEntry !== undefined)), after(skillItem('.agents/skills', agents, here)));
+  }
   return items.filter((i): i is StaleItem => i !== null);
 }
 
-/** The init that updates every stale item: one harness per item, the first it names. */
+/** A stale item as shown: with what to do by hand, when no init can update it. */
+export function staleText(i: StaleItem): string {
+  return i.manual ? `${i.what} (${i.manual})` : i.what;
+}
+
+/**
+ * The init that updates every stale item: one harness per item, the first it
+ * names. Items only fixed by hand (no init) are left to their `manual` note.
+ */
 export function initFor(items: StaleItem[]): HarnessName[] {
   const pick = new Set<HarnessName>();
-  for (const i of items) if (!i.init.some((h) => pick.has(h))) pick.add(i.init[0]);
+  for (const i of items) if (i.init.length && !i.init.some((h) => pick.has(h))) pick.add(i.init[0]);
   return [...pick];
 }
 

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Board } from '../src/core/index.ts';
 import { doctorReport, setupLine } from '../src/cli/doctor.ts';
-import { CLI_ENTRY, hookRecord, initFor, installClaude, installCodex, installOpencode, staleSetup } from '../src/cli/setup.ts';
+import { CLI_ENTRY, hookRecord, initFor, installClaude, installCodex, installDsh, installOpencode, installPi, staleSetup } from '../src/cli/setup.ts';
 import { COMMANDS, runCommand, runSlash, shortenWritten } from '../src/web/commands.ts';
 import { join_, tempBoard, tempDir } from './helpers.ts';
 
@@ -389,5 +389,59 @@ describe('the setup check: what board init would update', () => {
     const other = join(tempDir(), 'src', 'cli', 'index.ts');
     expect(staleSetup(board.room, root, other, env)).toEqual([]);
     expect(setupLine([])).toBe('matches what board init writes');
+  });
+
+  it("counts async, and each copy of a hook (sol's review of 6050301, S1, S2)", () => {
+    const { board } = tempBoard();
+    const root = board.room.root;
+    const env = { DSH_HOME: root, PI_CODING_AGENT_DIR: root };
+    installClaude(root, CLI_ENTRY, null, hookRecord(board.room));
+    const path = join(root, '.claude', 'settings.local.json');
+    const fresh = readFileSync(path, 'utf8');
+    // An async subagent guard can't deny a call.
+    const settings = JSON.parse(fresh);
+    settings.hooks.PreToolUse[0].hooks[0].async = true;
+    writeFileSync(path, JSON.stringify(settings));
+    expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([{ what: 'the hooks for PreToolUse in .claude/settings.local.json', init: ['claude'] }]);
+    // A second copy of the Stop hooks (another checkout's): init would remove it.
+    const twice = JSON.parse(fresh);
+    twice.hooks.Stop.push(JSON.parse(JSON.stringify(twice.hooks.Stop[0])));
+    writeFileSync(path, JSON.stringify(twice));
+    expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([{ what: 'the hooks for Stop in .claude/settings.local.json', init: ['claude'] }]);
+  });
+
+  it("says when a commented OpenCode config needs a fix by hand, and doesn't let another Node block init (S3)", () => {
+    const { board } = tempBoard();
+    const root = board.room.root;
+    const env = { DSH_HOME: root, PI_CODING_AGENT_DIR: root };
+    installOpencode(root, CLI_ENTRY);
+    const path = join(root, 'opencode.json');
+    const config = JSON.parse(readFileSync(path, 'utf8'));
+    // Another Node, in a commented file: current, and init goes on to the stale skill.
+    config.mcp.servers.board.command[0] = process.execPath;
+    writeFileSync(path, '// mine\n' + JSON.stringify(config));
+    writeFileSync(join(root, '.agents', 'skills', 'agent-board', 'SKILL.md'), 'an older skill');
+    expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([{ what: 'the agent-board skill in .agents/skills', init: ['opencode'] }]);
+    installOpencode(root, CLI_ENTRY);
+    expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([]);
+    // A stale entry in a commented file: no init can update it, so it says what to do by hand.
+    config.mcp.servers.board.environment = {};
+    writeFileSync(path, '// mine\n' + JSON.stringify(config));
+    const items = staleSetup(board.room, root, CLI_ENTRY, env);
+    expect(initFor(items)).toEqual([]);
+    expect(setupLine(items)).toMatch(/the board MCP server in opencode\.json \(it has comments, which board init keeps: add the entry board init --opencode prints by hand\)\.$/);
+  });
+
+  it('notices a missing skill in a repo set up for dsh or Pi alone (S4)', () => {
+    for (const harness of ['dsh', 'pi'] as const) {
+      const { board } = tempBoard();
+      const root = board.room.root;
+      const home = tempDir();
+      const env = { DSH_HOME: home, PI_CODING_AGENT_DIR: home };
+      (harness === 'dsh' ? installDsh : installPi)(root, CLI_ENTRY, env);
+      expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([]);
+      rmSync(join(root, '.agents', 'skills', 'agent-board', 'SKILL.md'));
+      expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([{ what: 'no agent-board skill in .agents/skills', init: [harness] }]);
+    }
   });
 });

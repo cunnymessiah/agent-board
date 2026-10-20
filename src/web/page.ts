@@ -1143,9 +1143,16 @@ ${SPRITE}
     const stale = el('setup-stale');
     stale.style.display = setup.items.length ? 'block' : 'none';
     if (setup.items.length) {
-      const run = '/init ' + setup.init.join(' ');
-      stale.replaceChildren('⚙ This repo\\'s board setup is older than what board init writes now (' + setup.items.join('; ') + '). Run ', node('code', '', run), ' here, then restart those sessions.');
-      stale.title = run;
+      const head = '⚙ This repo\\'s board setup is older than what board init writes now (' + setup.items.join('; ') + ').';
+      if (setup.init.length) {
+        const run = '/init ' + setup.init.join(' ');
+        stale.replaceChildren(head + ' Run ', node('code', '', run), ' here, then restart those sessions.');
+        stale.title = run;
+      } else {
+        // Nothing init can update as things are: the items say what to do by hand.
+        stale.replaceChildren(head);
+        stale.title = '';
+      }
     }
 
     const chans = el('channels');
