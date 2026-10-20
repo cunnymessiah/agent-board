@@ -944,8 +944,9 @@ ${SPRITE}
       try {
         const res = await fetch('/api/message?id=' + m.replyTo);
         if (res.ok) full = await res.json();
+        else if (res.status === 404) full = { author: '' }; // deleted since: say so, not the old text (R3)
       } catch {
-        // The summary will do.
+        // Unreachable: the summary will do.
       }
       const t = full || to;
       line.replaceChildren('↪ #' + m.replyTo + said(t, true));
@@ -1849,9 +1850,10 @@ ${SPRITE}
     events.addEventListener('change', (e) => {
       const m = JSON.parse(e.data);
       noteChange(m);
-      if (m.channel === channel) applyChange(m);
-      // Edited or deleted elsewhere, but answered here: the reply lines show it now.
-      else if (msgs.some((x) => x.replyTo === m.id)) rerender();
+      const applied = m.channel === channel && applyChange(m);
+      // Not shown here (another channel, or older than the history loaded), but
+      // answered here: the reply lines show the change now (sol's verifications of b9d2b9b and e66f6bb, R2).
+      if (!applied && msgs.some((x) => x.replyTo === m.id)) rerender();
     });
   }
   start();

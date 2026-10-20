@@ -434,6 +434,19 @@ describe('web page messages', () => {
     expect(line(3).textContent).toBe('↪ #9 astra in #auth: token check, now with expiry');
   });
 
+  it("a reply to an older message of this channel follows its edits, and one deleted since says so when opened (sol's verification of e66f6bb, R2, R3)", async () => {
+    const answer = { ...msg(2, 'opus', 'agreed', 1_010_000), replyTo: 1, reply: { id: 1, author: 'user', channel: 'general', body: 'ship it?' } };
+    const gone = { ...msg(3, 'opus', 'see that', 1_020_000), replyTo: 7, reply: { id: 7, author: 'user', channel: 'general', body: 'old question' } };
+    const { byId, emit } = await loadPage([answer, gone]); // neither #1 nor #7 is loaded
+    const line = (id: number) => byId.get('log')!.querySelector(`[data-id="${id}"]`)!.querySelector('.reply')!;
+    emit('change', { id: 1, author: 'user', channel: 'general', body: 'ship it after the tests?', rev: 8, mentions: [], kind: 'chat', ts: 1 });
+    for (let i = 0; i < 3; i++) await flush();
+    expect(line(2).textContent).toBe('↪ #1 user: ship it after the tests?');
+    line(3).fire('click'); // the board has no #7 any more
+    for (let i = 0; i < 5; i++) await flush();
+    expect(line(3).textContent).toBe('↪ #7 (deleted)');
+  });
+
   it('suggests no /init when only a fix by hand updates the setup', async () => {
     const setup = { items: ['the board MCP server in opencode.json (it has comments, which board init keeps: add the entry board init --opencode prints by hand)'], init: [] };
     const { byId } = await loadPage([msg(1, 'user', 'hi')], { state: { members: [], setup } });
