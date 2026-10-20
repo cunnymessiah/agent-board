@@ -749,7 +749,11 @@ export class Board {
         if (used) this.system(`${s.handle} is now ${base} in this session.`);
         return base;
       }
-      if (!shared) return s.handle;
+      if (!shared) {
+        // A live session always has an inbox, even on a handle whose inbox moved away while it was offline.
+        this.startInbox(s.handle);
+        return s.handle;
+      }
       const next = this.handleForModel(s.model, sessionId);
       this.startInbox(next);
       this.db.prepare('UPDATE sessions SET handle = ?, updated = ? WHERE session_id = ?').run(next, this.now(), sessionId);
@@ -850,7 +854,11 @@ export class Board {
       // A resumed session's handle may have been taken, or a base one freed
       // (argon's review #2), and so may a live one's that registers again: a
       // Claude SessionStart left astra-2 with astra free (sol's allocator review, G1).
-      if (existing) this.settleHandle(input.sessionId);
+      if (existing) {
+        this.settleHandle(input.sessionId);
+        // Back on a handle whose inbox moved away meanwhile (argon's review of bbe7676, R2): a fresh one.
+        this.startInbox(this.session(input.sessionId)!.handle);
+      }
       return this.session(input.sessionId)!;
     });
   }
@@ -943,6 +951,14 @@ export class Board {
       .run(to, this.now(), from);
     this.db.prepare(`DELETE FROM delivery_origins WHERE handle = $from AND message_id IN (${moving})`).run({ $from: from });
     this.db.prepare(`DELETE FROM deliveries WHERE handle = ? AND ${unread}`).run(from);
+    // What it wrote under `from` it has read: past the cursor (a reply between
+    // two mentions), those would come back unread under `to` (argon's review of bbe7676, R1).
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO receipts (message_id, handle, read_at)
+         SELECT id, ?, ts FROM messages WHERE author = ? AND id > COALESCE((SELECT MIN(last_read_id) FROM cursors WHERE handle = ?), 0)`,
+      )
+      .run(to, from, from);
     this.db
       .prepare(
         `INSERT INTO cursors (handle, channel, last_read_id)
@@ -1015,7 +1031,13 @@ export class Board {
       // threads first, as a new thread does, rather than end up numbered (argon's review #3).
       if (s.harness === 'codex') this.supersedeLocked(sessionId, 'codex', mapped, s.cwd);
       const next = this.handleForModel(id, sessionId);
-      const moving = next !== s.handle && !this.heldByOther(s.handle, sessionId);
+      // The inbox goes with the conversation using it. One that never used its
+      // handle leaves the inbox to another session holding it, an offline one
+      // included: a new Pi session on argon switching to fable before its first
+      // message took the inbox of the argon session it would resume (argon's review of bbe7676, R2).
+      const others = this.sessions().some((o) => o.session_id !== sessionId && o.handle === s.handle);
+      const read = !!this.db.prepare('SELECT 1 FROM receipts WHERE handle = ? AND read_at >= ? LIMIT 1').get(s.handle, s.started);
+      const moving = next !== s.handle && !this.heldByOther(s.handle, sessionId) && (!others || read || this.usedSince(s.handle, s.started));
       // A new handle whose inbox doesn't come from this one starts at the latest
       // message, as on registering; done before this session holds it, since
       // startInbox leaves a handle with a session alone.
@@ -1662,19 +1684,34 @@ export class Board {
   markRead(handle: string, messages: MessageRow[]): void {
     if (!messages.length) return;
     this.tx(() => {
-      const lastPerChannel = new Map<string, number>();
-      for (const m of messages) lastPerChannel.set(m.channel, Math.max(lastPerChannel.get(m.channel) ?? 0, m.id));
-      const advance = this.db.prepare(
-        `INSERT INTO cursors (handle, channel, last_read_id) VALUES (?, ?, ?)
-         ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`,
-      );
-      for (const [ch, id] of lastPerChannel) advance.run(handle, ch, id);
       const delivered = this.db.prepare(
         "UPDATE deliveries SET status = 'delivered', via = COALESCE(via, 'peek'), updated = ? WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent', 'suppressed')",
       );
       for (const m of messages) delivered.run(this.now(), m.id, handle);
       this.noteReceipts(handle, messages);
+      this.advanceOver(handle, messages);
     });
+  }
+
+  /**
+   * Moves `handle`'s cursors over messages it was just shown (their receipts and
+   * deliveries already recorded): each channel up to its last one shown, but
+   * never past a message still unread there. A mention read ahead of a backlog,
+   * or a peek at the newest messages, so skips nothing, and every channel shown
+   * gets a cursor, so the handle has an inbox from then on (argon's review of
+   * bbe7676, R1 and R3).
+   */
+  private advanceOver(handle: string, messages: MessageRow[]): void {
+    const last = new Map<string, number>();
+    for (const m of messages) last.set(m.channel, Math.max(last.get(m.channel) ?? 0, m.id));
+    const advance = this.db.prepare(
+      `INSERT INTO cursors (handle, channel, last_read_id) VALUES (?, ?, ?)
+       ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`,
+    );
+    for (const [ch, id] of last) {
+      const first = this.db.prepare(`SELECT MIN(m.id) AS id ${this.unreadWhere(ch)}`).get({ $me: handle, $channel: ch }) as { id: number | null };
+      advance.run(handle, ch, first.id !== null && first.id <= id ? first.id - 1 : id);
+    }
   }
 
   /** Records that `handle` was shown these messages (see seenBy). */
@@ -1868,27 +1905,22 @@ export class Board {
       const messages = [...mentions, ...others].sort((a, b) => a.id - b.id);
       const skipped = stale ? backlog - others.length : 0;
 
-      // Cursors move over the other messages only: a mention read ahead of them
-      // is a receipt, not a reason to pass over what lies between.
-      const lastPerChannel = new Map<string, number>();
-      if (stale) {
-        for (const r of this.db.prepare(`SELECT m.channel AS channel, MAX(m.id) AS id ${rest} GROUP BY m.channel`).all(params) as { channel: string; id: number }[]) {
-          lastPerChannel.set(r.channel, r.id);
-        }
-      } else {
-        for (const m of others) lastPerChannel.set(m.channel, m.id);
-      }
-      const advance = this.db.prepare(
-        `INSERT INTO cursors (handle, channel, last_read_id) VALUES (?, ?, ?)
-         ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`,
-      );
-      for (const [ch, id] of lastPerChannel) advance.run(handle, ch, id);
+      // The skipped part of a stale backlog is marked read: cursors pass its newest.
+      const skipTo = stale
+        ? (this.db.prepare(`SELECT m.channel AS channel, MAX(m.id) AS id ${rest} GROUP BY m.channel`).all(params) as { channel: string; id: number }[])
+        : [];
 
       const markDelivered = this.db.prepare(
         "UPDATE deliveries SET status = 'delivered', via = COALESCE(via, 'read'), updated = ? WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent', 'suppressed')",
       );
       for (const m of messages) markDelivered.run(this.now(), m.id, handle);
       this.noteReceipts(handle, messages);
+      const advance = this.db.prepare(
+        `INSERT INTO cursors (handle, channel, last_read_id) VALUES (?, ?, ?)
+         ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`,
+      );
+      for (const r of skipTo) advance.run(handle, r.channel, r.id);
+      this.advanceOver(handle, messages);
 
       return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle), skipped };
     });

@@ -310,6 +310,56 @@ describe('reading a backlog (a fresh fable session review)', () => {
     expect(seen).toEqual(Array.from({ length: 26 }, (_, i) => `chat ${i + 5}`));
   });
 
+  it("a read of only mentions still gives the handle an inbox (argon's review of bbe7676, R1)", () => {
+    const { board } = tempBoard();
+    board.post({ author: 'user', body: '@opus first' });
+    expect(board.read('opus').messages.map((m) => m.body)).toEqual(['@opus first']);
+    board.post({ author: 'user', body: 'chat after' });
+    expect(board.waitingFor('opus')).toBe(1);
+  });
+
+  it("a session's own replies between mentions aren't unread to it after a model switch (argon's review of bbe7676, R1)", () => {
+    const { board } = tempBoard();
+    const s = join_(board, 'gpt-6-astra', 'codex');
+    board.post({ author: 'user', body: '@astra one' });
+    board.read('astra');
+    board.post({ author: 'astra', body: 'my reply' });
+    board.post({ author: 'user', body: '@astra two' });
+    board.read('astra');
+    board.setSessionModel(s, 'gpt-6.1-sol');
+    expect(board.read('sol').messages.filter((m) => m.kind !== 'system').map((m) => m.body)).toEqual([]); // the switch notice aside
+  });
+
+  it("a new session switching models before using its handle leaves that inbox to the session it belongs to (argon's review of bbe7676, R2)", () => {
+    const { board, clock } = tempBoard();
+    const s1 = join_(board, 'gpt-6-astra', 'codex');
+    board.post({ author: 'user', body: 'seen by s1' });
+    board.read('astra');
+    board.setSessionState(s1, 'offline');
+    clock.t += 1000;
+    const s2 = join_(board, 'gpt-6-astra', 'codex'); // a /new: same model, so astra
+    board.setSessionModel(s2, 'gpt-6.1-sol'); // switched before its first message
+    board.post({ author: 'user', body: 'while s1 was away' });
+    board.registerSession({ sessionId: s1, harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' }); // s1 resumes
+    expect(board.waitingFor('astra')).toBe(1); // its inbox, still there
+    expect(board.read('astra').messages.map((m) => m.body)).toEqual(['while s1 was away']);
+  });
+
+  it("a peek read past an archived channel's backlog leaves that backlog unread (argon's review of bbe7676, R3)", () => {
+    const { board } = tempBoard();
+    board.createChannel('work');
+    board.joinChannel('opus', 'work');
+    board.read('opus');
+    board.post({ author: 'user', body: 'work 1', channel: 'work' });
+    board.post({ author: 'user', body: 'work 2', channel: 'work' });
+    board.post({ author: 'user', body: '@opus in work', channel: 'work' });
+    board.archiveChannel('work'); // its backlog is out of sight now; the mention isn't
+    const peek = board.peekUnread('opus');
+    expect(peek.latest.map((m) => m.body)).toEqual(['@opus in work']);
+    board.markRead('opus', peek.latest);
+    expect(board.read('opus', { channel: 'work' }).messages.map((m) => m.body)).toEqual(['work 1', 'work 2']);
+  });
+
   it(`skips a backlog of over ${STALE_BACKLOG} for its newest messages, says so, and marks the rest read`, () => {
     const { board } = tempBoard();
     board.read('opus');
