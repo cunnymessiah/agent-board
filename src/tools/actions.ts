@@ -129,13 +129,28 @@ export interface ClaimArgs {
 }
 
 /**
- * Paths for a claim's note: in code spans, so a path like `fixtures/@all.json`
- * never mentions anyone (sol's review of 0b7155b, C2), and only the first few,
- * so a long list can't push the note past the length cap and undo the claim (C3).
+ * The note a claim or release posts. Paths go in code spans, so a path like
+ * `fixtures/@all.json` never mentions anyone (sol's review of 0b7155b, C2).
  */
-function pathList(paths: string[]): string {
-  const shown = paths.slice(0, 8).map((p) => '`' + p.replace(/`/g, '') + '`');
-  return shown.join(', ') + (paths.length > shown.length ? ` and ${paths.length - shown.length} more (board_who lists them)` : '');
+function claimNote(max: number, verb: string, paths: string[], note: string, after: string): string {
+  // Within the board's length cap, whatever the paths and note: a note over it
+  // would fail and undo the claim (sol's review of b14ffc3, C3). The note's own
+  // text takes at most half; then as many paths as fit, and a count of the rest.
+  const half = Math.floor(max / 2);
+  const said = note.length > half ? note.slice(0, half - 1) + '…' : note;
+  const tail = `${said ? ` for ${said}` : ''}${after}.`;
+  const more = (n: number) => (n ? ` and ${n} more (board_who lists them)` : '');
+  const code = paths.map((p) => '`' + p.replace(/`/g, '') + '`');
+  let list = '';
+  let shown = 0;
+  while (shown < code.length) {
+    const next = list ? `${list}, ${code[shown]}` : code[shown];
+    if (`${verb} ${next}${more(code.length - shown - 1)}${tail}`.length > max) break;
+    list = next;
+    shown++;
+  }
+  if (!shown) return `${verb} ${code.length} path${code.length > 1 ? 's' : ''} (board_who lists them)${tail}`;
+  return `${verb} ${list}${more(code.length - shown)}${tail}`;
 }
 
 export function claimAction(b: Board, handle: string, { action, paths, note, channel }: ClaimArgs): string {
@@ -145,12 +160,12 @@ export function claimAction(b: Board, handle: string, { action, paths, note, cha
     if (action === 'claim') {
       const taken = b.claim(handle, list, note?.trim() || null);
       const over = taken.length ? ` (taking over from offline ${[...new Set(taken.map((t) => '`@' + t.from + '`'))].join(', ')})` : '';
-      const body = `Claiming ${pathList([...new Set(list.map(normalizeClaim).filter(Boolean))])}${note?.trim() ? ` for ${note.trim()}` : ''}${over}.`;
+      const body = claimNote(b.limits.maxChars, 'Claiming', [...new Set(list.map(normalizeClaim).filter(Boolean))], note?.trim() ?? '', over);
       return formatPost(b.post({ author: handle, body, channel }));
     }
     const gone = b.release(handle, list.length ? list : undefined);
     if (!gone.length) return list.length ? 'You held no claims on those.' : 'You held no claims.';
-    return formatPost(b.post({ author: handle, body: `Done with ${pathList(gone)}.`, channel }));
+    return formatPost(b.post({ author: handle, body: claimNote(b.limits.maxChars, 'Done with', gone, '', ''), channel }));
   });
   return text + unreadPeek(b, handle);
 }

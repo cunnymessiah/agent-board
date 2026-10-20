@@ -304,8 +304,22 @@ describe('claims', () => {
     const many = (n: number) => Array.from({ length: 14 }, (_, i) => `src/batch${n}/a-long-directory-name/file-${i}.ts`).join(' ');
     claimAction(board, 'opus', { action: 'claim', paths: many(1) });
     claimAction(board, 'opus', { action: 'claim', paths: many(2) });
-    expect(claimAction(board, 'opus', { action: 'release' })).toMatch(/and 22 more \(board_who lists them\)/);
+    expect(claimAction(board, 'opus', { action: 'release' })).toMatch(/and \d+ more \(board_who lists them\)/);
     expect(board.claims()).toEqual([]);
+  });
+
+  it("keeps the note within the board's length cap whatever the paths and note (sol's review of b14ffc3, C3)", () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    const long = (i: number) => `src/part-${i}/${'deeply-nested-directory-name/'.repeat(4)}file.ts`.padEnd(136, 'x');
+    claimAction(board, 'opus', { action: 'claim', paths: [0, 1, 2, 3].map(long).join(' ') });
+    claimAction(board, 'opus', { action: 'claim', paths: [4, 5, 6, 7].map(long).join(' ') });
+    claimAction(board, 'opus', { action: 'release' });
+    expect(board.claims()).toEqual([]);
+    const paths = Array.from({ length: 7 }, (_, i) => long(i + 10).slice(0, 122)).join(' '); // about 860 characters
+    claimAction(board, 'opus', { action: 'claim', paths, note: 'n'.repeat(200) });
+    expect(board.claims()).toHaveLength(7);
+    expect(Math.max(...board.recent(10).map((m) => m.body.length))).toBeLessThanOrEqual(board.limits.maxChars);
   });
 
   it("refuses a claim on an online member's files, takes over an offline one's, and releases", () => {
