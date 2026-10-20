@@ -105,7 +105,7 @@ function writeAtomic(path: string, text: string): void {
   renameSync(tmp, target);
 }
 
-const HOOK_EVENTS = ['session-start', 'prompt-submit', 'stop', 'model-switch', 'session-end', 'idle', 'watch'];
+const HOOK_EVENTS = ['session-start', 'prompt-submit', 'stop', 'model-switch', 'session-end', 'idle', 'watch', 'pre-tool'];
 
 /**
  * Whether a hook entry's command is one of ours, so reruns replace instead of
@@ -264,6 +264,8 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
     SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 5 }] },
     // Waiting for the user, after an interrupted turn too (Stop doesn't run then).
     Notification: { matcher: 'idle_prompt', hooks: [{ type: 'command', command: run('idle'), timeout: 15 }, watcher] },
+    // The board's tools refuse a subagent's call (the server alone can't tell who calls).
+    PreToolUse: { matcher: 'mcp__board__.*', hooks: [{ type: 'command', command: run('pre-tool'), timeout: 10 }] },
   };
   settings.hooks = mergeHooks(hooks, ours, settingsPath, cli.args[0]);
 

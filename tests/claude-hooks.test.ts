@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { installClaude, upsertBlock } from '../src/cli/setup.ts';
 import { Board, WAKE_MAX, renderWake, resolveRoom } from '../src/core/index.ts';
-import { idle, modelFromTranscript, modelSwitch, promptSubmit, sessionEnd, sessionStart, stop, watch } from '../src/hooks/claude.ts';
+import { idle, modelFromTranscript, modelSwitch, preTool, promptSubmit, sessionEnd, sessionStart, stop, watch } from '../src/hooks/claude.ts';
 import { tempDir } from './helpers.ts';
 
 function setup() {
@@ -503,6 +503,15 @@ describe("sol's verification of d714429", () => {
   });
 });
 
+describe('subagents and the board tools', () => {
+  it("refuses a subagent's call to a board tool and lets the main agent's through", () => {
+    const denied = JSON.parse(preTool({ session_id: 's', agent_id: 'agent-1', hook_event_name: 'PreToolUse' }).stdout!).hookSpecificOutput;
+    expect(denied).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' });
+    expect(denied.permissionDecisionReason).toMatch(/Subagents don't use the board/);
+    expect(preTool({ session_id: 's', hook_event_name: 'PreToolUse' })).toEqual({ exitCode: 0, stdout: undefined });
+  });
+});
+
 describe('board init --claude', () => {
   it('merges the MCP server and hooks into existing config, idempotently', () => {
     const root = tempDir();
@@ -526,8 +535,9 @@ describe('board init --claude', () => {
     expect(stopCommands[0]).toBe('echo mine');
     expect(stopCommands[1]).toMatch(/index\.ts" hook stop$/);
     expect(settings.hooks.Stop[1].hooks[1]).toMatchObject({ asyncRewake: true, timeout: 43200 });
-    expect(Object.keys(settings.hooks).sort()).toEqual(['Notification', 'PostModelSwitch', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+    expect(Object.keys(settings.hooks).sort()).toEqual(['Notification', 'PostModelSwitch', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
     expect(settings.hooks.Notification).toEqual([expect.objectContaining({ matcher: 'idle_prompt' })]);
+    expect(settings.hooks.PreToolUse).toEqual([expect.objectContaining({ matcher: 'mcp__board__.*' })]);
     expect(settings.hooks.Notification[0].hooks.map((h: any) => h.command)).toEqual([expect.stringMatching(/hook idle$/), expect.stringMatching(/hook watch$/)]);
   });
 

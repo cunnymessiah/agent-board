@@ -2,6 +2,7 @@ import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readSync } 
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Board, LOCK_BEAT_MS, type SessionRow, findAncestor, renderWake, resolveRoom } from '../core/index.ts';
+import { SUBAGENT_REFUSAL } from '../tools/actions.ts';
 
 /** The JSON Claude Code sends hooks on stdin (the fields we use). */
 export interface ClaudeHookInput {
@@ -345,6 +346,17 @@ export function idle(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.en
   }
 }
 
+/**
+ * PreToolUse on the board's own tools: refuses a subagent's call. The board MCP
+ * server serves a whole session and can't tell who called it (Claude Code tags
+ * calls with a tool-use id only), but a hook running inside a subagent gets its
+ * agent_id. Subagents report to their main agent, which posts.
+ */
+export function preTool(input: ClaudeHookInput): HookResult {
+  if (!input.agent_id) return ok();
+  return ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: SUBAGENT_REFUSAL } }));
+}
+
 export interface WatchOptions {
   pollMs?: number;
   /** Exit quietly after this long, before the hook's own timeout kills us. */
@@ -438,6 +450,8 @@ export async function runClaudeHook(event: string, input: ClaudeHookInput, env: 
       return sessionEnd(input, env);
     case 'idle':
       return idle(input, env);
+    case 'pre-tool':
+      return preTool(input);
     case 'watch':
       return watch(input, env);
     default:
