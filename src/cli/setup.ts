@@ -365,9 +365,14 @@ function opencodeConfig(root: string, entry?: string): { path: string; config: R
     return { path, config, write: true };
   }
   // The same entry whatever the order of its keys (J1).
-  // Whichever Node it names: that's the user's choice, and the rest of init can go on (sol's review of 6050301, S3).
-  const anyNode = (e: unknown) => (isObject(e) && Array.isArray(e.command) && isNode(e.command[0]) ? canonical({ ...e, command: e.command.slice(1) }) : canonical(e));
-  if (anyNode(servers.board) === anyNode(board)) return { path, config, write: false };
+  // Whichever Node and board checkout it names: those are the user's choice, as
+  // the setup check takes them, and the rest of init can go on (sol's reviews of
+  // 6050301 and 3c6d3f7, S3 and S3b).
+  const shape = (e: unknown) =>
+    isObject(e) && Array.isArray(e.command) && isNode(e.command[0]) && typeof e.command[1] === 'string' && /[\\/]cli[\\/]index\.[jt]s$/.test(e.command[1])
+      ? canonical({ ...e, command: e.command.slice(2) })
+      : canonical(e);
+  if (shape(servers.board) === shape(board)) return { path, config, write: false };
   throw new BoardError(`${path} has comments, which rewriting it would drop. Add the board server to its "mcp" → "servers" by hand and rerun:\n"board": ${JSON.stringify(board)}`);
 }
 

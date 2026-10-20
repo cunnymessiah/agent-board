@@ -424,6 +424,12 @@ describe('the setup check: what board init would update', () => {
     expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([{ what: 'the agent-board skill in .agents/skills', init: ['opencode'] }]);
     installOpencode(root, CLI_ENTRY);
     expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([]);
+    // Another board checkout, likewise (sol's review of 3c6d3f7, S3b).
+    const elsewhere = JSON.parse(JSON.stringify(config));
+    elsewhere.mcp.servers.board.command[1] = join(tempDir(), 'other', 'src', 'cli', 'index.ts');
+    writeFileSync(path, '// mine\n' + JSON.stringify(elsewhere));
+    expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([]);
+    installOpencode(root, CLI_ENTRY);
     // A stale entry in a commented file: no init can update it, so it says what to do by hand.
     config.mcp.servers.board.environment = {};
     writeFileSync(path, '// mine\n' + JSON.stringify(config));
