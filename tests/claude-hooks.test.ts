@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { INSTRUCTION_BLOCK, cliCommand, installClaude, upsertBlock } from '../src/cli/setup.ts';
 import { Board, WAKE_MAX, renderWake, resolveRoom } from '../src/core/index.ts';
@@ -625,6 +625,12 @@ describe('board init --claude', () => {
     const after = readFileSync(join(moved, '.claude', 'settings.local.json'), 'utf8');
     expect(after).not.toContain('/new/src/cli/index.ts');
     expect(after).toContain('/relocated/src/cli/index.ts');
+    // A record 105eb8a wrote, keyed by the absolute path, still counts, and is rekeyed (sol's review of 57dcc4f, H3).
+    const movedConfig = join(moved, '.claude', 'settings.local.json');
+    writeFileSync(movedRecord, JSON.stringify({ [resolve(movedConfig)]: JSON.parse(readFileSync(movedRecord, 'utf8'))['../.claude/settings.local.json'] }));
+    installClaude(moved, join(tempDir(), 'again', 'src', 'cli', 'index.ts'), null, movedRecord);
+    expect(readFileSync(movedConfig, 'utf8')).not.toContain('/relocated/');
+    expect(Object.keys(JSON.parse(readFileSync(movedRecord, 'utf8')))).toEqual(['../.claude/settings.local.json']);
     // Without a record (an install from before it), a gone CLI's hooks stay: board doctor names them.
     installClaude(root, join(tempDir(), 'newer', 'src', 'cli', 'index.ts'));
     expect(readFileSync(join(root, '.claude', 'settings.local.json'), 'utf8')).toContain('/new/src/cli/index.ts');

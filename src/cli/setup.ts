@@ -193,8 +193,10 @@ function recordKey(record: string, config: string): string {
 export function installedHooks(record: string | undefined, config: string): Set<string> {
   if (!record) return new Set();
   try {
-    const list = JSON.parse(readFileSync(record, 'utf8'))[recordKey(record, config)];
-    return new Set(Array.isArray(list) ? list.filter((c): c is string => typeof c === 'string') : []);
+    const all = JSON.parse(readFileSync(record, 'utf8'));
+    // Under its relative key, or the absolute one 105eb8a wrote (sol's review of 57dcc4f, H3).
+    const lists = [all[recordKey(record, config)], all[resolve(config)]];
+    return new Set(lists.flatMap((l) => (Array.isArray(l) ? l.filter((c): c is string => typeof c === 'string') : [])));
   } catch {
     return new Set();
   }
@@ -210,6 +212,7 @@ function recordHooks(record: string | undefined, config: string, hooks: Record<s
     // None yet, or unreadable: start it again.
   }
   const commands = Object.values(hooks).flatMap((g) => g.hooks.map((h) => h.command)).filter((c): c is string => typeof c === 'string');
+  delete all[resolve(config)]; // the old absolute key, now replaced
   all[recordKey(record, config)] = [...new Set(commands)];
   writeJson(record, all);
 }

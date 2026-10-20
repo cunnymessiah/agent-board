@@ -284,6 +284,16 @@ describe("board doctor verifies the wiring, not its look (sol's review of 107180
     text = await doctorReport(board);
     expect(text).toMatch(/FIX: the board MCP server in .*\.mcp\.json doesn't run the board CLI with Node/);
     expect(text).toMatch(/FIX: no board hooks; rerun board init --claude\./);
+
+    // Node, but not running the CLI as its script, or a Node that isn't there (sol's review of 57dcc4f, D1c).
+    for (const [command, args, said] of [
+      [process.execPath, ['--eval', '', entry, 'mcp'], "doesn't run the board CLI's mcp command as board init writes it"],
+      [join(tempDir(), 'gone', 'node.exe'), [entry, 'mcp'], "which doesn't exist"],
+    ] as const) {
+      mcp.mcpServers.board = { command, args };
+      writeFileSync(join(root, '.mcp.json'), JSON.stringify(mcp));
+      expect(await doctorReport(board)).toContain(said);
+    }
   });
 
   it("D2: a Codex version check that can't run is a failure to fix", async () => {

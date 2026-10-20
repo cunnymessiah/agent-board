@@ -195,11 +195,15 @@ function hookCheck(path: string, expected: Record<string, HookSpec>, flag: strin
 /** What's wrong with a board MCP server entry, given as its program and arguments; null when it runs the board's `mcp` command from a CLI that exists (D1). */
 function mcpProblem(command: unknown, args: unknown): string | null {
   if (typeof command !== 'string' || !command || !Array.isArray(args)) return "isn't a command with its arguments";
-  // Run by Node, not a command that only names the CLI (sol's review of 105eb8a, D1b).
+  // Run by Node, not a command that only names the CLI (sol's review of 105eb8a, D1b);
+  // a Node by path has to be there (D1c).
   if (!isNode(command)) return "doesn't run the board CLI with Node";
-  const i = args.findIndex((a) => typeof a === 'string' && /[\/]cli[\/]index\.[jt]s$/.test(a));
-  if (i < 0 || args[i + 1] !== 'mcp') return "doesn't run the board CLI's mcp command";
-  return existsSync(args[i]) ? null : `runs ${args[i]}, which doesn't exist`;
+  if (/[\\/]/.test(command) && !existsSync(command)) return `runs ${command}, which doesn't exist`;
+  // As board init writes it: the CLI as Node's script, then mcp. Anything before
+  // the script (--eval, say) can change what Node runs (D1c).
+  const [cli, sub] = args;
+  if (typeof cli !== 'string' || !/[\\/]cli[\\/]index\.[jt]s$/.test(cli) || sub !== 'mcp') return "doesn't run the board CLI's mcp command as board init writes it";
+  return existsSync(cli) ? null : `runs ${cli}, which doesn't exist`;
 }
 
 function claudeCheck(tree: string, known: ReadonlySet<string>): string {
