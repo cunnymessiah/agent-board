@@ -338,6 +338,23 @@ export function stripJsonc(text: string): string {
  * Rewriting a JSONC file with comments would drop them, so one without the
  * server is refused with the entry to add by hand (deepseek's project review #13).
  */
+/**
+ * An MCP entry as compared, its Node and board CLI left out: Claude Code's
+ * `{ command: node, args: [cli, ...] }` or OpenCode's `{ command: [node, cli, ...] }`.
+ * Only when it is Node running a board CLI: anything else (`echo`, say) stays
+ * whole, so it never matches what init writes (argon's review of 975fc4f..b7b162b, R1).
+ */
+function launchShape(e: unknown): string {
+  if (!isObject(e)) return canonical(e);
+  const cli = (s: unknown) => typeof s === 'string' && /[\\/]cli[\\/]index\.[jt]s$/.test(s);
+  if (Array.isArray(e.command) && isNode(e.command[0]) && cli(e.command[1])) return canonical({ ...e, command: e.command.slice(2) });
+  if (isNode(e.command) && Array.isArray(e.args) && cli(e.args[0])) {
+    const { command: _node, ...rest } = e;
+    return canonical({ ...rest, args: e.args.slice(1) });
+  }
+  return canonical(e);
+}
+
 /** JSON with object keys sorted, so equal values compare equal whatever their key order. */
 function canonical(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
@@ -368,11 +385,7 @@ function opencodeConfig(root: string, entry?: string): { path: string; config: R
   // Whichever Node and board checkout it names: those are the user's choice, as
   // the setup check takes them, and the rest of init can go on (sol's reviews of
   // 6050301 and 3c6d3f7, S3 and S3b).
-  const shape = (e: unknown) =>
-    isObject(e) && Array.isArray(e.command) && isNode(e.command[0]) && typeof e.command[1] === 'string' && /[\\/]cli[\\/]index\.[jt]s$/.test(e.command[1])
-      ? canonical({ ...e, command: e.command.slice(2) })
-      : canonical(e);
-  if (shape(servers.board) === shape(board)) return { path, config, write: false };
+  if (launchShape(servers.board) === launchShape(board)) return { path, config, write: false };
   throw new BoardError(`${path} has comments, which rewriting it would drop. Add the board server to its "mcp" → "servers" by hand and rerun:\n"board": ${JSON.stringify(board)}`);
 }
 
@@ -611,7 +624,9 @@ export function staleSetup(room: Room, tree: string, entry: string = CLI_ENTRY, 
   const hookDiff = (path: string, ours: Record<string, HookGroup>): { installed: boolean; events: string[] } => {
     const hooks = object(path).hooks;
     const have = new Map<string, { event: string; n: number }>();
-    for (const [event, groups] of Object.entries(isObject(hooks) ? hooks : {})) {
+    // The events init writes, as it cleans only those: a board hook a user added
+    // under another event is theirs to keep (argon's review of 975fc4f..b7b162b, R3).
+    for (const [event, groups] of Object.entries(isObject(hooks) ? hooks : {}).filter(([event]) => event in ours)) {
       for (const g of Array.isArray(groups) ? groups.filter(isObject) : []) {
         for (const h of Array.isArray(g.hooks) ? g.hooks.filter(isObject) : []) {
           if (typeof h.command === 'string' && runsBoard(h.command, known)) tally(have, event, signature(event, g, h));
@@ -624,13 +639,6 @@ export function staleSetup(room: Room, tree: string, entry: string = CLI_ENTRY, 
     for (const [s, w] of want) if (have.get(s)?.n !== w.n) events.add(w.event);
     for (const [s, h] of have) if (!want.has(s)) events.add(h.event);
     return { installed: have.size > 0, events: [...events] };
-  };
-  // An MCP entry as compared: its Node and CLI left out.
-  // Claude Code's is { command: node, args: [cli, ...] }, OpenCode's { command: [node, cli, ...] }.
-  const mcpShape = (e: unknown, list: 'args' | 'command') => {
-    if (!isObject(e) || !Array.isArray(e[list])) return canonical(e);
-    const { command, args, ...rest } = e;
-    return canonical(list === 'args' ? { ...rest, args: args.slice(1) } : { ...rest, args, command: command.slice(2) });
   };
   const block = INSTRUCTION_BLOCK.slice(BLOCK_BEGIN.length, -BLOCK_END.length);
   const blockItem = (file: string, init: HarnessName[], required: boolean): StaleItem | null => {
@@ -652,7 +660,7 @@ export function staleSetup(room: Room, tree: string, entry: string = CLI_ENTRY, 
   const claudeMcpEntry = object(join(tree, '.mcp.json')).mcpServers?.board;
   if (claude.installed || claudeMcpEntry !== undefined) {
     if (claude.events.length) items.push({ what: `the hooks for ${claude.events.join(', ')} in ${settings.replace(/\\/g, '/')}`, init: ['claude'] });
-    if (mcpShape(claudeMcpEntry, 'args') !== mcpShape(claudeMcp(cli), 'args')) items.push({ what: 'the board MCP server in .mcp.json', init: ['claude'] });
+    if (launchShape(claudeMcpEntry) !== launchShape(claudeMcp(cli))) items.push({ what: 'the board MCP server in .mcp.json', init: ['claude'] });
     items.push(blockItem('CLAUDE.md', ['claude'], true), skillItem('.claude/skills', ['claude'], true));
   }
   // The harnesses that read AGENTS.md and .agents/skills: Codex and OpenCode set up here,
@@ -675,20 +683,25 @@ export function staleSetup(room: Room, tree: string, entry: string = CLI_ENTRY, 
     }
   }
   if (ocBlocked) items.push({ what: `the board MCP server in ${ocFile}`, init: [], manual: 'it has comments, which board init keeps: add the entry board init --opencode prints by hand' });
-  else if (ocEntry !== undefined && mcpShape(ocEntry, 'command') !== mcpShape(opencodeMcp(cli), 'command')) items.push({ what: `the board MCP server in ${ocFile}`, init: ['opencode'] });
+  else if (ocEntry !== undefined && launchShape(ocEntry) !== launchShape(opencodeMcp(cli))) items.push({ what: `the board MCP server in ${ocFile}`, init: ['opencode'] });
   const repoLevel: HarnessName[] = [...(codex.installed ? (['codex'] as const) : []), ...(ocEntry !== undefined && !ocBlocked ? (['opencode'] as const) : [])];
   const machineWide: HarnessName[] = [];
   if (blocksOf(text(join(dshHome(env), 'cordis.patch.yml')) ?? '', DSH_BEGIN, DSH_END).some((b) => /id:\s*['"]?agent-board/.test(b))) machineWide.push('dsh');
   const pi = object(join(piAgentDir(env), 'settings.json')).extensions;
   if (Array.isArray(pi) && pi.some((e) => typeof e === 'string' && /[\\/]pi[\\/]extension\.[jt]s$/.test(e))) machineWide.push('pi');
   const agents = [...repoLevel, ...machineWide];
-  // Set up here: Codex or OpenCode is, or an init left its block in AGENTS.md (dsh and
-  // Pi are machine-wide, so only that tells): then the skill belongs here too (S4).
-  const here = repoLevel.length > 0 || ocEntry !== undefined || blocksOf(text(join(tree, 'AGENTS.md')) ?? '', BLOCK_BEGIN, BLOCK_END).length > 0;
+  // Set up here: Codex or OpenCode is, or an init left its block in AGENTS.md or its
+  // skill in .agents/skills (dsh and Pi are machine-wide, so only those tell): then
+  // both belong here (sol's review of 6050301, S4; argon's of 975fc4f..b7b162b, R2).
+  const here =
+    repoLevel.length > 0 ||
+    ocEntry !== undefined ||
+    blocksOf(text(join(tree, 'AGENTS.md')) ?? '', BLOCK_BEGIN, BLOCK_END).length > 0 ||
+    existsSync(join(tree, '.agents', 'skills', 'agent-board', 'SKILL.md'));
   if (agents.length || ocEntry !== undefined) {
     // Only OpenCode's init would update them, and it's blocked: after its entry is fixed.
     const after = (i: StaleItem | null): StaleItem | null => (i && !i.init.length ? { ...i, manual: `board init --opencode updates it once ${ocFile}'s board entry is fixed` } : i);
-    items.push(after(blockItem('AGENTS.md', agents, repoLevel.length > 0 || ocEntry !== undefined)), after(skillItem('.agents/skills', agents, here)));
+    items.push(after(blockItem('AGENTS.md', agents, here)), after(skillItem('.agents/skills', agents, here)));
   }
   return items.filter((i): i is StaleItem => i !== null);
 }

@@ -438,6 +438,37 @@ describe('the setup check: what board init would update', () => {
     expect(setupLine(items)).toMatch(/the board MCP server in opencode\.json \(it has comments, which board init keeps: add the entry board init --opencode prints by hand\)\.$/);
   });
 
+  it("takes only Node running a board CLI as the launcher it ignores, a skill as a sign of setup, and only the events init writes (argon's review of 975fc4f..b7b162b)", () => {
+    const { board } = tempBoard();
+    const root = board.room.root;
+    const env = { DSH_HOME: root, PI_CODING_AGENT_DIR: root };
+    installClaude(root, CLI_ENTRY, null, hookRecord(board.room));
+    installOpencode(root, CLI_ENTRY);
+    // R1: an MCP entry that echoes the CLI's path runs no server.
+    const mcp = JSON.parse(readFileSync(join(root, '.mcp.json'), 'utf8'));
+    mcp.mcpServers.board.command = 'echo';
+    writeFileSync(join(root, '.mcp.json'), JSON.stringify(mcp));
+    const oc = JSON.parse(readFileSync(join(root, 'opencode.json'), 'utf8'));
+    oc.mcp.servers.board.command[0] = 'echo';
+    writeFileSync(join(root, 'opencode.json'), JSON.stringify(oc));
+    expect(staleSetup(board.room, root, CLI_ENTRY, env).map((i) => i.what)).toEqual(['the board MCP server in .mcp.json', 'the board MCP server in opencode.json']);
+    installClaude(root, CLI_ENTRY, null, hookRecord(board.room));
+    installOpencode(root, CLI_ENTRY);
+    // R3: a board hook the user put under another event is theirs; init leaves it, and so does the check.
+    const path = join(root, '.claude', 'settings.local.json');
+    const settings = JSON.parse(readFileSync(path, 'utf8'));
+    settings.hooks.SubagentStop = [{ hooks: [{ type: 'command', command: settings.hooks.Stop[0].hooks[0].command, timeout: 15 }] }];
+    writeFileSync(path, JSON.stringify(settings));
+    expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([]);
+
+    // R2: a Pi-only repo with its skill but not its AGENTS.md block.
+    const pi = tempBoard().board;
+    const home = tempDir();
+    installPi(pi.room.root, CLI_ENTRY, { PI_CODING_AGENT_DIR: home });
+    writeFileSync(join(pi.room.root, 'AGENTS.md'), '# Notes\n');
+    expect(staleSetup(pi.room, pi.room.root, CLI_ENTRY, { DSH_HOME: home, PI_CODING_AGENT_DIR: home })).toEqual([{ what: 'no Agent Board block in AGENTS.md', init: ['pi'] }]);
+  });
+
   it('notices a missing skill in a repo set up for dsh or Pi alone (S4)', () => {
     for (const harness of ['dsh', 'pi'] as const) {
       const { board } = tempBoard();
