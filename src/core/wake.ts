@@ -54,8 +54,9 @@ export function renderWakePrompt(handle: string, items: WakeItem[]): string {
 /**
  * The whole user message of a Codex wake turn: just the label. The notice itself
  * follows from the board's UserPromptSubmit hook, which Codex adds as developer
- * context; the fallback line covers a session whose board hooks aren't trusted.
+ * context (its TUI doesn't show that, so the line says so); the fallback covers
+ * a session whose board hooks aren't trusted.
  */
 export function wakeMarker(): string {
-  return `<board-notification>\n${NOTICE_LABEL} If no board notice follows, call board_read.\n</board-notification>`;
+  return `<board-notification>\n${NOTICE_LABEL} The notice is attached as context; if you don't see it, call board_read.\n</board-notification>`;
 }
