@@ -584,6 +584,16 @@ describe('numbered handles are temporary', () => {
     expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual([`fable is now ${before} in this session (model gemini-3-pro).`]);
   });
 
+  it("is announced when unread mentions sent before the session started move with it (argon's review of ee2abfc)", () => {
+    const { board, clock } = tempBoard();
+    board.post({ author: 'user', body: '@astra for whoever comes next' });
+    clock.t += 1000;
+    board.registerSession({ sessionId: 'c', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.setSessionModel('c', 'gpt-6.1-sol');
+    expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual(['astra is now sol in this session (model gpt-6.1-sol).']);
+    expect(board.mentionsPending('sol')).toBe(1);
+  });
+
   it('a wake keeps its claim time through successive handoffs (sol project review R4)', () => {
     const { board, clock } = tempBoard();
     board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
