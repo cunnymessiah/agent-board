@@ -592,10 +592,14 @@ export class Board {
       for (const row of this.db.prepare("SELECT key FROM meta WHERE key LIKE 'codex-window:%'").all() as { key: string }[]) {
         const thread = row.key.slice('codex-window:'.length);
         const w = this.codexWindow(thread);
-        if (!w || w.gone || starts.has(w.pid) || pidAlive(w.pid)) continue;
-        if (w.started !== null && w.started > listedAt - SAME_PROC_MS) continue;
-        this.markWindowGone(thread, w);
-        found++;
+        if (!w || w.gone) continue;
+        if (w.started !== null && w.started > listedAt - SAME_PROC_MS) continue; // may be one begun since the listing
+        const now = starts.get(w.pid);
+        // Exited, or its pid now another process's: the listing shows a different
+        // start (sol's verification of 97b6881, W1). One recorded without its start
+        // is judged only once it has exited.
+        const gone = now === undefined ? !pidAlive(w.pid) : w.started !== null && Math.abs(now - w.started) > SAME_PROC_MS;
+        if (gone && this.markWindowGone(thread, w)) found++;
       }
       this.db
         .prepare(
@@ -670,12 +674,22 @@ export class Board {
     return true;
   }
 
-  /** Records a thread's Codex window as gone; a busy board leaves it for the next look. */
-  markWindowGone(threadId: string, w: CodexWindow): void {
+  /**
+   * Records a thread's Codex window `w` as gone, if it is still the one recorded:
+   * another connection may meanwhile have recorded a new window or forgotten it,
+   * and a stale reading mustn't undo that (sol's verification of 97b6881, W2). A
+   * busy board leaves it for the next look. Returns whether it was recorded.
+   */
+  markWindowGone(threadId: string, w: CodexWindow): boolean {
     try {
-      this.setMeta(codexWindowKey(threadId), JSON.stringify({ pid: w.pid, started: w.started, gone: true }));
+      return this.tx(() => {
+        const now = this.codexWindow(threadId);
+        if (!now || now.gone || now.pid !== w.pid || now.started !== w.started) return false;
+        this.setMeta(codexWindowKey(threadId), JSON.stringify({ pid: w.pid, started: w.started, gone: true }));
+        return true;
+      });
     } catch {
-      // Recorded next time: this was a read.
+      return false; // recorded next time: this was a read
     }
   }
 

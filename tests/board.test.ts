@@ -1167,6 +1167,24 @@ describe('reused pids (process instances)', () => {
     expect(board.codexWindow('t2')).toMatchObject({ gone: true });
   });
 
+  it("a Codex window whose pid another process now holds is gone, and a stale reading never undoes a newer record (sol's verification of 97b6881, W1, W2)", () => {
+    const { board } = tempBoard();
+    const listedAt = Date.now();
+    // W1: the listing shows the window's pid started a minute ago, not when the window did.
+    const was = { pid: other, started: listedAt - hour, gone: false };
+    board.setMeta(codexWindowKey('t'), JSON.stringify({ pid: other, started: was.started }));
+    expect(board.reconcileProcs(new Map([[other, listedAt - 60_000]]), listedAt)).toBe(1);
+    expect(board.codexWindow('t')).toMatchObject({ gone: true });
+    // W2: another connection records the thread's new window, or forgets it, after a reading of the old one.
+    const fresh = { pid: process.pid, started: SELF_STARTED };
+    board.setMeta(codexWindowKey('t'), JSON.stringify(fresh));
+    expect(board.markWindowGone('t', was)).toBe(false);
+    expect(board.codexWindow('t')).toEqual({ ...fresh, gone: false });
+    board.setMeta(codexWindowKey('t'), null);
+    expect(board.markWindowGone('t', was)).toBe(false);
+    expect(board.codexWindow('t')).toBeNull();
+  });
+
   it("a standby entry left by an earlier process with the pid is replaced, and doesn't count that one's sessions (argon's review, R4)", () => {
     const { board } = tempBoard();
     const info = { harness: 'codex', harnessPid: other, cwd: '/repo', since: Date.now() };
