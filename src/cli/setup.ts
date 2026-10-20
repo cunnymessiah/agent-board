@@ -277,13 +277,18 @@ function mergeHooks(existing: Record<string, unknown>, ours: Record<string, Hook
  * Returns the `codex mcp add` command for the MCP server, which lives in the
  * user's Codex config rather than the repo.
  */
-export function installCodex(root: string, entry?: string, record?: string): { files: string[]; mcpCommand: string } {
+export function installCodex(root: string, entry?: string, gitCommonDir: string | null = null, record?: string): { files: string[]; mcpCommand: string } {
   const cli = cliCommand(entry);
   const path = join(root, '.codex', 'hooks.json');
+  const created = !existsSync(path);
   const file = readJson(path);
   const ours = codexHooks(cli);
   file.hooks = mergeHooks(section(file, 'hooks', path), ours, path, cli.args[0], installedHooks(record));
   writeJson(path, file);
+  // It holds this machine's absolute paths, like .mcp.json: keep one we created
+  // out of git; one that existed may hold the team's hooks, so leave it
+  // (deepseek's project review, smaller items).
+  if (created) excludeFromGit(gitCommonDir, '/.codex/hooks.json');
   recordHooks(record, path, ours);
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
@@ -746,7 +751,7 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
     lines.push('Claude Code: restart it in this repo (and approve the board MCP server) to load the hooks.');
   }
   if (which.includes('codex')) {
-    const r = installCodex(dest, entry, hookRecord(room));
+    const r = installCodex(dest, entry, room.gitCommonDir, hookRecord(room));
     for (const f of r.files) lines.push(`Wrote ${f}`);
     if (!codexHasBoard()) lines.push(`Codex: add the board MCP server once (it's per user, not per repo):\n  ${r.mcpCommand}`);
     lines.push('Codex: restart it in this repo and trust the board hooks once with /hooks.');

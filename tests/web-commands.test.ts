@@ -359,7 +359,7 @@ describe('the setup check: what board init would update', () => {
     const env = { DSH_HOME: root, PI_CODING_AGENT_DIR: root }; // no machine-wide dsh or Pi here
     expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([]); // nothing set up
     installClaude(root, CLI_ENTRY, null, hookRecord(board.room));
-    installCodex(root, CLI_ENTRY, hookRecord(board.room));
+    installCodex(root, CLI_ENTRY, null, hookRecord(board.room));
     expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([]);
 
     // A hook's timeout changed, one removed, the skill an old copy, the block reworded.
@@ -385,7 +385,7 @@ describe('the setup check: what board init would update', () => {
 
     // Another checkout of the board, or another Node, isn't a stale setup.
     installClaude(root, CLI_ENTRY, null, hookRecord(board.room));
-    installCodex(root, CLI_ENTRY, hookRecord(board.room));
+    installCodex(root, CLI_ENTRY, null, hookRecord(board.room));
     const other = join(tempDir(), 'src', 'cli', 'index.ts');
     expect(staleSetup(board.room, root, other, env)).toEqual([]);
     expect(setupLine([])).toBe('matches what board init writes');

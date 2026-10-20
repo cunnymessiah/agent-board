@@ -1559,7 +1559,7 @@ ${SPRITE}
     if (!m) return commandSuggest(typed);
     const q = m[2].toLowerCase();
     const handles = state.members.filter((x) => x.kind !== 'human').map((x) => [x.handle, STATUS[x.status] || x.status]);
-    handles.push(['all', 'everyone online']);
+    handles.push(['all', 'everyone online in this channel']);
     options = handles.filter(([h]) => h.startsWith(q));
     sel = Math.min(sel, Math.max(options.length - 1, 0));
     suggest.replaceChildren(node('h2', '', 'Members'));
