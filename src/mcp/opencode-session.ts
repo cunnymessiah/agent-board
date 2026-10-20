@@ -191,7 +191,13 @@ export class OpencodeSync {
    * can't be told: the service isn't told of it. Returns whether to go on.
    */
   private async checkWindows(): Promise<boolean> {
-    if (Date.now() - this.windowsCheckedAt >= this.windowCheckMs) {
+    const mine = () =>
+      this.board.sessions().filter((r) => r.harness === HARNESS && r.cwd && samePath(r.cwd, this.directory) && this.board.linkedTo(r, this.mcpPid));
+    // A session live again while no window was seen (one used in a window opened
+    // since) means look now, not at the next check: it would be taken offline
+    // again on stale news (argon's review of 08e6baf..cbdea12, R1).
+    const contradicted = this.windowsOpen === false && mine().some((r) => this.board.isLive(r));
+    if (contradicted || Date.now() - this.windowsCheckedAt >= this.windowCheckMs) {
       this.windowsCheckedAt = Date.now();
       try {
         this.windowsOpen = (await this.windows()).length > 0;
@@ -199,8 +205,6 @@ export class OpencodeSync {
         this.log(`opencode: listing windows failed: ${(e as Error).message}`);
       }
     }
-    const mine = () =>
-      this.board.sessions().filter((r) => r.harness === HARNESS && r.cwd && samePath(r.cwd, this.directory) && this.board.linkedTo(r, this.mcpPid));
     if (this.windowsOpen === false) {
       for (const r of mine()) {
         if (!this.board.isLive(r)) continue;
@@ -211,13 +215,15 @@ export class OpencodeSync {
       return false;
     }
     if (this.windowsOpen && this.closedWithWindows.size) {
-      for (const r of mine()) {
-        // Only from the service still running: one from before it restarted rejoins when used (sol's review of 2579383, O1).
-        if (!this.closedWithWindows.has(r.session_id) || r.state !== 'offline' || !this.sameService(r)) continue;
-        this.board.setSessionState(r.session_id, 'idle');
-        this.board.settleHandle(r.session_id);
-        this.log(`opencode: a window opened; @${r.handle} session ${r.session_id} back`);
-      }
+      // Only from the service still running: one from before it restarted rejoins when used (sol's review of 2579383, O1).
+      const back = mine().filter((r) => this.closedWithWindows.has(r.session_id) && r.state === 'offline' && this.sameService(r));
+      // All back before any settles: one settling first would take the handle
+      // of one still offline, glm-2 taking glm (argon's review of 08e6baf..cbdea12, R2).
+      this.board.tx(() => {
+        for (const r of back) this.board.setSessionState(r.session_id, 'idle');
+        for (const r of back) this.board.settleHandle(r.session_id);
+      });
+      for (const r of back) this.log(`opencode: a window opened; @${r.handle} session ${r.session_id} back`);
       this.closedWithWindows.clear();
     }
     return true;

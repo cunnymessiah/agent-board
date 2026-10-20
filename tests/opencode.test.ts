@@ -382,6 +382,43 @@ describe('OpenCode windows (the user, live)', () => {
     expect(oc.prompts.map((p) => p.id)).toEqual(['ses_1']);
   });
 
+  it("a session used in a window opened since the last check isn't taken offline on stale news (argon's review, R1)", async () => {
+    const { board } = tempBoard();
+    const oc = new FakeOpencode();
+    let open: number[] = [];
+    const sync = new OpencodeSync(board, oc, DIR, oc.t, { windows: async () => open, windowCheckMs: 15_000 });
+    oc.session('ses_1', 'glm-5.3');
+    await sync.tick(); // no window: nothing joins
+    open = [4242]; // a window opens, and the session calls a board tool before the next check is due
+    await identifyCall(board, oc, 'ses_1');
+    await sync.tick();
+    expect(board.isLive(board.session('ses_1')!)).toBe(true);
+  });
+
+  it("a window reopening brings sessions back before settling handles, so each keeps its own (argon's review, R2)", async () => {
+    const { board } = tempBoard();
+    const oc = new FakeOpencode();
+    let open: number[] = [4242];
+    const sync = new OpencodeSync(board, oc, DIR, oc.t, { windows: async () => open, windowCheckMs: 0 });
+    oc.session('ses_b', 'glm-5.3');
+    oc.use('ses_b', 'first');
+    oc.running.add('ses_b');
+    await sync.tick();
+    oc.session('ses_a', 'glm-5.3');
+    oc.use('ses_a', 'second');
+    oc.running.add('ses_a');
+    await sync.tick();
+    const handles = () => Object.fromEntries(['ses_a', 'ses_b'].map((id) => [id, board.session(id)!.handle]));
+    const before = handles(); // both running, so neither replaces the other
+    // The one on glm started later (resumed, say), so it comes after glm-2 in order.
+    board.db.prepare("UPDATE sessions SET started = started + 60000 WHERE session_id = 'ses_b'").run();
+    open = [];
+    await sync.tick();
+    open = [4243];
+    await sync.tick();
+    expect(handles()).toEqual(before);
+  });
+
   it("keeps the sessions as they are when the windows can't be listed", async () => {
     const { board } = tempBoard();
     const oc = new FakeOpencode();
