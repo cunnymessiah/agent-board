@@ -273,6 +273,17 @@ describe("board doctor verifies the wiring, not its look (sol's review of 107180
     writeFileSync(path, JSON.stringify(settings));
     text = await doctorReport(board);
     expect(text).toMatch(/Stop has no wake watcher; PreToolUse runs it for a matcher other than mcp__board__\.\*/);
+
+    // The real CLI's path, launched by something else (sol's review of 105eb8a, D1b).
+    const echoed = JSON.parse(readFileSync(path, 'utf8'));
+    for (const groups of Object.values(echoed.hooks) as any[]) for (const g of groups) for (const h of g.hooks) h.command = h.command.replace(/^\S+/, 'echo');
+    writeFileSync(path, JSON.stringify(echoed));
+    const mcp = JSON.parse(readFileSync(join(root, '.mcp.json'), 'utf8'));
+    mcp.mcpServers.board.command = 'echo';
+    writeFileSync(join(root, '.mcp.json'), JSON.stringify(mcp));
+    text = await doctorReport(board);
+    expect(text).toMatch(/FIX: the board MCP server in .*\.mcp\.json doesn't run the board CLI with Node/);
+    expect(text).toMatch(/FIX: no board hooks; rerun board init --claude\./);
   });
 
   it("D2: a Codex version check that can't run is a failure to fix", async () => {

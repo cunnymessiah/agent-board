@@ -610,6 +610,21 @@ describe('board init --claude', () => {
     const commands = Object.values(settings.hooks).flatMap((groups: any) => groups.flatMap((g: any) => g.hooks.map((h: any) => h.command)));
     expect(commands.filter((c: string) => c.includes('/old/'))).toEqual([]);
     expect(settings.hooks.Stop.flatMap((g: any) => g.hooks.map((h: any) => h.command))).toEqual([...mine, expect.stringMatching(/new\/src\/cli\/index\.ts" hook stop$/), expect.stringMatching(/hook watch$/)]);
+    // The project moved whole, board folder and all: the record still names its hooks (sol's review of 105eb8a, H2).
+    const moved = tempDir();
+    mkdirSync(join(moved, '.claude'));
+    mkdirSync(join(moved, '.board'));
+    const movedRecord = join(moved, '.board', 'installed-hooks.json');
+    const keyed = JSON.parse(readFileSync(record, 'utf8'));
+    const key = Object.keys(keyed)[0];
+    expect(key).not.toMatch(/^[a-z]:|^\//i); // relative to the board's folder
+    // Same layout as before the move: config at <project>/.claude, record at <project>/.board.
+    writeFileSync(movedRecord, JSON.stringify({ '../.claude/settings.local.json': keyed[key] }));
+    writeFileSync(join(moved, '.claude', 'settings.local.json'), readFileSync(join(root, '.claude', 'settings.local.json')));
+    installClaude(moved, join(tempDir(), 'relocated', 'src', 'cli', 'index.ts'), null, movedRecord);
+    const after = readFileSync(join(moved, '.claude', 'settings.local.json'), 'utf8');
+    expect(after).not.toContain('/new/src/cli/index.ts');
+    expect(after).toContain('/relocated/src/cli/index.ts');
     // Without a record (an install from before it), a gone CLI's hooks stay: board doctor names them.
     installClaude(root, join(tempDir(), 'newer', 'src', 'cli', 'index.ts'));
     expect(readFileSync(join(root, '.claude', 'settings.local.json'), 'utf8')).toContain('/new/src/cli/index.ts');

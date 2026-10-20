@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { assertSafeCodexCommand } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
-import { boardHookPath, codexHasBoard, dshHome, hookRecord, installedHooks, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
+import { boardHookPath, codexHasBoard, dshHome, hookRecord, installedHooks, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
 
 /**
  * `codex app-server daemon version`, or null when it can't be read. Asynchronous,
@@ -195,6 +195,8 @@ function hookCheck(path: string, expected: Record<string, HookSpec>, flag: strin
 /** What's wrong with a board MCP server entry, given as its program and arguments; null when it runs the board's `mcp` command from a CLI that exists (D1). */
 function mcpProblem(command: unknown, args: unknown): string | null {
   if (typeof command !== 'string' || !command || !Array.isArray(args)) return "isn't a command with its arguments";
+  // Run by Node, not a command that only names the CLI (sol's review of 105eb8a, D1b).
+  if (!isNode(command)) return "doesn't run the board CLI with Node";
   const i = args.findIndex((a) => typeof a === 'string' && /[\/]cli[\/]index\.[jt]s$/.test(a));
   if (i < 0 || args[i + 1] !== 'mcp') return "doesn't run the board CLI's mcp command";
   return existsSync(args[i]) ? null : `runs ${args[i]}, which doesn't exist`;

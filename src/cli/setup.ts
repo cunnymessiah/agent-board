@@ -1,6 +1,6 @@
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BoardError, type Room, excludeFromGit } from '../core/index.ts';
 
@@ -152,7 +152,8 @@ const HOOK_EVENTS = ['session-start', 'prompt-submit', 'stop', 'model-switch', '
  */
 export function runsBoard(c: string, known: ReadonlySet<string> = new Set(), entry?: string): boolean {
   if (known.has(c)) return true;
-  if (/(^|[\s"'/\\])(agent-)?board(\.cmd|\.exe)?["']?\s+hook\s/.test(c)) return true;
+  // Launched as the board's: its bin, not a command that only names it (`echo board hook stop`).
+  if (/^(npx\s+)?("?)([^"\s]*[\\/])?(agent-)?board(\.cmd|\.exe)?\2\s+hook\s/i.test(c.trim())) return true;
   const path = boardHookPath(c);
   if (!path) return false;
   if (path === entry) return true;
@@ -180,10 +181,19 @@ export function hookRecord(room: Room): string {
   return join(room.dir, 'installed-hooks.json');
 }
 
+/**
+ * A config file's key in the record: its path from the board's folder, so a
+ * project moved whole (board, configs and checkout) still finds its hooks
+ * (sol's review of 105eb8a, H2).
+ */
+function recordKey(record: string, config: string): string {
+  return relative(dirname(record), resolve(config)).replace(/\\/g, '/');
+}
+
 export function installedHooks(record: string | undefined, config: string): Set<string> {
   if (!record) return new Set();
   try {
-    const list = JSON.parse(readFileSync(record, 'utf8'))[resolve(config)];
+    const list = JSON.parse(readFileSync(record, 'utf8'))[recordKey(record, config)];
     return new Set(Array.isArray(list) ? list.filter((c): c is string => typeof c === 'string') : []);
   } catch {
     return new Set();
@@ -200,13 +210,24 @@ function recordHooks(record: string | undefined, config: string, hooks: Record<s
     // None yet, or unreadable: start it again.
   }
   const commands = Object.values(hooks).flatMap((g) => g.hooks.map((h) => h.command)).filter((c): c is string => typeof c === 'string');
-  all[resolve(config)] = [...new Set(commands)];
+  all[recordKey(record, config)] = [...new Set(commands)];
   writeJson(record, all);
 }
 
-/** The CLI a hook command runs, by its quoted path, when it runs one at `.../cli/index.ts` or `.js`. */
+/**
+ * The CLI a hook command runs, when Node runs one at `.../cli/index.ts` or `.js`
+ * as `board init` writes it: `<node> "<path>" hook ...`, Node by name or path.
+ * A path in any other command (`echo "<path>" hook stop`) launches nothing
+ * (sol's review of 105eb8a, D1b).
+ */
 export function boardHookPath(command: string): string | null {
-  return /"([^"]+[\\/]cli[\\/]index\.(?:ts|js))"/.exec(command)?.[1].replace(/\\/g, '/') ?? null;
+  const m = /^(?:"(?:[^"]*[\\/])?node(?:\.exe)?"|(?:[^"\s]*[\\/])?node(?:\.exe)?)\s+"([^"]+[\\/]cli[\\/]index\.(?:ts|js))"\s+hook\s/i.exec(command.trim());
+  return m ? m[1].replace(/\\/g, '/') : null;
+}
+
+/** Whether a program is Node, by name or path. */
+export function isNode(program: unknown): boolean {
+  return typeof program === 'string' && /(^|[\\/])node(\.exe)?$/i.test(program);
 }
 
 function mergeHooks(existing: Record<string, unknown>, ours: Record<string, HookGroup>, path: string, entry: string, known: ReadonlySet<string>): Record<string, HookGroup[]> {
