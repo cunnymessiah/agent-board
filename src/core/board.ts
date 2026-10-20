@@ -70,6 +70,8 @@ export interface SessionRow {
   harness_proc?: string | null;
   /** 1 when the handle was given explicitly (BOARD_AGENT), not taken from the model. */
   pinned?: number;
+  /** When the session first registered; `started` moves on every resume. */
+  joined?: number | null;
 }
 
 export interface ChannelRow {
@@ -742,7 +744,7 @@ export class Board {
       const base = this.handleMap.handleFor(s.model);
       const shared = this.heldByOther(s.handle, sessionId);
       if (this.isNumberedHandle(s.handle) && !this.heldByOther(base, sessionId)) {
-        const used = (!shared && this.mentionsPending(s.handle) > 0) || this.usedSince(s.handle, s.started);
+        const used = (!shared && this.mentionsPending(s.handle) > 0) || this.usedSince(s.handle, s.joined ?? s.started);
         if (shared) this.startInbox(base);
         this.db.prepare('UPDATE sessions SET handle = ?, updated = ? WHERE session_id = ?').run(base, this.now(), sessionId);
         if (!shared) this.moveInbox(s.handle, base);
@@ -820,8 +822,8 @@ export class Board {
       const keepMcp = !input.mcpPid && !!existing && this.mcpAlive(existing);
       this.db
         .prepare(
-          `INSERT INTO sessions (session_id, handle, harness, model, state, cwd, harness_pid, mcp_pid, started, updated, provider, harness_proc, mcp_proc, pinned)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO sessions (session_id, handle, harness, model, state, cwd, harness_pid, mcp_pid, started, updated, provider, harness_proc, mcp_proc, pinned, joined)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(session_id) DO UPDATE SET
              harness = excluded.harness,
              model = COALESCE(excluded.model, sessions.model),
@@ -850,6 +852,7 @@ export class Board {
           keepMcp ? (existing!.mcp_proc ?? null) : procOf(input.mcpPid),
           // Only a new session's: an existing one keeps what it was given (see setSessionModel).
           input.handle ? 1 : 0,
+          t, // joined: kept by an existing row (not in the update)
         );
       // A resumed session's handle may have been taken, or a base one freed
       // (argon's review #2), and so may a live one's that registers again: a
@@ -1036,15 +1039,15 @@ export class Board {
       // included: a new Pi session on argon switching to fable before its first
       // message took the inbox of the argon session it would resume (argon's review of bbe7676, R2).
       const others = this.sessions().some((o) => o.session_id !== sessionId && o.handle === s.handle);
-      const read = !!this.db.prepare('SELECT 1 FROM receipts WHERE handle = ? AND read_at >= ? LIMIT 1').get(s.handle, s.started);
-      const moving = next !== s.handle && !this.heldByOther(s.handle, sessionId) && (!others || read || this.usedSince(s.handle, s.started));
+      const read = !!this.db.prepare('SELECT 1 FROM receipts WHERE handle = ? AND read_at >= ? LIMIT 1').get(s.handle, s.joined ?? s.started);
+      const moving = next !== s.handle && !this.heldByOther(s.handle, sessionId) && (!others || read || this.usedSince(s.handle, s.joined ?? s.started));
       // A new handle whose inbox doesn't come from this one starts at the latest
       // message, as on registering; done before this session holds it, since
       // startInbox leaves a handle with a session alone.
       if (next !== s.handle && !moving) this.startInbox(next);
       this.db.prepare('UPDATE sessions SET model = ?, handle = ?, updated = ? WHERE session_id = ?').run(id, next, this.now(), sessionId);
       if (next === s.handle) return { handle: next, previous: null };
-      const used = (moving && this.mentionsPending(s.handle) > 0) || this.usedSince(s.handle, s.started);
+      const used = (moving && this.mentionsPending(s.handle) > 0) || this.usedSince(s.handle, s.joined ?? s.started);
       if (moving) this.moveInbox(s.handle, next);
       if (used) this.system(`${s.handle} is now ${next} in this session (model ${id}).`);
       return { handle: next, previous: s.handle };

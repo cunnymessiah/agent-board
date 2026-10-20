@@ -172,4 +172,11 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
   `,
+  // v13: when a session first registered. `started` moves on every resume, so
+  // "used this handle since it started" missed a resumed session's earlier
+  // posts and a model switch went unannounced (the user, live).
+  `
+  ALTER TABLE sessions ADD COLUMN joined INTEGER;
+  UPDATE sessions SET joined = started;
+  `,
 ];

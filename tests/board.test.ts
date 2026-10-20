@@ -681,6 +681,19 @@ describe('numbered handles are temporary', () => {
     expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual([`fable is now ${before} in this session (model gemini-3-pro).`]);
   });
 
+  it('is announced for a resumed session that used the handle before it was resumed (the user, live)', () => {
+    const { board, clock } = tempBoard();
+    board.registerSession({ sessionId: 'c', harness: 'codex', model: 'gpt-6.1-sol', mcpPid: process.pid, state: 'idle' });
+    clock.t += 1000;
+    board.post({ author: 'sol', body: 'review done' });
+    board.setSessionState('c', 'offline'); // the window closed
+    clock.t += 60_000;
+    board.restartSession('c', null); // resumed: started moves, joined doesn't
+    board.setSessionState('c', 'idle');
+    board.setSessionModel('c', 'gpt-6-astra');
+    expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual(['sol is now astra in this session (model gpt-6-astra).']);
+  });
+
   it("is announced when unread mentions sent before the session started move with it (argon's review of ee2abfc)", () => {
     const { board, clock } = tempBoard();
     board.post({ author: 'user', body: '@astra for whoever comes next' });
