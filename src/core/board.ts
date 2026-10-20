@@ -618,7 +618,7 @@ export class Board {
       const keepMcp = before && this.mcpAlive(before) ? 1 : 0;
       this.db
         .prepare(
-          `UPDATE sessions SET harness_pid = ?, harness_proc = ?, mcp_pid = CASE WHEN ? THEN mcp_pid END, mcp_proc = CASE WHEN ? THEN mcp_proc END,
+          `UPDATE sessions SET joined = COALESCE(joined, started), harness_pid = ?, harness_proc = ?, mcp_pid = CASE WHEN ? THEN mcp_pid END, mcp_proc = CASE WHEN ? THEN mcp_proc END,
              started = ?, updated = ? WHERE session_id = ?`,
         )
         .run(harnessPid, procOf(harnessPid, harnessStarted), keepMcp, keepMcp, now, now, sessionId);
@@ -836,6 +836,7 @@ export class Board {
              harness_pid = COALESCE(excluded.harness_pid, sessions.harness_pid),
              mcp_pid = excluded.mcp_pid,
              mcp_proc = excluded.mcp_proc,
+             joined = COALESCE(sessions.joined, sessions.started),
              updated = excluded.updated`,
         )
         .run(
@@ -1046,9 +1047,10 @@ export class Board {
       // handle leaves the inbox to another session holding it, an offline one
       // included: a new Pi session on argon switching to fable before its first
       // message took the inbox of the argon session it would resume (argon's review of bbe7676, R2).
+      // A known one takes it back too: a mention it brought to astra goes back to sol with it (sol's review of e92f55a, N1).
       const others = this.sessions().some((o) => o.session_id !== sessionId && o.handle === s.handle);
       const read = !!this.db.prepare('SELECT 1 FROM receipts WHERE handle = ? AND read_at >= ? LIMIT 1').get(s.handle, s.joined ?? s.started);
-      const moving = next !== s.handle && !this.heldByOther(s.handle, sessionId) && (!others || read || this.usedSince(s.handle, s.joined ?? s.started));
+      const moving = next !== s.handle && !this.heldByOther(s.handle, sessionId) && (!others || read || !!s.known || this.usedSince(s.handle, s.joined ?? s.started));
       // A new handle whose inbox doesn't come from this one starts at the latest
       // message, as on registering; done before this session holds it, since
       // startInbox leaves a handle with a session alone.

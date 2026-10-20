@@ -392,6 +392,37 @@ describe('OpenCode windows (the user, live)', () => {
     expect(board.isLive(board.session('ses_1')!)).toBe(true);
   });
 
+  it("a window reopening after the service restarted doesn't bring back the old service's sessions unused (sol's review of 2579383, O1)", async () => {
+    const { board } = tempBoard();
+    const oc = new FakeOpencode();
+    oc.pid = process.ppid; // the first service
+    let open: number[] = [4242];
+    const sync = new OpencodeSync(board, oc, DIR, oc.t, { windows: async () => open, windowCheckMs: 0 });
+    oc.session('ses_1', 'glm-5.3');
+    oc.use('ses_1', 'hi');
+    await sync.tick();
+    open = [];
+    await sync.tick();
+    board.post({ author: 'user', body: '@glm for the old service' });
+    const next = new FakeOpencode(); // OpenCode's service restarted
+    next.sessions = oc.sessions;
+    sync.useApi(next);
+    open = [4243];
+    await sync.tick();
+    expect(board.session('ses_1')!.state).toBe('offline');
+    expect(next.prompts).toEqual([]);
+  });
+
+  it("a service whose pid an earlier, gone service had isn't taken for that one (sol's review of 2579383, O2)", async () => {
+    const { board, oc, sync } = setup();
+    board.registerSession({ sessionId: 'ses_old', harness: 'opencode', model: 'glm-5.3', cwd: DIR, harnessPid: oc.pid, mcpPid: dead, state: 'idle' });
+    board.db.prepare("UPDATE sessions SET harness_proc = ? WHERE session_id = 'ses_old'").run(`${oc.pid}@${Date.now() - 3600_000}`);
+    board.reconcileProcs(new Map([[oc.pid, Date.now() - 60_000]]), Date.now()); // that service is gone; its pid lives on
+    oc.session('ses_old', 'glm-5.3', { updated: 5 });
+    await sync.tick();
+    expect(board.isLive(board.session('ses_old')!)).toBe(false);
+  });
+
   it("doesn't bring back, unused, a session an earlier OpenCode service left behind (the user, live)", async () => {
     const { board, oc, sync } = setup();
     // A week-old row from another service, still marked idle.

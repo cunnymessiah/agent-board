@@ -212,7 +212,8 @@ export class OpencodeSync {
     }
     if (this.windowsOpen && this.closedWithWindows.size) {
       for (const r of mine()) {
-        if (!this.closedWithWindows.has(r.session_id) || r.state !== 'offline') continue;
+        // Only from the service still running: one from before it restarted rejoins when used (sol's review of 2579383, O1).
+        if (!this.closedWithWindows.has(r.session_id) || r.state !== 'offline' || !this.sameService(r)) continue;
         this.board.setSessionState(r.session_id, 'idle');
         this.board.settleHandle(r.session_id);
         this.log(`opencode: a window opened; @${r.handle} session ${r.session_id} back`);
@@ -220,6 +221,14 @@ export class OpencodeSync {
       this.closedWithWindows.clear();
     }
     return true;
+  }
+
+  /**
+   * Whether a session was last served by the OpenCode service running now: its
+   * pid, and not an earlier service whose pid this one reused (sol's review of 2579383, O2).
+   */
+  private sameService(r: SessionRow): boolean {
+    return r.harness_pid === this.api.pid && this.board.harnessAlive(r);
   }
 
   async tick(): Promise<void> {
@@ -253,7 +262,7 @@ export class OpencodeSync {
     // used again. One that lost its board connection rejoins this one at once,
     // but only from this same service: one left from an earlier service (glm and
     // kimi, a week old) came back with no one using it (the user, live).
-    if (!used && (!known || known.state === 'offline' || known.harness_pid !== this.api.pid)) return;
+    if (!used && (!known || known.state === 'offline' || !this.sameService(known))) return;
     const keep = (peerId: string) => {
       const peer = byId.get(peerId);
       return active.has(peerId) || (!!peer && activity(peer) > activity(s));

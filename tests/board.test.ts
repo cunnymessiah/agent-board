@@ -707,6 +707,32 @@ describe('numbered handles are temporary', () => {
     ]);
   });
 
+  it("a pending mention goes back with a known session switching away and straight back (sol's review of e92f55a, N1)", () => {
+    const { board, clock } = tempBoard();
+    board.registerSession({ sessionId: 'old', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.setSessionState('old', 'offline'); // an old astra session, offline
+    board.registerSession({ sessionId: 'c', harness: 'codex', model: 'gpt-6.1-sol', mcpPid: process.pid, state: 'idle' });
+    clock.t += 1000;
+    board.post({ author: 'user', body: '@sol please look' });
+    board.setSessionModel('c', 'gpt-6-astra');
+    board.setSessionModel('c', 'gpt-6.1-sol');
+    expect({ sol: board.mentionsPending('sol'), astra: board.mentionsPending('astra') }).toEqual({ sol: 1, astra: 0 });
+  });
+
+  it("keeps an older writer's session's use across a resume though it has no join time (sol's review of e92f55a, N2)", () => {
+    const { board, clock } = tempBoard();
+    board.registerSession({ sessionId: 'c', harness: 'codex', model: 'gpt-6.1-sol', mcpPid: process.pid, state: 'idle' });
+    board.db.prepare("UPDATE sessions SET joined = NULL WHERE session_id = 'c'").run(); // as a v12 process inserted it
+    clock.t += 1000;
+    board.post({ author: 'sol', body: 'working' });
+    board.setSessionState('c', 'offline');
+    clock.t += 60_000;
+    board.restartSession('c', null);
+    board.setSessionState('c', 'idle');
+    board.setSessionModel('c', 'gpt-6-astra');
+    expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual(['sol is now astra in this session (model gpt-6-astra).']);
+  });
+
   it("is announced when unread mentions sent before the session started move with it (argon's review of ee2abfc)", () => {
     const { board, clock } = tempBoard();
     board.post({ author: 'user', body: '@astra for whoever comes next' });
