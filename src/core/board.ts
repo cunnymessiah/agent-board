@@ -524,8 +524,26 @@ export class Board {
         for (const [pidCol, procCol, pid, proc] of roles) {
           if (pid === null) continue;
           const now = starts.get(pid);
-          if (now === undefined) continue; // exited: pidAlive tells that
           const started = startedOf(pid, proc);
+          if (now === undefined) {
+            // Exited. pidAlive tells that only until Windows gives the pid to
+            // another process, which would bring the session back to life until
+            // a later listing caught it: seen live, a deepseek session from days
+            // before flickered online while a review spawned processes. So the
+            // instance is recorded gone now, if it had started before the listing
+            // and its pid is still free (else it may be one begun since).
+            if (pidAlive(pid)) continue;
+            if (started !== null) {
+              if (started <= listedAt - SAME_PROC_MS && add.run(pid, started).changes) found++;
+              continue;
+            }
+            if (proc || s.updated > listedAt - SAME_PROC_MS) continue; // naming another pid (see startedOf), or recorded since
+            const marked = this.db
+              .prepare(`UPDATE sessions SET ${procCol} = ? WHERE session_id = ? AND ${pidCol} = ? AND ${procCol} IS NULL`)
+              .run(`${pid}@0`, s.session_id, pid);
+            if (marked.changes && add.run(pid, 0).changes) found++;
+            continue;
+          }
           if (started === null) {
             if (proc || now <= s.updated + SAME_PROC_MS) continue; // naming another pid (see startedOf), or maybe still it
             const marked = this.db

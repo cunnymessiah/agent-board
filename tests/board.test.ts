@@ -1126,6 +1126,28 @@ describe('reused pids (process instances)', () => {
     expect(board.isLive(board.session('oc')!)).toBe(true);
   });
 
+  it('an exited process is recorded gone, so a later one given its pid brings nothing back (a deepseek session flickered online)', () => {
+    const { board } = tempBoard();
+    const dead = 2 ** 22 + 19; // no process has it
+    const listedAt = Date.now();
+    const starts = new Map([[process.pid, SELF_STARTED]]); // a listing without it
+    // A dsh session from days before, recorded without its instance, left idle.
+    board.registerSession({ sessionId: 'ds', harness: 'dsh', model: 'deepseek-flash', mcpPid: dead, harnessPid: dead, state: 'idle' });
+    board.db.prepare("UPDATE sessions SET mcp_proc = NULL, harness_proc = NULL, updated = ? WHERE session_id = 'ds'").run(listedAt - 3 * 24 * hour);
+    // And one whose instance is known.
+    board.registerSession({ sessionId: 'cx', harness: 'codex', model: 'gpt-6-astra', mcpPid: dead, state: 'idle' });
+    setProc(board, 'cx', 'mcp_proc', dead, listedAt - hour);
+    expect(board.reconcileProcs(starts, listedAt)).toBe(2); // dead@0 (both of ds's roles) and dead@<start>
+    expect(board.session('ds')).toMatchObject({ mcp_proc: `${dead}@0`, harness_proc: `${dead}@0` });
+    const gone = board.db.prepare('SELECT pid, started FROM gone_procs ORDER BY started').all();
+    expect(gone).toEqual([{ pid: dead, started: 0 }, { pid: dead, started: listedAt - hour }]);
+    // One recorded after the listing isn't judged: it may be a process begun since.
+    board.registerSession({ sessionId: 'new', harness: 'dsh', model: 'deepseek-pro', mcpPid: dead + 1, harnessPid: dead + 1, state: 'idle' });
+    board.db.prepare("UPDATE sessions SET mcp_proc = NULL, harness_proc = NULL, updated = ? WHERE session_id = 'new'").run(listedAt + 1000);
+    expect(board.reconcileProcs(starts, listedAt)).toBe(0);
+    expect(board.session('new')).toMatchObject({ mcp_proc: null, harness_proc: null });
+  });
+
   it("a standby entry left by an earlier process with the pid is replaced, and doesn't count that one's sessions (argon's review, R4)", () => {
     const { board } = tempBoard();
     const info = { harness: 'codex', harnessPid: other, cwd: '/repo', since: Date.now() };
