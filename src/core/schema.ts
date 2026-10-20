@@ -179,4 +179,10 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE sessions ADD COLUMN joined INTEGER;
   UPDATE sessions SET joined = started;
   `,
+  // v14: a session whose handle change was announced is known to the room: its
+  // later changes are announced too, sol→astra→sol both ways, though nothing was
+  // posted as astra in between (sol's repro, resume-model-notice-sol-2026-10-21).
+  `
+  ALTER TABLE sessions ADD COLUMN known INTEGER NOT NULL DEFAULT 0;
+  `,
 ];

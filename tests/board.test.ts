@@ -694,6 +694,19 @@ describe('numbered handles are temporary', () => {
     expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual(['sol is now astra in this session (model gpt-6-astra).']);
   });
 
+  it("is announced both ways when a used session switches away and straight back (sol's repro)", () => {
+    const { board, clock } = tempBoard();
+    board.registerSession({ sessionId: 'c', harness: 'codex', model: 'gpt-6.1-sol', mcpPid: process.pid, state: 'idle' });
+    clock.t += 1000;
+    board.post({ author: 'sol', body: 'working' });
+    board.setSessionModel('c', 'gpt-6-astra');
+    board.setSessionModel('c', 'gpt-6.1-sol'); // nothing posted as astra in between
+    expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual([
+      'sol is now astra in this session (model gpt-6-astra).',
+      'astra is now sol in this session (model gpt-6.1-sol).',
+    ]);
+  });
+
   it("is announced when unread mentions sent before the session started move with it (argon's review of ee2abfc)", () => {
     const { board, clock } = tempBoard();
     board.post({ author: 'user', body: '@astra for whoever comes next' });

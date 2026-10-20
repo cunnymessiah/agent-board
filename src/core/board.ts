@@ -72,6 +72,8 @@ export interface SessionRow {
   pinned?: number;
   /** When the session first registered; `started` moves on every resume. */
   joined?: number | null;
+  /** 1 once a handle change of this session was announced: later ones are too. */
+  known?: number;
 }
 
 export interface ChannelRow {
@@ -744,11 +746,11 @@ export class Board {
       const base = this.handleMap.handleFor(s.model);
       const shared = this.heldByOther(s.handle, sessionId);
       if (this.isNumberedHandle(s.handle) && !this.heldByOther(base, sessionId)) {
-        const used = (!shared && this.mentionsPending(s.handle) > 0) || this.usedSince(s.handle, s.joined ?? s.started);
+        const used = !!s.known || (!shared && this.mentionsPending(s.handle) > 0) || this.usedSince(s.handle, s.joined ?? s.started);
         if (shared) this.startInbox(base);
         this.db.prepare('UPDATE sessions SET handle = ?, updated = ? WHERE session_id = ?').run(base, this.now(), sessionId);
         if (!shared) this.moveInbox(s.handle, base);
-        if (used) this.system(`${s.handle} is now ${base} in this session.`);
+        if (used) this.announce(sessionId, `${s.handle} is now ${base} in this session.`);
         return base;
       }
       if (!shared) {
@@ -1006,6 +1008,12 @@ export class Board {
       .get(since, handle, handle);
   }
 
+  /** Announces a session's handle change; the session is known to the room from then on. */
+  private announce(sessionId: string, body: string): void {
+    this.system(body);
+    this.db.prepare('UPDATE sessions SET known = 1 WHERE session_id = ?').run(sessionId);
+  }
+
   /**
    * Pins a session's handle as given by hand (BOARD_AGENT), if the session still
    * holds `handle`. Harnesses call it whenever BOARD_AGENT is set, so a session
@@ -1047,9 +1055,9 @@ export class Board {
       if (next !== s.handle && !moving) this.startInbox(next);
       this.db.prepare('UPDATE sessions SET model = ?, handle = ?, updated = ? WHERE session_id = ?').run(id, next, this.now(), sessionId);
       if (next === s.handle) return { handle: next, previous: null };
-      const used = (moving && this.mentionsPending(s.handle) > 0) || this.usedSince(s.handle, s.joined ?? s.started);
+      const used = !!s.known || (moving && this.mentionsPending(s.handle) > 0) || this.usedSince(s.handle, s.joined ?? s.started);
       if (moving) this.moveInbox(s.handle, next);
-      if (used) this.system(`${s.handle} is now ${next} in this session (model ${id}).`);
+      if (used) this.announce(sessionId, `${s.handle} is now ${next} in this session (model ${id}).`);
       return { handle: next, previous: s.handle };
     });
   }
