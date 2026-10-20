@@ -1,7 +1,7 @@
 import type { Board, PostResult, ReadResult, WhoRow } from './board.ts';
 import { BoardError } from './errors.ts';
 import { describeModel, harnessName, modelMaker } from './profile.ts';
-import { type MessageRow, renderMessage } from './render.ts';
+import { type MessageRow, renderMessage, stamp } from './render.ts';
 
 function ago(ts: number, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - ts) / 1000));
@@ -97,6 +97,16 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     const model = r.model ? ` (${r.model}${maker ? `, ${maker}` : ''})` : '';
     // The human reads in the web view, which marks nothing read: their count would only grow (deepseek's project review #11).
     lines.push(`@${r.handle}${model}: ${status}${r.kind === 'human' ? '' : `; ${r.unread} unread`}`);
+  }
+  const claims = board.claims();
+  if (claims.length) {
+    lines.push('', 'Claims (ask the holder before editing these; board_claim to claim or release):');
+    const groups = new Map<string, typeof claims>();
+    for (const c of claims) groups.set(`${c.handle}\n${c.note ?? ''}`, [...(groups.get(`${c.handle}\n${c.note ?? ''}`) ?? []), c]);
+    for (const g of groups.values()) {
+      const { handle, note, live, since } = g[0];
+      lines.push(`@${handle}${live ? '' : ' (offline: claiming over it takes it)'}: ${g.map((c) => c.path).join(', ')}${note ? ` - ${note}` : ''} (since ${stamp(since)})`);
+    }
   }
   for (const s of board.standby()) {
     lines.push(`${standbyName(s.harness)} open since ${ago(s.since, now)}, waiting for its first prompt (it joins the board then and gets any mentions).`);

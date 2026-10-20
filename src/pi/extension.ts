@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type WakeItem, procOf, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
-import { SUBAGENT_REFUSAL, TOOLS, channelAction, postAction, readAction, whoAction } from '../tools/actions.ts';
+import { SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 
 /**
  * The Agent Board as a Pi extension. Pi runs one session per process and loads
@@ -335,7 +335,7 @@ export function createExtension(config: Config = {}) {
     const result = (text: string) => ({ content: [{ type: 'text' as const, text }], details: undefined });
     const str = (description: string) => ({ type: 'string', description });
     const bool = (description: string) => ({ type: 'boolean', description });
-    const { board_post: post, board_read: read, board_who: who, board_channel: chan } = TOOLS;
+    const { board_post: post, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool } = TOOLS;
 
     pi.registerTool({
       name: 'board_post',
@@ -405,6 +405,27 @@ export function createExtension(config: Config = {}) {
       async execute(_id, params, _signal, _onUpdate, ctx) {
         const { board, handle } = caller(ctx);
         return result(channelAction(board, handle, params as unknown as Parameters<typeof channelAction>[2]));
+      },
+    });
+
+    pi.registerTool({
+      name: 'board_claim',
+      label: claimTool.title,
+      description: claimTool.description,
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['claim', 'release'], description: claimTool.params.action },
+          paths: { type: 'string', maxLength: 1000, description: claimTool.params.paths },
+          note: { type: 'string', maxLength: 200, description: claimTool.params.note },
+          channel: str(claimTool.params.channel),
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      async execute(_id, params, _signal, _onUpdate, ctx) {
+        const { board, handle } = caller(ctx);
+        return result(claimAction(board, handle, params as unknown as Parameters<typeof claimAction>[2]));
       },
     });
   };

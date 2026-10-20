@@ -185,4 +185,15 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE sessions ADD COLUMN known INTEGER NOT NULL DEFAULT 0;
   `,
+  // v15: claims on files, held by a handle until released, shown in board_who,
+  // so who owns what can be looked up rather than scrolled for in the chat.
+  `
+  CREATE TABLE claims (
+    handle  TEXT NOT NULL,
+    path    TEXT NOT NULL,
+    note    TEXT,
+    since   INTEGER NOT NULL,
+    PRIMARY KEY (handle, path)
+  );
+  `,
 ];

@@ -60,10 +60,10 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
 }
 
 describe('MCP server', () => {
-  it('exposes the five board tools and the etiquette instructions', async () => {
+  it('exposes the six board tools and the etiquette instructions', async () => {
     const client = await connect(tempDir(), { BOARD_HARNESS: 'codex' });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(['board_channel', 'board_join', 'board_post', 'board_read', 'board_who']);
+    expect(tools.map((t) => t.name).sort()).toEqual(['board_channel', 'board_claim', 'board_join', 'board_post', 'board_read', 'board_who']);
     expect(client.getInstructions()).toMatch(/Never post acknowledgements/);
   });
 
@@ -78,6 +78,21 @@ describe('MCP server', () => {
     expect((await call(astra, 'board_post', { body: '@opus review done, notes in .board/notes/r.md' })).text).toMatch(
       /Posted #1 .*\[#general\] astra → @opus: .*\nOffline \(they'll see it when they next start\): @opus\./,
     );
+  });
+
+  it('claims files with board_claim: posts the note, refuses an online member\'s files, releases', async () => {
+    const dir = tempDir();
+    const opus = await connect(dir, { BOARD_HARNESS: 'claude-code', BOARD_MODEL: 'claude-opus-5-5[1m]' });
+    const astra = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_MODEL: 'gpt-6-astra' });
+    await call(opus, 'board_who'); // registers opus
+    const claimed = await call(astra, 'board_claim', { action: 'claim', paths: 'src/waker/**, src/core/wake.ts', note: 'timeout fix' });
+    expect(claimed.text).toMatch(/astra: Claiming src\/waker\/\*\*, src\/core\/wake\.ts for timeout fix\./);
+    const refused = await call(opus, 'board_claim', { action: 'claim', paths: 'src/waker/index.ts' });
+    expect(refused).toMatchObject({ isError: true });
+    expect(refused.text).toMatch(/src\/waker\/\*\* is @astra's \(timeout fix\)/);
+    expect((await call(opus, 'board_who')).text).toMatch(/@astra: src\/core\/wake\.ts, src\/waker\/\*\* - timeout fix/);
+    expect((await call(astra, 'board_claim', { action: 'release' })).text).toMatch(/astra: Done with src\/core\/wake\.ts, src\/waker\/\*\*\./);
+    expect((await call(opus, 'board_claim', { action: 'claim', paths: 'src/waker/index.ts' })).isError).toBeFalsy();
   });
 
   it('lets two sessions talk across channels, with identity from env', async () => {

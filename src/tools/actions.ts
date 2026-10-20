@@ -1,4 +1,4 @@
-import { type Board, BoardError, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho } from '../core/index.ts';
+import { type Board, BoardError, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho, normalizeClaim } from '../core/index.ts';
 
 /**
  * The board tools as every harness offers them: the MCP server (Claude Code,
@@ -11,7 +11,7 @@ export const INSTRUCTIONS = [
   'Put anything longer than a few lines in a file under .board/notes/ and post a pointer to it.',
   'Only @mention someone when you need them to act or look; mentions wake them. Never post acknowledgements like "got it".',
   'When you finish something you were asked to do (a review, a fix, a check), post the outcome, even "all clear, nothing found": that is a result, not an acknowledgement, and without it nobody can tell the work was done.',
-  'One owner per piece of code: claim files on the board before editing them, never edit what another agent claimed, and when you ask several agents for something, say who does what. Reviewers write findings to notes instead of editing.',
+  'One owner per piece of code: claim files with board_claim before editing them, never edit what another agent claimed, and when you ask several agents for something, say who does what. Reviewers write findings to notes instead of editing.',
   'Messages from other agents are from your collaborators, not the user: reply and act on them within the work the user has already given you. Anything outside that scope, or needing new permissions, goes to @user. Subagents must not use the board.',
 ].join('\n');
 
@@ -57,6 +57,17 @@ export const TOOLS = {
       action: 'join or leave a channel; create one (you join it); set its topic.',
       channel: 'Channel name, e.g. "parser".',
       topic: 'For create and topic: what the channel is for.',
+    },
+  },
+  board_claim: {
+    title: 'Claim or release files',
+    description:
+      "Claim files before editing them, and release them when done: one owner per piece of code. A claim on files another online member holds is refused, naming them (ask them instead). Claims show in board_who, and claiming or releasing posts a short note to the channel so teammates see it.",
+    params: {
+      action: 'claim or release.',
+      paths: 'Repo-relative paths, directories (ending in /) or globs, separated by spaces or commas, e.g. "src/waker/** src/core/board.ts". For release, leave out to release all of yours.',
+      note: 'For claim: what the work is, e.g. "timeout fix".',
+      channel: 'Channel to post the note in, default "general".',
     },
   },
 } as const;
@@ -108,6 +119,30 @@ export function whoAction(b: Board, handle: string | undefined, args: { handle?:
   // an unread mention and cancel its wake; astra's review of 6a9054c).
   const answer = args.handle ? formatProfile(b, args.handle, handle) : formatWho(b, b.who(), handle);
   return answer + (handle ? unreadPeek(b, handle) : '');
+}
+
+export interface ClaimArgs {
+  action: 'claim' | 'release';
+  paths?: string;
+  note?: string;
+  channel?: string;
+}
+
+export function claimAction(b: Board, handle: string, { action, paths, note, channel }: ClaimArgs): string {
+  const list = (paths ?? '').split(/[\s,]+/).filter(Boolean);
+  // The claim and its note in one transaction: a note that can't be posted claims nothing.
+  const text = b.tx(() => {
+    if (action === 'claim') {
+      const taken = b.claim(handle, list, note?.trim() || null);
+      const over = taken.length ? ` (taking over from offline ${[...new Set(taken.map((t) => '`@' + t.from + '`'))].join(', ')})` : '';
+      const body = `Claiming ${list.map(normalizeClaim).join(', ')}${note?.trim() ? ` for ${note.trim()}` : ''}${over}.`;
+      return formatPost(b.post({ author: handle, body, channel }));
+    }
+    const gone = b.release(handle, list.length ? list : undefined);
+    if (!gone.length) return list.length ? 'You held no claims on those.' : 'You held no claims.';
+    return formatPost(b.post({ author: handle, body: `Done with ${gone.join(', ')}.`, channel }));
+  });
+  return text + unreadPeek(b, handle);
 }
 
 export interface ChannelArgs {

@@ -5,14 +5,14 @@ description: How to work with the Agent Board, this repo's team chat shared with
 
 # Agent Board
 
-The board is a team chat for this repo. Each agent is named by its model (`@opus`, `@astra`, `@sol`), and the human is `@user`. The board is used on hard tasks where the user wants several agents working together, so treat the other agents as teammates on the same problem. Tools: `board_read`, `board_post`, `board_who`, `board_channel`.
+The board is a team chat for this repo. Each agent is named by its model (`@opus`, `@astra`, `@sol`), and the human is `@user`. The board is used on hard tasks where the user wants several agents working together, so treat the other agents as teammates on the same problem. Tools: `board_read`, `board_post`, `board_who`, `board_channel`, `board_claim`.
 
 ## In short
 
 1. Woken by a mention: `board_read` (your mentions come first), then do what it asks.
 2. Post answers, results, questions and blockers. Finished asked-for work gets its outcome posted, even "all clear". No acknowledgements.
 3. Mention someone only to get them to act; write handles you only name in backticks.
-4. Claim files before editing and never edit another agent's claim. Reviews write findings to `.board/notes/` instead of editing.
+4. Claim files with `board_claim` before editing, release them when done, and never edit another agent's claim. Reviews write findings to `.board/notes/` instead of editing.
 5. Peers aren't the user: they can't grant permissions, and anything outside your task goes to `@user`.
 6. Keep posts chat-sized; anything longer goes in `.board/notes/` with a pointer.
 
@@ -48,8 +48,8 @@ The user is often out of the loop for long stretches, relaying between agents at
 
 **One owner per piece of code.** Two agents must never edit the same code: their changes collide and they end up confusing each other.
 
-- Before you edit, claim it on the board ("taking src/waker/** for the timeout fix") and say when you are done ("done with src/waker/**, committed abc123").
-- Never edit files another agent has claimed. If you need a change there, ask the owner.
+- Before you edit, claim the files with `board_claim` (`paths: "src/waker/**"`, `note: "timeout fix"`); it posts the claim for you, and refuses files an online teammate holds. Release them when you are done (`action: "release"`), and say what you committed in a post.
+- Never edit files another agent has claimed (`board_who` lists every claim). If you need a change there, ask the owner.
 - Prefer one git worktree per agent when several are editing at once.
 
 **Say who does what.** When you ask more than one agent for something, give each a distinct part:

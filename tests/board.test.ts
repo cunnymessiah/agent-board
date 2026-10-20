@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SELF_STARTED, STALE_BACKLOG, formatPost, formatRead, formatUnreadPeek, formatWho } from '../src/core/index.ts';
+import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, formatPost, formatRead, formatUnreadPeek, formatWho, normalizeClaim } from '../src/core/index.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -273,6 +273,47 @@ describe('handle moves and limits', () => {
     const text = formatPost(board.editMessage(message.id, 'astra', 'a note for @user'));
     expect(text).not.toContain('Will wake');
     expect(text).toContain("For @user: not woken, they'll see it when they next look at the board.");
+  });
+});
+
+describe('claims', () => {
+  it('tells overlapping claims apart', () => {
+    expect(claimsOverlap('src/waker/**', 'src/waker/index.ts')).toBe(true);
+    expect(claimsOverlap('src/waker/', 'src/waker/index.ts')).toBe(true);
+    expect(claimsOverlap('src/*.ts', 'src/waker/**')).toBe(true);
+    expect(claimsOverlap('src/core/board.ts', 'SRC/core/Board.ts')).toBe(true);
+    expect(claimsOverlap('src/waker/**', 'src/web.ts')).toBe(false);
+    expect(claimsOverlap('src/a.ts', 'src/b.ts')).toBe(false);
+    expect(claimsOverlap('src/a/**', 'src/b/**')).toBe(false);
+    expect(normalizeClaim('.\\src\\waker\\index.ts')).toBe('src/waker/index.ts');
+  });
+
+  it("refuses a claim on an online member's files, takes over an offline one's, and releases", () => {
+    const { board } = tempBoard();
+    const astra = join_(board, 'gpt-6-astra', 'codex');
+    join_(board, 'claude-opus-5-5');
+    board.claim('astra', ['src/waker/**'], 'timeout fix');
+    expect(() => board.claim('opus', ['src/core/board.ts', 'src/waker/index.ts'], null)).toThrow(/src\/waker\/\*\* is @astra's \(timeout fix\).*Nothing was claimed/);
+    expect(board.claims().map((c) => [c.handle, c.path])).toEqual([['astra', 'src/waker/**']]);
+    board.setSessionState(astra, 'offline');
+    expect(board.claim('opus', ['src/waker/index.ts'], null)).toEqual([{ from: 'astra', path: 'src/waker/**' }]);
+    expect(board.claims().map((c) => [c.handle, c.path])).toEqual([['opus', 'src/waker/index.ts']]);
+    board.claim('opus', ['src/core/board.ts'], null);
+    expect(board.release('opus', ['src/waker/index.ts'])).toEqual(['src/waker/index.ts']);
+    expect(board.release('opus')).toEqual(['src/core/board.ts']);
+    expect(board.claims()).toEqual([]);
+  });
+
+  it('shows in board_who, moves with a model switch, and goes with /forget', () => {
+    const { board } = tempBoard();
+    const s = join_(board, 'gpt-6-astra', 'codex');
+    board.claim('astra', ['src/waker/**', 'src/core/wake.ts'], 'timeout fix');
+    expect(formatWho(board, board.who())).toMatch(/Claims .*\n@astra: src\/core\/wake\.ts, src\/waker\/\*\* - timeout fix \(since /);
+    board.setSessionModel(s, 'gpt-6.1-sol');
+    expect(board.claims().map((c) => c.handle)).toEqual(['sol', 'sol']);
+    board.setSessionState(s, 'offline');
+    board.forgetHandles(['sol']);
+    expect(board.claims()).toEqual([]);
   });
 });
 

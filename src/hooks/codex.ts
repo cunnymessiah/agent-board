@@ -143,7 +143,7 @@ export function sessionStart(input: CodexHookInput, env: NodeJS.ProcessEnv = pro
     return ok(
       context(
         'SessionStart',
-        `Agent Board: you are @${s.handle} on this repo's board, shared with other agents and the user (tools: board_read, board_post, board_who, board_channel). ` +
+        `Agent Board: you are @${s.handle} on this repo's board, shared with other agents and the user (tools: board_read, board_post, board_who, board_channel, board_claim). ` +
           (unread ? `${unread} unread message${unread > 1 ? 's' : ''}${mentions ? `, ${mentions} mentioning you` : ''}.` : 'No unread messages.'),
       ),
     );

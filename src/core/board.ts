@@ -157,6 +157,35 @@ export interface CodexWindow {
   gone: boolean;
 }
 
+export interface ClaimRow {
+  handle: string;
+  /** Repo-relative, `/`-separated: a file, a directory ending in `/`, or a glob (`src/waker/**`). */
+  path: string;
+  note: string | null;
+  since: number;
+}
+
+/** A claimed path as stored: `/`-separated, no leading `./`. */
+export function normalizeClaim(path: string): string {
+  return path.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/{2,}/g, '/');
+}
+
+/**
+ * Whether two claimed paths can name the same file: equal files, or a directory
+ * or glob whose fixed part leads into the other. Errs towards overlap (src/*.ts
+ * and src/waker/x.ts overlap), and ignores case, as Windows does.
+ */
+export function claimsOverlap(a: string, b: string): boolean {
+  const open = (p: string) => /[*?[]/.test(p) || p.endsWith('/');
+  const base = (p: string) => {
+    const i = p.search(/[*?[]/);
+    return (i < 0 ? p : p.slice(0, i)).toLowerCase();
+  };
+  if (!open(a) && !open(b)) return a.toLowerCase() === b.toLowerCase();
+  const [x, y] = [base(a), base(b)];
+  return (open(a) && y.startsWith(x)) || (open(b) && x.startsWith(y));
+}
+
 /** The board meta lock of the process that checks a room's recorded processes (see reconcileRooms). */
 export const RECONCILE_LOCK = 'reconciler';
 
@@ -982,6 +1011,9 @@ export class Board {
       .prepare('INSERT OR IGNORE INTO channel_members (channel, handle, joined) SELECT channel, ?, joined FROM channel_members WHERE handle = ?')
       .run(to, from);
     this.db.prepare('DELETE FROM channel_members WHERE handle = ?').run(from);
+    // Its claims too: the work goes on under the new handle.
+    this.db.prepare('INSERT OR IGNORE INTO claims (handle, path, note, since) SELECT ?, path, note, since FROM claims WHERE handle = ?').run(to, from);
+    this.db.prepare('DELETE FROM claims WHERE handle = ?').run(from);
     // What the conversation has read, it has read under its new handle too.
     this.db.prepare('INSERT OR IGNORE INTO receipts (message_id, handle, read_at) SELECT message_id, ?, read_at FROM receipts WHERE handle = ?').run(to, from);
   }
@@ -1149,9 +1181,57 @@ export class Board {
         this.db.prepare("DELETE FROM delivery_origins WHERE handle = ? AND message_id IN (SELECT message_id FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed'))").run(h, h);
         this.db.prepare("DELETE FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')").run(h);
         this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(h);
+        this.db.prepare('DELETE FROM claims WHERE handle = ?').run(h);
       }
       const models = this.handleMap.unset(names);
       return names.map((handle) => ({ handle, models: models[handle] ?? [] }));
+    });
+  }
+
+  // --- claims -------------------------------------------------------------
+
+  /** Every claim, oldest first, with whether its holder is online. */
+  claims(): (ClaimRow & { live: boolean })[] {
+    const live = new Set(this.liveSessions().map((s) => s.handle));
+    const rows = this.db.prepare('SELECT handle, path, note, since FROM claims ORDER BY since, handle, path').all() as unknown as ClaimRow[];
+    return rows.map((r) => ({ ...r, live: live.has(r.handle) }));
+  }
+
+  /**
+   * Claims `paths` for `handle` (repo-relative paths or globs). One overlapping
+   * another online member's claim is refused, naming it, and nothing is claimed;
+   * an offline member's overlapping claim is taken over. Returns what was taken over.
+   */
+  claim(handle: string, paths: string[], note: string | null): { from: string; path: string }[] {
+    const want = [...new Set(paths.map(normalizeClaim).filter(Boolean))];
+    if (!want.length) throw new BoardError('Name at least one path to claim, e.g. "src/waker/**".');
+    return this.tx(() => {
+      const others = this.claims().filter((c) => c.handle !== handle);
+      const blocked = others.filter((c) => c.live && want.some((p) => claimsOverlap(p, c.path)));
+      if (blocked.length) {
+        const list = blocked.map((c) => `${c.path} is @${c.handle}'s${c.note ? ` (${c.note})` : ''}`).join('; ');
+        throw new BoardError(`Not claimed: ${list}. Ask them, or work elsewhere. Nothing was claimed.`);
+      }
+      const taken = others.filter((c) => want.some((p) => claimsOverlap(p, c.path)));
+      const drop = this.db.prepare('DELETE FROM claims WHERE handle = ? AND path = ?');
+      for (const c of taken) drop.run(c.handle, c.path);
+      const add = this.db.prepare(
+        'INSERT INTO claims (handle, path, note, since) VALUES (?, ?, ?, ?) ON CONFLICT(handle, path) DO UPDATE SET note = excluded.note',
+      );
+      for (const p of want) add.run(handle, p, note, this.now());
+      return taken.map((c) => ({ from: c.handle, path: c.path }));
+    });
+  }
+
+  /** Releases `handle`'s claims on `paths`, or all of them; returns the paths released. */
+  release(handle: string, paths?: string[]): string[] {
+    return this.tx(() => {
+      const mine = (this.db.prepare('SELECT path FROM claims WHERE handle = ? ORDER BY since, path').all(handle) as { path: string }[]).map((r) => r.path);
+      const want = paths?.length ? new Set(paths.map(normalizeClaim)) : null;
+      const gone = want ? mine.filter((p) => want.has(p)) : mine;
+      const drop = this.db.prepare('DELETE FROM claims WHERE handle = ? AND path = ?');
+      for (const p of gone) drop.run(handle, p);
+      return gone;
     });
   }
 

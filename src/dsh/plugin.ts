@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type SessionRow, type WakeItem, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
 import { retirePeers } from '../mcp/opencode-session.ts';
-import { SUBAGENT_REFUSAL, TOOLS, channelAction, postAction, readAction, whoAction } from '../tools/actions.ts';
+import { SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 
 /**
  * The Agent Board as a DeepSeek Harness (dsh) plugin. dsh runs every session in
@@ -720,7 +720,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     return a;
   }
 
-  const { board_post: post, board_read: read, board_who: who, board_channel: chan } = TOOLS;
+  const { board_post: post, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool } = TOOLS;
 
   ctx.tools.register({
     name: 'board_post',
@@ -797,6 +797,31 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       if (typeof a.topic === 'string' && a.topic.length > 200) throw new BoardError('topic must be at most 200 characters.');
       const { board, handle } = caller(exec.agent);
       return channelAction(board, handle, a as unknown as Parameters<typeof channelAction>[2]);
+    },
+  });
+
+  ctx.tools.register({
+    name: 'board_claim',
+    description: claimTool.description,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['claim', 'release'], description: claimTool.params.action },
+        paths: { type: 'string', maxLength: 1000, description: claimTool.params.paths },
+        note: { type: 'string', maxLength: 200, description: claimTool.params.note },
+        channel: str(claimTool.params.channel),
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const a = check(args, ['action'], { action: 'string', paths: 'string', note: 'string', channel: 'string' });
+      if (!['claim', 'release'].includes(a.action as string)) throw new BoardError('action must be claim or release.');
+      if (typeof a.note === 'string' && a.note.length > 200) throw new BoardError('note must be at most 200 characters.');
+      if (typeof a.paths === 'string' && a.paths.length > 1000) throw new BoardError('paths must be at most 1000 characters.');
+      const { board, handle } = caller(exec.agent);
+      return claimAction(board, handle, a as unknown as Parameters<typeof claimAction>[2]);
     },
   });
 }

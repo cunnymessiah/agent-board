@@ -6,7 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
 import { Board, BoardError, RECONCILE_LOCK, ancestors, checkModelId, pidAlive, reconcileRooms, resolveRoom, startupCode } from '../core/index.ts';
-import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, postAction, readAction, whoAction } from '../tools/actions.ts';
+import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const VERSION = '0.1.0';
@@ -293,7 +293,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     return { content: [{ type: 'text' as const, text }], isError: true };
   }
 
-  const { board_post: post, board_read: read, board_who: who, board_channel: chan } = TOOLS;
+  const { board_post: post, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool } = TOOLS;
 
   server.registerTool(
     'board_post',
@@ -382,6 +382,28 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       try {
         const { board: b, handle } = await me(extra);
         return ok(channelAction(b, handle, args));
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    'board_claim',
+    {
+      title: claimTool.title,
+      description: claimTool.description,
+      inputSchema: {
+        action: z.enum(['claim', 'release']).describe(claimTool.params.action),
+        paths: z.string().max(1000).optional().describe(claimTool.params.paths),
+        note: z.string().max(200).optional().describe(claimTool.params.note),
+        channel: z.string().optional().describe(claimTool.params.channel),
+      },
+    },
+    async (args, extra) => {
+      try {
+        const { board: b, handle } = await me(extra);
+        return ok(claimAction(b, handle, args));
       } catch (e) {
         return fail(e);
       }
