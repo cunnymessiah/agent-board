@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CodexClient, type CodexThread, type CodexTurn, assertSafeCodexCommand } from '../src/adapters/codex-client.ts';
 import { checkWindow, forgetWindow, recordWindow, windowClosed, windowOf } from '../src/adapters/codex-window.ts';
 import { INSTRUCTION_BLOCK, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
@@ -120,6 +120,20 @@ describe("a thread's Codex window, kept and checked (sonnet review)", () => {
     // An hour later a new server for the thread finds no window near its own start.
     expect(recordWindow(b, 'th-1', at + 3600_000, () => [{ pid: process.pid, started: at - 700 }])).toBe(process.pid);
     expect(windowOf(b, 'th-1')).toBe(process.pid);
+    b.close();
+  });
+
+  it("a kept window whose pid another process now holds gives way to the resume's window (sol's review, R2)", () => {
+    const { open } = setup();
+    const b = open();
+    const at = Date.now();
+    // The old window closed unnoticed and its pid was reused; the thread is resumed in a new window.
+    b.setMeta('codex-window:th-1', JSON.stringify({ pid: process.pid, started: at - 3600_000 }));
+    const windows = () => [{ pid: process.pid, started: at - 60_000 }, { pid: process.ppid, started: at - 500 }];
+    expect(recordWindow(b, 'th-1', at, windows)).toBe(process.ppid);
+    expect(checkWindow(b, 'th-1', windows)).toBe(false);
+    // When the windows can't be listed, a record that may still be open is kept.
+    expect(recordWindow(b, 'th-1', at, () => { throw new Error('no CIM'); })).toBe(process.ppid);
     b.close();
   });
 
@@ -622,6 +636,39 @@ describe('waker', () => {
       ac.abort();
       expect(await run).toBe('aborted');
     } finally {
+      b.close();
+    }
+  });
+
+  it("keeps its lock through a slow batch of thread reads, and starts no turn once it lost it (sol's review, R3)", async () => {
+    const { open, start } = setup();
+    for (let i = 1; i <= 7; i++) start(`th-${i}`);
+    const b = open();
+    const now = vi.spyOn(Date, 'now');
+    let clock = Date.now();
+    now.mockImplementation(() => clock);
+    try {
+      const last = b.session('th-7')!.handle; // read last, after the slow ones
+      b.post({ author: 'user', body: `@${last} over to you` });
+      const codex = new FakeCodex();
+      for (let i = 1; i <= 7; i++) codex.thread(`th-${i}`, 'idle');
+      let reads = 0;
+      let takenOver = false;
+      codex.readThread = async (id: string) => {
+        if (++reads <= 6) {
+          clock += 20_000; // six reads that time out: two minutes in all
+          throw new Error('timed out');
+        }
+        takenOver = !b.lockedByOther('waker', String(process.ppid));
+        b.takeLock('waker', String(process.ppid)); // another supervisor's waker, whether or not it may
+        return codex.threads.get(id)!;
+      };
+      expect(await runWaker(b, codex, { pollMs: 10 })).toBe('superseded');
+      expect(takenOver).toBe(false); // the lock never went stale
+      expect(codex.started).toHaveLength(0);
+      expect(b.claimableCount(last)).toBe(1);
+    } finally {
+      now.mockRestore();
       b.close();
     }
   });

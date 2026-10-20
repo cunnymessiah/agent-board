@@ -427,6 +427,20 @@ describe('an interrupted turn (opus review, P2-4)', () => {
     idle({ session_id: 'sess-1', cwd: dir, hook_event_name: 'Notification' }, env);
     expect(withBoard(board, (b) => b.session('sess-1')!.state)).toBe('idle');
   });
+
+  it("before the session is registered, its watcher still registers it idle and wakes it (sol's review, R1)", async () => {
+    const { dir, env, board } = setup();
+    const transcript = join(dir, 't.jsonl');
+    const input = { session_id: 'late', cwd: dir, transcript_path: transcript };
+    promptSubmit({ ...input, prompt: 'do the thing' }, env); // no model known yet: working is noted
+    // The model only becomes known once the transcript has a response; then Esc.
+    writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n');
+    idle({ ...input, hook_event_name: 'Notification' }, env);
+    withBoard(board, (b) => b.post({ author: 'user', body: '@opus over to you' }));
+    const r = await watch(input, env, { pollMs: 10, maxMs: 2000, registerMs: 0 });
+    expect(r.exitCode).toBe(2);
+    expect(r.stderr).toMatch(/@opus: new mention from the user/);
+  });
 });
 
 describe('board init --claude', () => {

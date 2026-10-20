@@ -1,4 +1,4 @@
-import { type Board, type StartedProc, codexWindowKey, codexWindows, pidAlive } from '../core/index.ts';
+import { type Board, type CodexWindow, type StartedProc, codexWindowKey, codexWindows, pidAlive } from '../core/index.ts';
 
 /**
  * Which Codex window (the TUI client process) a thread was opened in, so the
@@ -23,18 +23,21 @@ const SAME_START_MS = 2000;
  * Records the window a thread was opened in: the one Codex window started in
  * the moments before this board server. Only for a server that found its thread
  * as it started (a fresh launch or a resume). A recorded window still open is
- * kept: a replaced board server finds none near its own start (sonnet review).
- * Returns the recorded pid, or null.
+ * kept: a replaced board server finds none near its own start (sonnet review),
+ * but only while its pid is still that window, not a process that reused it
+ * (sol's review, R2). Returns the recorded pid, or null.
  */
 export function recordWindow(board: Board, threadId: string, serverStarted: number, windows: () => StartedProc[] = codexWindows): number | null {
   const known = board.codexWindow(threadId);
-  if (known && !board.codexWindowClosed(threadId)) return known.pid;
-  let found: StartedProc[];
+  const open = known && !board.codexWindowClosed(threadId) ? known : null;
+  let list: StartedProc[];
   try {
-    found = windows().filter((w) => w.started <= serverStarted + 1000 && w.started >= serverStarted - WINDOW_LEAD_MS);
+    list = windows();
   } catch {
-    return null;
+    return open?.pid ?? null; // can't tell: keep it
   }
+  if (open && list.some((p) => isWindow(p, open))) return open.pid;
+  const found = list.filter((w) => w.started <= serverStarted + 1000 && w.started >= serverStarted - WINDOW_LEAD_MS);
   if (found.length !== 1) {
     board.setMeta(codexWindowKey(threadId), null);
     return null;
@@ -59,9 +62,14 @@ export function checkWindow(board: Board, threadId: string, windows: () => Start
   } catch {
     return false; // can't tell: keep it
   }
-  if (list.some((p) => p.pid === w.pid && Math.abs(p.started - w.started!) <= SAME_START_MS)) return false;
+  if (list.some((p) => isWindow(p, w))) return false;
   board.setMeta(codexWindowKey(threadId), JSON.stringify({ ...w, gone: true }));
   return true;
+}
+
+/** Whether a process is the recorded window: same pid and, when recorded, the same start. */
+function isWindow(p: StartedProc, w: CodexWindow): boolean {
+  return p.pid === w.pid && (w.started === null || Math.abs(p.started - w.started) <= SAME_START_MS);
 }
 
 /** The recorded window of a thread, if any. */

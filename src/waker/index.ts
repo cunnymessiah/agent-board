@@ -127,6 +127,18 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
   });
   let beaten = Date.now();
   if (!acquired) return 'superseded';
+  /**
+   * Whether this waker still holds the lock, renewing it when due. Checked after
+   * every daemon call, not just once a loop: reads can take 20 s each, so a long
+   * batch could outlast the lock, and a waker that lost it must not go on to
+   * claim mentions and start turns (sol's review, R3).
+   */
+  const holding = (): boolean => {
+    if (Date.now() - beaten < LOCK_BEAT_MS) return board.getMeta(LOCK) === mine;
+    if (!board.beatLock(LOCK, mine)) return false;
+    beaten = Date.now();
+    return true;
+  };
   log(`waker ${mine} started for room ${board.room.id}`);
 
   const finish = (turn: CodexTurn) => {
@@ -147,11 +159,7 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
   let lastLive = Date.now();
   try {
     while (!opts.signal?.aborted) {
-      if (board.getMeta(LOCK) !== mine) return 'superseded';
-      if (Date.now() - beaten >= LOCK_BEAT_MS) {
-        board.beatLock(LOCK);
-        beaten = Date.now();
-      }
+      if (!holding()) return 'superseded';
       for (const [turnId, f] of inflight) {
         if (Date.now() - f.started > turnTimeoutMs) {
           // Give the mentions back (pending, or failed after 3 attempts) rather
@@ -170,6 +178,7 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
         } catch (e) {
           log(`thread/turns/list ${f.threadId} failed: ${(e as Error).message}`);
         }
+        if (!holding()) return 'superseded';
       }
       const sessions = targets(board);
       if (sessions.length) lastLive = Date.now();
@@ -191,8 +200,10 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
           thread = await api.readThread(s.session_id);
         } catch (e) {
           log(`thread/read ${s.session_id} failed: ${(e as Error).message}`);
+          if (!holding()) return 'superseded';
           continue;
         }
+        if (!holding()) return 'superseded';
         if (thread.status.type === 'notLoaded') {
           board.setSessionState(s.session_id, 'offline');
           log(`@${s.handle} thread ${s.session_id} is not loaded; marked offline`);

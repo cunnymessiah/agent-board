@@ -299,13 +299,19 @@ export function sessionEnd(input: ClaudeHookInput, env: NodeJS.ProcessEnv = proc
  * Notification (idle_prompt): Claude Code is waiting for the user. Stop doesn't
  * run when the user interrupts a turn, so the session would stay working and
  * the watcher would never wake it (opus review, P2-4); this marks it idle. The
- * same hook group arms a watcher, in case the interrupted turn was a wake.
+ * same hook group arms a watcher, in case the interrupted turn was a wake. A
+ * session not registered yet (model unknown) has its idle state noted for the
+ * watcher to register it in (sol's review, R1).
  */
 export function idle(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
+  if (!input.session_id) return ok();
   const board = openFor(input, env);
   try {
-    const s = sessionOf(board, input);
-    if (s && s.state === 'working' && board.isLive(s)) board.setSessionState(s.session_id, 'idle');
+    board.tx(() => {
+      const s = sessionOf(board, input);
+      if (!s) board.setMeta(unregisteredKey(input.session_id!), 'idle');
+      else if (s.state === 'working' && board.isLive(s)) board.setSessionState(s.session_id, 'idle');
+    });
     return ok();
   } finally {
     board.close();
@@ -364,7 +370,7 @@ export async function watch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
       while (Date.now() < deadline && !opts.signal?.aborted) {
         if (board.getMeta(lockKey) !== mine) return ok();
         if (Date.now() - beaten >= LOCK_BEAT_MS) {
-          board.beatLock(lockKey);
+          if (!board.beatLock(lockKey, mine)) return ok();
           beaten = Date.now();
         }
         const s = ensureSession(board, input, env, null);

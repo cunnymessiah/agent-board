@@ -342,11 +342,16 @@ export class Board {
   /** Takes a process lock (see lockedByOther); call `beatLock` while holding it. */
   takeLock(key: string, mine: string): void {
     this.setMeta(key, mine);
-    this.beatLock(key);
+    this.beatLock(key, mine);
   }
 
-  beatLock(key: string): void {
-    this.setMeta(`${key}:beat`, String(Date.now()));
+  /** Renews a process lock if `mine` still holds it; returns whether it does. */
+  beatLock(key: string, mine: string): boolean {
+    return this.tx(() => {
+      if (this.getMeta(key) !== mine) return false;
+      this.setMeta(`${key}:beat`, String(Date.now()));
+      return true;
+    });
   }
 
   /** Lets a lock go, if `mine` still holds it. */
