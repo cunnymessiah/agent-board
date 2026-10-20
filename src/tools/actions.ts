@@ -179,7 +179,13 @@ function claimNote(max: number, verb: string, paths: string[], note: string, tak
     list = next;
     shown++;
   }
-  if (!shown) return `${count}${tail}`;
+  if (!shown) {
+    // Shorter forms for a small cap: without the lookup hint, then the takeover
+    // as a count, then neither (sol's review of 59fe629).
+    const bare = `${verb} ${paths.length} path${paths.length > 1 ? 's' : ''}`;
+    const counted = takenFrom.length ? ` (taking over from ${takenFrom.length} offline)` : '';
+    return [`${count}${tail}`, `${bare}${after}.`, `${bare}${counted}.`].find((t) => t.length <= max) ?? `${bare}.`;
+  }
   return `${verb} ${list}${more(code.length - shown)}${tail}`;
 }
 

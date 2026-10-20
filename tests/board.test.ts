@@ -329,6 +329,17 @@ describe('claims', () => {
     small.setSessionState(s, 'offline');
     claimAction(small, 'opus', { action: 'claim', paths: 'src/x.ts', note: 'n'.repeat(200) });
     expect(small.claims().map((c) => c.handle)).toEqual(['opus']);
+
+    // A smaller cap still: a long path taken over, no note (sol's review of 59fe629).
+    const tiny = tempBoard({ limits: { maxChars: 64 } }).board;
+    join_(tiny, 'claude-opus-5-5');
+    const t = tiny.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' }).session_id;
+    const long = `src/${'deep/'.repeat(26)}x.ts`; // 136 characters
+    tiny.claim('astra', [long], null);
+    tiny.setSessionState(t, 'offline');
+    claimAction(tiny, 'opus', { action: 'claim', paths: long });
+    expect(tiny.claims().map((c) => c.handle)).toEqual(['opus']);
+    expect(tiny.recent(1)[0].body.length).toBeLessThanOrEqual(64);
   });
 
   it("keeps the note within the board's length cap whatever the paths and note (sol's review of b14ffc3, C3)", () => {
