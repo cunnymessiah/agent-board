@@ -110,7 +110,13 @@ export function postAction(b: Board, handle: string, args: PostArgs, viaSubagent
  */
 function missingNotes(b: Board, body: string): string {
   const dir = join(b.room.dir, 'notes');
-  const names = [...body.matchAll(/\.board[\\/]notes[\\/]([^\s`'"()<>[\]]+)/g)].map((m) => m[1].replace(/[.,;:!?]+$/, ''));
+  // The file a citation names: not its emphasis, #anchor or :line(:column),
+  // nor a glob (review.*), which names no one file (argon's review of 798479c..035e94d, R3).
+  // A * or ? is a glob or emphasis either way: nothing to check.
+  const names = [...body.matchAll(/\.board[\\/]notes[\\/]([^\s`'"()<>[\]]+)/g)]
+    .map((m) => m[1].replace(/[.,;:!]+$/, ''))
+    .filter((n) => !/[*?]/.test(n))
+    .map((n) => n.replace(/[_~]+$/, '').replace(/#.*$/, '').replace(/:\d+(:\d+)?$/, '').replace(/[.,;:!]+$/, ''));
   const missing = [...new Set(names)].filter((n) => n && !existsSync(join(dir, n)));
   if (!missing.length) return '';
   const list = missing.map((n) => `.board/notes/${n}`).join(', ');

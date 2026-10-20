@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { initHarnesses } from '../src/cli/setup.ts';
 import { Board, NoRoomError, ancestors, boardExcludePattern, boardInGitDir, coreBare, isGitDir, notesHint, resolveRoom, worktreeOf } from '../src/core/index.ts';
+import { sessionStart } from '../src/hooks/claude.ts';
 import { postAction } from '../src/tools/actions.ts';
 import { tempDir } from './helpers.ts';
 
@@ -104,6 +105,9 @@ describe('resolveRoom', () => {
 
     const board = Board.open(room);
     try {
+      // A fresh Claude Code session, registered only after its first response, is told too (R3).
+      const fresh = sessionStart({ session_id: 'fresh', cwd: wt, source: 'startup' }, {});
+      expect(JSON.parse(fresh.stdout!).hookSpecificOutput.additionalContext).toContain(`Board notes go in ${join(room.dir, 'notes')}`);
       mkdirSync(join(wt, '.board', 'notes'), { recursive: true });
       writeFileSync(join(wt, '.board', 'notes', 'review.md'), 'findings');
       const stray = postAction(board, 'user', { body: 'Findings in .board/notes/review.md.' });
@@ -111,6 +115,10 @@ describe('resolveRoom', () => {
       mkdirSync(join(room.dir, 'notes'), { recursive: true });
       writeFileSync(join(room.dir, 'notes', 'review.md'), 'findings');
       expect(postAction(board, 'user', { body: 'Findings in `.board/notes/review.md`.' })).not.toContain('notes folder');
+      // Cited by line, anchor, emphasis or glob, it's the same note (argon's review of 798479c..035e94d, R3).
+      const cited = 'See .board/notes/review.md:42, .board/notes/review.md:42:7, .board/notes/review.md#r1, *.board/notes/review.md*, _.board/notes/review.md_ and .board/notes/review.*';
+      expect(postAction(board, 'user', { body: cited })).not.toContain('notes folder');
+      expect(postAction(board, 'user', { body: 'And .board/notes/other.md:3.' })).toContain(': .board/notes/other.md.');
     } finally {
       board.close();
     }

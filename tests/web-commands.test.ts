@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Board } from '../src/core/index.ts';
 import { doctorReport } from '../src/cli/doctor.ts';
 import { CLI_ENTRY, hookRecord, installClaude, installOpencode } from '../src/cli/setup.ts';
@@ -237,7 +237,8 @@ describe("board doctor checks the board's own entries (deepseek's project review
     mkdirSync(join(board.room.root, '.claude'));
     writeFileSync(join(board.room.root, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node "/gone/src/cli/index.ts" hook stop' }] }] } }));
     const broken = run(board.room.root, { BOARD_ROOM_DIR: board.room.root });
-    expect(broken.stdout).toMatch(/Claude Code: FIX:/);
+    // A hook board init didn't record, whose CLI is gone: removed by hand (argon's review of 798479c..035e94d, R1).
+    expect(broken.stdout).toContain("settings.local.json has hooks running /gone/src/cli/index.ts, which doesn't exist. board init only replaces hooks it recorded, so remove these by hand.");
     expect(broken.status).toBe(1);
   });
 });
@@ -306,6 +307,47 @@ describe("board doctor verifies the wiring, not its look (sol's review of 107180
     } finally {
       if (prev === undefined) delete process.env.BOARD_CODEX_BIN;
       else process.env.BOARD_CODEX_BIN = prev;
+    }
+  });
+});
+
+describe("board doctor's remaining checks (argon's review of 798479c..035e94d)", () => {
+  it('R1: names a hook Node by path that is gone, for a rerun of board init to fix', async () => {
+    const { board } = tempBoard();
+    const root = board.room.root;
+    const entry = join(root, 'src', 'cli', 'index.ts');
+    mkdirSync(dirname(entry), { recursive: true });
+    writeFileSync(entry, '');
+    installClaude(root, entry, null, hookRecord(board.room));
+    const path = join(root, '.claude', 'settings.local.json');
+    const settings = JSON.parse(readFileSync(path, 'utf8'));
+    const gone = join(tempDir(), 'gone-nvm', 'bin', 'node').replace(/\\/g, '/');
+    for (const groups of Object.values(settings.hooks) as any[]) for (const g of groups) for (const h of g.hooks) h.command = h.command.replace(/^\S+/, gone);
+    writeFileSync(path, JSON.stringify(settings));
+    // Recorded as written by this install? Only the CLI path decides it's the board's: a board checkout.
+    mkdirSync(join(root, 'src', 'core'));
+    writeFileSync(join(root, 'src', 'core', 'board.ts'), '');
+    writeFileSync(join(root, 'src', 'cli', 'setup.ts'), '');
+    expect(await doctorReport(board)).toContain(`they run ${gone}, which doesn't exist. Rerun board init --claude.`);
+  });
+
+  it("R2: reads dsh's row from paired markers, and a name that isn't a file URL is a failure, not a crash", async () => {
+    const { board } = tempBoard();
+    const home = tempDir();
+    const prev = process.env.DSH_HOME;
+    process.env.DSH_HOME = home;
+    try {
+      const patch = join(home, 'cordis.patch.yml');
+      const exists = pathToFileURL(fileURLToPath(import.meta.url)).href;
+      const gone = pathToFileURL(join(tempDir(), 'gone', 'plugin.ts')).href;
+      // A stray begin above another plugin's row, then the board's row with a plugin that's gone.
+      writeFileSync(patch, `# agent-board:begin\n- id: other\n  name: '${exists}'\n# agent-board:begin\n- insert:\n    - id: agent-board\n      name: '${gone}'\n# agent-board:end\n`);
+      expect(await doctorReport(board)).toMatch(/^DeepSeek Harness: FIX: .*loads .*plugin\.ts, which doesn't exist/m);
+      writeFileSync(patch, `# agent-board:begin\n- insert:\n    - id: agent-board\n      name: 'file:not-a-valid-url'\n# agent-board:end\n`);
+      expect(await doctorReport(board)).toMatch(/^DeepSeek Harness: FIX: the board's row in .* doesn't name the plugin by file URL/m);
+    } finally {
+      if (prev === undefined) delete process.env.DSH_HOME;
+      else process.env.DSH_HOME = prev;
     }
   });
 });

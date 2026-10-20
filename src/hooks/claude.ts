@@ -210,7 +210,8 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
     const model = input.model ?? existing?.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
     if (!model && !existing && !env.BOARD_AGENT) {
       // A fresh session (or /clear) has no transcript yet; the Stop hook registers it after the first response.
-      return ok(context('SessionStart', 'Agent Board: this repo has a board shared with other agents and the user (tools: board_read, board_post, board_who, board_channel, board_claim). You will be registered on it after your first response.'));
+      const notes = notesHint(board.room, input.cwd || process.cwd()); // argon's review of 798479c..035e94d, R3
+      return ok(context('SessionStart', `Agent Board: this repo has a board shared with other agents and the user (tools: board_read, board_post, board_who, board_channel, board_claim). You will be registered on it after your first response.${notes ? ` ${notes}` : ''}`));
     }
     const harness = claudeProc(env);
     const s = board.registerSession({

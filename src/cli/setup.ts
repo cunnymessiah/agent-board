@@ -229,8 +229,28 @@ function recordHooks(record: string | undefined, config: string, hooks: Record<s
  * (sol's review of 105eb8a, D1b).
  */
 export function boardHookPath(command: string): string | null {
-  const m = /^(?:"(?:[^"]*[\\/])?node(?:\.exe)?"|(?:[^"\s]*[\\/])?node(?:\.exe)?)\s+"([^"]+[\\/]cli[\\/]index\.(?:ts|js))"\s+hook\s/i.exec(command.trim());
-  return m ? m[1].replace(/\\/g, '/') : null;
+  return boardHookLaunch(command)?.cli ?? null;
+}
+
+/** The Node (by name or path) and the CLI of a hook command `board init` wrote; see boardHookPath. */
+export function boardHookLaunch(command: string): { node: string; cli: string } | null {
+  const m = /^(?:"((?:[^"]*[\\/])?node(?:\.exe)?)"|((?:[^"\s]*[\\/])?node(?:\.exe)?))\s+"([^"]+[\\/]cli[\\/]index\.(?:ts|js))"\s+hook\s/i.exec(command.trim());
+  return m ? { node: m[1] ?? m[2], cli: m[3].replace(/\\/g, '/') } : null;
+}
+
+/**
+ * The managed blocks in `text`, paired as cutBlocks pairs them: each end marker
+ * with the nearest begin before it, since the last block.
+ */
+export function blocksOf(text: string, begin: string, end: string): string[] {
+  const out: string[] = [];
+  let i = 0;
+  for (let e = text.indexOf(end); e >= 0; e = text.indexOf(end, i)) {
+    const b = text.lastIndexOf(begin, e);
+    if (b >= i) out.push(text.slice(b + begin.length, e));
+    i = e + end.length;
+  }
+  return out;
 }
 
 /** Whether a program is Node, by name or path. */
@@ -373,8 +393,8 @@ export function installOpencode(root: string, entry?: string, gitCommonDir: stri
   return [path, skill, join(root, 'AGENTS.md')];
 }
 
-const DSH_BEGIN = '# agent-board:begin';
-const DSH_END = '# agent-board:end';
+export const DSH_BEGIN = '# agent-board:begin';
+export const DSH_END = '# agent-board:end';
 
 /** dsh's home: its profiles and the machine-wide patch layer live there. */
 export function dshHome(env: NodeJS.ProcessEnv = process.env): string {

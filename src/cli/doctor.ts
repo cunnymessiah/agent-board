@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { assertSafeCodexCommand } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
-import { boardHookPath, codexHasBoard, dshHome, hookRecord, installedHooks, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
+import { DSH_BEGIN, DSH_END, blocksOf, boardHookLaunch, codexHasBoard, dshHome, hookRecord, installedHooks, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
 
 /**
  * `codex app-server daemon version`, or null when it can't be read. Asynchronous,
@@ -78,11 +78,7 @@ export async function doctorReport(board: Board): Promise<string> {
   );
   // dsh and Pi load the board machine-wide, from their own config (argon's review, 4).
   const dshPatch = join(dshHome(), 'cordis.patch.yml');
-  const dshRow = /# agent-board:begin[\s\S]*?name:\s*'(file:[^']*(?:''[^']*)*)'/.exec(readText(dshPatch));
-  const dshPlugin = dshRow ? fileURLToPath(dshRow[1].replaceAll("''", "'")) : null;
-  lines.push(
-    `DeepSeek Harness: ${!dshRow ? 'not installed (board init --dsh)' : existsSync(dshPlugin!) ? `board plugin row in ${dshPatch}` : `FIX: ${dshPatch} loads ${dshPlugin}, which doesn't exist; rerun board init --dsh`}`,
-  );
+  lines.push(`DeepSeek Harness: ${dshCheck(dshPatch)}`);
   const piSettings = join(piAgentDir(), 'settings.json');
   let piExtensions: unknown = [];
   try {
@@ -162,16 +158,27 @@ function hookCheck(path: string, expected: Record<string, HookSpec>, flag: strin
   const hooks = isObj(file.hooks) ? file.hooks : {};
   const groups = (event: string): Record<string, any>[] => (Array.isArray(hooks[event]) ? hooks[event].filter(isObj) : []);
   const entries = (g: Record<string, any>): Record<string, any>[] => (Array.isArray(g.hooks) ? g.hooks.filter(isObj) : []);
+  // What a rerun of board init fixes: a recorded hook whose CLI or Node is gone.
   const gone = new Set<string>();
-  // The board's, or one whose CLI is gone (named below, whoever's it is).
+  // What it doesn't: a hook it didn't record whose CLI is gone, left in place
+  // as possibly the user's own (sol's H1), so to remove by hand (argon's review
+  // of 798479c..035e94d, R1).
+  const strays = new Set<string>();
   const ours = (h: Record<string, any>, end: string): boolean => {
     if (h.type !== 'command' || typeof h.command !== 'string' || !h.command.endsWith(` ${end}`)) return false;
-    const cli = boardHookPath(h.command);
-    if (cli && !existsSync(cli)) {
-      gone.add(cli);
+    const launch = boardHookLaunch(h.command);
+    if (launch && !existsSync(launch.cli)) {
+      if (!known.has(h.command)) {
+        strays.add(launch.cli);
+        return false;
+      }
+      gone.add(launch.cli);
       return true;
     }
-    return runsBoard(h.command, known);
+    if (!runsBoard(h.command, known)) return false;
+    // A Node by path has to be there too (R1).
+    if (launch && /[\\/]/.test(launch.node) && !existsSync(launch.node)) gone.add(launch.node);
+    return true;
   };
   const missing: string[] = [];
   const problems: string[] = [];
@@ -185,11 +192,15 @@ function hookCheck(path: string, expected: Record<string, HookSpec>, flag: strin
     if (!matched.length) problems.push(`${event} runs it for a matcher other than ${spec.matcher}`);
     else if (spec.watch && !matched.some((g) => entries(g).some((h) => ours(h, 'hook watch') && h.asyncRewake === true))) problems.push(`${event} has no wake watcher`);
   }
-  if (missing.length === Object.keys(expected).length) return { text: `not installed (board init ${flag})`, installed: false };
+  const stray = strays.size
+    ? `FIX: ${path} has hooks running ${[...strays].join(', ')}, which doesn't exist. board init only replaces hooks it recorded, so remove these by hand.`
+    : '';
+  const withStray = (text: string) => (stray ? `${text}\n             ${stray}` : text);
+  if (missing.length === Object.keys(expected).length) return { text: withStray(`not installed (board init ${flag})`), installed: false };
   if (gone.size) problems.unshift(`they run ${[...gone].join(', ')}, which doesn't exist`);
   if (missing.length) problems.push(`none for ${missing.join(', ')}`);
-  if (problems.length) return { text: `FIX: board hooks in ${path}: ${problems.join('; ')}. Rerun board init ${flag}.`, installed: true };
-  return { text: `board hooks in ${path}${flag === '--codex' ? '; trust them once with /hooks in Codex' : ''}`, installed: true };
+  if (problems.length) return { text: withStray(`FIX: board hooks in ${path}: ${problems.join('; ')}. Rerun board init ${flag}.`), installed: true };
+  return { text: withStray(`board hooks in ${path}${flag === '--codex' ? '; trust them once with /hooks in Codex' : ''}`), installed: true };
 }
 
 /** What's wrong with a board MCP server entry, given as its program and arguments; null when it runs the board's `mcp` command from a CLI that exists (D1). */
@@ -226,6 +237,26 @@ function opencodeCheck(tree: string): string {
   const command = isObj(server) && Array.isArray(server.command) ? server.command : null;
   const problem = !isObj(server) || server.type !== 'local' ? "isn't a local server" : !command ? "has no command list" : mcpProblem(command[0], command.slice(1));
   return problem ? `FIX: the board MCP server in ${path} ${problem}; rerun board init --opencode.` : `board MCP server in ${path}`;
+}
+
+/**
+ * The board's row in dsh's patch: in a block whose markers pair as board init
+ * pairs them, so a stray begin above another plugin's row can't stand in for
+ * it, and a name that isn't a file URL is a failure to fix, not a crash
+ * (argon's review of 798479c..035e94d, R2).
+ */
+function dshCheck(patch: string): string {
+  const row = blocksOf(readText(patch), DSH_BEGIN, DSH_END).find((b) => /^\s*-?\s*id:\s*['"]?agent-board['"]?\s*$/m.test(b));
+  if (!row) return 'not installed (board init --dsh)';
+  const name = /^\s*name:\s*'((?:[^']|'')*)'\s*$/m.exec(row)?.[1].replaceAll("''", "'");
+  let plugin: string | null = null;
+  try {
+    plugin = name ? fileURLToPath(name) : null;
+  } catch {
+    // Not a file URL.
+  }
+  if (!plugin) return `FIX: the board's row in ${patch} doesn't name the plugin by file URL; rerun board init --dsh`;
+  return existsSync(plugin) ? `board plugin row in ${patch}` : `FIX: ${patch} loads ${plugin}, which doesn't exist; rerun board init --dsh`;
 }
 
 /** A file's text, or '' when it can't be read. */
