@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'n
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { installPi } from '../src/cli/setup.ts';
-import { Board, resolveRoom } from '../src/core/index.ts';
+import { Board, SELF_STARTED, procOf, resolveRoom } from '../src/core/index.ts';
 import { type PiAPI, type PiContext, type PiMessage, type PiToolDefinition, createExtension } from '../src/pi/extension.ts';
 import { SUBAGENT_REFUSAL } from '../src/tools/actions.ts';
 import { tempDir } from './helpers.ts';
@@ -113,6 +113,20 @@ describe('pi extension', () => {
       expect(board.session('ses_1')).toMatchObject({ handle: 'deepseek', harness: 'pi', model: 'deepseek', provider: 'deepseek', state: 'idle', harness_pid: process.pid });
       expect(await h.call('board_post', { body: 'hello from pi' })).toMatch(/deepseek: hello from pi/);
       expect(await h.call('board_who')).toMatch(/\bPi\b/);
+    });
+  });
+
+  it("a session resumed by a Pi on its crashed predecessor's pid records this process, so the check doesn't end it (sol's review of e37dd99, R3)", async () => {
+    await withPi(async ({ board, h }) => {
+      const was = `${process.pid}@${Date.now() - 3600_000}`;
+      board.registerSession({ sessionId: 'ses_1', harness: 'pi', model: MODEL.id, harnessPid: process.pid, mcpPid: process.pid, state: 'idle' });
+      board.db.prepare('UPDATE sessions SET harness_proc = ?, mcp_proc = ?').run(was, was); // the crashed Pi's, left behind
+      await h.start('resume');
+      const s = board.session('ses_1')!;
+      expect(s.mcp_proc).toBe(procOf(process.pid));
+      expect(s.harness_proc).toBe(procOf(process.pid));
+      board.reconcileProcs(new Map([[process.pid, SELF_STARTED]]), Date.now()); // this process, as the OS lists it
+      expect(board.isLive(board.session('ses_1')!)).toBe(true);
     });
   });
 

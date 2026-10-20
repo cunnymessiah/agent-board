@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type WakeItem, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
+import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type WakeItem, procOf, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
 import { SUBAGENT_REFUSAL, TOOLS, channelAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 
 /**
@@ -134,7 +134,11 @@ export function createExtension(config: Config = {}) {
       const { board: b, id, cwd } = current;
       b.tx(() => {
         const existing = b.session(id);
-        if (existing && b.isLive(existing) && existing.harness_pid === process.pid) {
+        // Ours only if recorded as this very process: a Pi that came back on its
+        // predecessor's pid re-registers, or the old instance would later be found
+        // gone and end the open session (sol's review of e37dd99, R3).
+        const ours = existing && b.linkedTo(existing, process.pid) && existing.harness_pid === process.pid && (existing.harness_proc ?? null) === procOf(process.pid);
+        if (existing && ours && b.isLive(existing)) {
           b.setSessionModel(id, model.id);
           if (existing.provider !== model.provider) b.setSessionProvider(id, model.provider);
           if (state) b.setSessionState(id, state);
