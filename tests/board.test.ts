@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, formatPost, formatRead, formatUnreadPeek, formatWho, normalizeClaim } from '../src/core/index.ts';
+import { claimAction } from '../src/tools/actions.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -286,6 +287,25 @@ describe('claims', () => {
     expect(claimsOverlap('src/a.ts', 'src/b.ts')).toBe(false);
     expect(claimsOverlap('src/a/**', 'src/b/**')).toBe(false);
     expect(normalizeClaim('.\\src\\waker\\index.ts')).toBe('src/waker/index.ts');
+    // sol's review of 0b7155b, C1: equivalent spellings are one path; outside the repo is refused.
+    expect(normalizeClaim('src/core/./board.ts')).toBe('src/core/board.ts');
+    expect(normalizeClaim('src/ui/../core/board.ts')).toBe('src/core/board.ts');
+    expect(normalizeClaim('src/waker/')).toBe('src/waker/');
+    expect(() => normalizeClaim('../other/x.ts')).toThrow(/isn't in the repo/);
+  });
+
+  it("posts paths as code, never mentions, and keeps a long list's note short (sol's review of 0b7155b, C2 and C3)", () => {
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra', 'codex');
+    join_(board, 'claude-opus-5-5');
+    const posted = claimAction(board, 'opus', { action: 'claim', paths: 'packages/@types/utils.ts fixtures/@all.json' });
+    expect(posted).toMatch(/Claiming `packages\/@types\/utils\.ts`, `fixtures\/@all\.json`\./);
+    expect(board.mentionsPending('astra')).toBe(0);
+    const many = (n: number) => Array.from({ length: 14 }, (_, i) => `src/batch${n}/a-long-directory-name/file-${i}.ts`).join(' ');
+    claimAction(board, 'opus', { action: 'claim', paths: many(1) });
+    claimAction(board, 'opus', { action: 'claim', paths: many(2) });
+    expect(claimAction(board, 'opus', { action: 'release' })).toMatch(/and 22 more \(board_who lists them\)/);
+    expect(board.claims()).toEqual([]);
   });
 
   it("refuses a claim on an online member's files, takes over an offline one's, and releases", () => {

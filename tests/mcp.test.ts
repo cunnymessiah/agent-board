@@ -86,12 +86,12 @@ describe('MCP server', () => {
     const astra = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_MODEL: 'gpt-6-astra' });
     await call(opus, 'board_who'); // registers opus
     const claimed = await call(astra, 'board_claim', { action: 'claim', paths: 'src/waker/**, src/core/wake.ts', note: 'timeout fix' });
-    expect(claimed.text).toMatch(/astra: Claiming src\/waker\/\*\*, src\/core\/wake\.ts for timeout fix\./);
+    expect(claimed.text).toMatch(/astra: Claiming `src\/waker\/\*\*`, `src\/core\/wake\.ts` for timeout fix\./);
     const refused = await call(opus, 'board_claim', { action: 'claim', paths: 'src/waker/index.ts' });
     expect(refused).toMatchObject({ isError: true });
     expect(refused.text).toMatch(/src\/waker\/\*\* is @astra's \(timeout fix\)/);
     expect((await call(opus, 'board_who')).text).toMatch(/@astra: src\/core\/wake\.ts, src\/waker\/\*\* - timeout fix/);
-    expect((await call(astra, 'board_claim', { action: 'release' })).text).toMatch(/astra: Done with src\/core\/wake\.ts, src\/waker\/\*\*\./);
+    expect((await call(astra, 'board_claim', { action: 'release' })).text).toMatch(/astra: Done with `src\/core\/wake\.ts`, `src\/waker\/\*\*`\./);
     expect((await call(opus, 'board_claim', { action: 'claim', paths: 'src/waker/index.ts' })).isError).toBeFalsy();
   });
 

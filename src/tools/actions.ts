@@ -128,6 +128,16 @@ export interface ClaimArgs {
   channel?: string;
 }
 
+/**
+ * Paths for a claim's note: in code spans, so a path like `fixtures/@all.json`
+ * never mentions anyone (sol's review of 0b7155b, C2), and only the first few,
+ * so a long list can't push the note past the length cap and undo the claim (C3).
+ */
+function pathList(paths: string[]): string {
+  const shown = paths.slice(0, 8).map((p) => '`' + p.replace(/`/g, '') + '`');
+  return shown.join(', ') + (paths.length > shown.length ? ` and ${paths.length - shown.length} more (board_who lists them)` : '');
+}
+
 export function claimAction(b: Board, handle: string, { action, paths, note, channel }: ClaimArgs): string {
   const list = (paths ?? '').split(/[\s,]+/).filter(Boolean);
   // The claim and its note in one transaction: a note that can't be posted claims nothing.
@@ -135,12 +145,12 @@ export function claimAction(b: Board, handle: string, { action, paths, note, cha
     if (action === 'claim') {
       const taken = b.claim(handle, list, note?.trim() || null);
       const over = taken.length ? ` (taking over from offline ${[...new Set(taken.map((t) => '`@' + t.from + '`'))].join(', ')})` : '';
-      const body = `Claiming ${list.map(normalizeClaim).join(', ')}${note?.trim() ? ` for ${note.trim()}` : ''}${over}.`;
+      const body = `Claiming ${pathList([...new Set(list.map(normalizeClaim).filter(Boolean))])}${note?.trim() ? ` for ${note.trim()}` : ''}${over}.`;
       return formatPost(b.post({ author: handle, body, channel }));
     }
     const gone = b.release(handle, list.length ? list : undefined);
     if (!gone.length) return list.length ? 'You held no claims on those.' : 'You held no claims.';
-    return formatPost(b.post({ author: handle, body: `Done with ${gone.join(', ')}.`, channel }));
+    return formatPost(b.post({ author: handle, body: `Done with ${pathList(gone)}.`, channel }));
   });
   return text + unreadPeek(b, handle);
 }

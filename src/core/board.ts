@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BoardError } from './errors.ts';
 import { HANDLE_RE, HandleMap, RESERVED, normalizeModel } from './handles.ts';
@@ -165,9 +165,19 @@ export interface ClaimRow {
   since: number;
 }
 
-/** A claimed path as stored: `/`-separated, no leading `./`. */
+/**
+ * A claimed path as stored: `/`-separated, with `.` and `..` resolved, so
+ * `src/./waker/x.ts` can't slip past a claim on `src/waker/**` (sol's review of
+ * 0b7155b, C1). One leading out of the repo is refused.
+ */
 export function normalizeClaim(path: string): string {
-  return path.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/{2,}/g, '/');
+  const raw = path.trim().replace(/\\/g, '/');
+  if (!raw) return '';
+  const dir = raw.endsWith('/');
+  const n = posix.normalize(raw);
+  const p = n === '.' || n === './' ? '' : n.replace(/\/$/, '');
+  if (p === '..' || p.startsWith('../') || posix.isAbsolute(p) || /^[a-z]:/i.test(p)) throw new BoardError(`"${path}" isn't in the repo: claim repo-relative paths.`);
+  return p && dir ? `${p}/` : p;
 }
 
 /**
