@@ -232,6 +232,7 @@ export const PAGE = /* html */ `<!doctype html>
   #paused code, #uncapped code, #outdated code { font-family: var(--mono); background: rgba(0,0,0,.12); border-radius: 3px; padding: 0 4px; }
   .reply { font-size: 12px; color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .reply:hover { color: var(--strong); }
+  .reply.open { white-space: pre-wrap; cursor: default; }
   #outdated, #setup-stale { display: none; background: var(--accent); color: #fff; padding: 6px 16px; font-size: 13px; font-weight: 500; }
   #outdated code, #setup-stale code { font-family: var(--mono); background: rgba(255,255,255,.18); border-radius: 3px; padding: 0 4px; }
 
@@ -910,15 +911,34 @@ ${SPRITE}
   }
 
   // The message a reply answers: who said what, and a click goes to it.
+  // The server sends what it answers, as the page may not have it: another
+  // channel, or older than the history loaded (sol's review of 02acc1b).
   function replyLine(m) {
     if (!m.replyTo) return [];
-    const target = msgs.find((x) => x.id === m.replyTo);
-    const said = target ? ' ' + target.author + ': ' + (target.body.length > 80 ? target.body.slice(0, 79) + '…' : target.body) : '';
-    const line = node('div', 'reply', '↪ #' + m.replyTo + said);
+    const loaded = msgs.find((x) => x.id === m.replyTo);
+    const to = m.reply || (loaded && { id: loaded.id, author: loaded.author, channel: loaded.channel, body: loaded.body });
+    const said = (full) => {
+      if (!to || !to.author) return to ? ' (deleted)' : '';
+      const where = to.channel && to.channel !== channel ? ' in #' + to.channel : '';
+      const body = full || to.body.length <= 80 ? to.body : to.body.slice(0, 79) + '…';
+      return ' ' + to.author + where + ': ' + body;
+    };
+    const line = node('div', 'reply', '↪ #' + m.replyTo + said(false));
     line.title = 'Go to #' + m.replyTo;
-    line.addEventListener('click', () => {
-      const r = el('log').querySelector('[data-id="' + m.replyTo + '"]');
-      if (r) r.scrollIntoView({ block: 'center' });
+    line.addEventListener('click', async () => {
+      const find = () => el('log').querySelector('[data-id="' + m.replyTo + '"]');
+      let row = find();
+      if (!row && to && to.channel && to.channel !== channel) {
+        await loadChannel(to.channel);
+        row = find();
+      }
+      if (row) {
+        row.scrollIntoView({ block: 'center' });
+        return;
+      }
+      // Older than the history loaded: shown here in full rather than nothing.
+      line.textContent = '↪ #' + m.replyTo + said(true);
+      line.className = 'reply open';
     });
     return [line];
   }

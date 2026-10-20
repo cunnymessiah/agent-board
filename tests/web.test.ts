@@ -57,6 +57,10 @@ describe('board web', () => {
     expect(general.map((m: any) => m.body)).toEqual(['hello @opus']);
     expect(general[0].mentions).toEqual(['opus']);
     expect((await get(port, '/api/messages?channel=nope')).status).toBe(404);
+    // A reply carries what it answers, for a page that hasn't loaded it (another channel here).
+    board.post({ author: 'opus', body: 'answering there', replyTo: general[0].id + 1 });
+    const reply = JSON.parse((await get(port, '/api/messages?channel=general')).body).at(-1);
+    expect(reply).toMatchObject({ replyTo: general[0].id + 1, reply: { author: 'opus', channel: 'auth', body: 'in auth' } });
   });
 
   it("history takes only a positive limit, capped; anything else is the default (deepseek's review #10 and re-verify)", async () => {

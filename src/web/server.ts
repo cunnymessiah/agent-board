@@ -72,7 +72,19 @@ function state(board: Board, setup: SetupState = { items: [], init: [] }) {
   };
 }
 
-function message(m: MessageRow) {
+/**
+ * What a reply answers, from the board: the page may not have it loaded (another
+ * channel, or older than its history), and the reply line still has to say
+ * who said what (sol's review of 02acc1b).
+ */
+function replyOf(board: Board, m: MessageRow): { id: number; author: string; channel: string; body: string } | null {
+  if (!m.reply_to) return null;
+  const to = board.message(m.reply_to);
+  if (!to || to.deleted) return { id: m.reply_to, author: '', channel: '', body: '' };
+  return { id: to.id, author: to.author, channel: to.channel, body: to.body.length > 300 ? to.body.slice(0, 299) + '…' : to.body };
+}
+
+function message(m: MessageRow, board?: Board) {
   return {
     id: m.id,
     ts: m.ts,
@@ -87,16 +99,17 @@ function message(m: MessageRow) {
     // Which change this version is: a page keeps the highest it has seen per message.
     rev: m.rev ?? 0,
     replyTo: m.reply_to ?? null,
+    reply: board ? replyOf(board, m) : null,
   };
 }
 
-function changeEvent(m: MessageRow): string {
-  return `event: change\ndata: ${JSON.stringify(message(m))}\n\n`;
+function changeEvent(m: MessageRow, board?: Board): string {
+  return `event: change\ndata: ${JSON.stringify(message(m, board))}\n\n`;
 }
 
 /** A message as an SSE event; its id lets a reconnecting browser resume after it. */
-function messageEvent(m: MessageRow): string {
-  return `id: ${m.id}\nevent: message\ndata: ${JSON.stringify(message(m))}\n\n`;
+function messageEvent(m: MessageRow, board?: Board): string {
+  return `id: ${m.id}\nevent: message\ndata: ${JSON.stringify(message(m, board))}\n\n`;
 }
 
 function send(res: ServerResponse, status: number, body: string, type = 'application/json; charset=utf-8') {
@@ -210,7 +223,7 @@ async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse,
     const channel = typeof input.channel === 'string' ? input.channel : 'general';
     if (kind === 'edit' || kind === 'delete') {
       if (!Number.isInteger(input.id)) return send(res, 400, JSON.stringify({ error: 'Missing message id.' }));
-      if (kind === 'delete') return send(res, 200, JSON.stringify({ message: message(board.deleteMessage(input.id as number)) }));
+      if (kind === 'delete') return send(res, 200, JSON.stringify({ message: message(board.deleteMessage(input.id as number), board) }));
       if (typeof input.body !== 'string') return send(res, 400, JSON.stringify({ error: 'Missing body.' }));
       // Checked before the edit: afterwards the message itself names the hash.
       const unknown = board.unknownCommits(input.body);
@@ -219,7 +232,7 @@ async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse,
       const notice = formatPost(r).split('\n').slice(1);
       if (unknown.length) notice.push(`Check ${unknown.join(', ')}: not a commit in this repo (or ambiguous).`);
       if (r.alreadyRead.length) notice.push(`Already read by ${r.alreadyRead.map((h) => '@' + h).join(', ')}: they won't see the edit unless you mention them.`);
-      return send(res, 200, JSON.stringify({ message: message(r.message), notice: notice.join(' ') }));
+      return send(res, 200, JSON.stringify({ message: message(r.message, board), notice: notice.join(' ') }));
     }
     if (kind === 'command') {
       if (typeof input.command !== 'string') return send(res, 400, JSON.stringify({ error: 'Missing command.' }));
@@ -233,7 +246,7 @@ async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse,
     // formatPost's first line echoes the message, which the page already shows.
     const notice = formatPost(r).split('\n').slice(1);
     if (unknown.length) notice.push(`Check ${unknown.join(', ')}: not a commit in this repo (or ambiguous). Edit the message to fix it.`);
-    send(res, 200, JSON.stringify({ message: message(r.message), notice: notice.join(' ') }));
+    send(res, 200, JSON.stringify({ message: message(r.message, board), notice: notice.join(' ') }));
   } catch (e) {
     const known = e instanceof BoardError || e instanceof SyntaxError;
     send(res, known ? 400 : 500, JSON.stringify({ error: (e as Error).message }));
@@ -326,7 +339,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
         // Anything not a positive count is the default, not one message (deepseek's re-verify).
         const asked = Math.floor(Number(url.searchParams.get('limit') ?? 200));
         const limit = Math.min(asked > 0 ? asked : 200, 500);
-        return send(res, 200, JSON.stringify(board.recent(limit, channel).map(message)));
+        return send(res, 200, JSON.stringify(board.recent(limit, channel).map((m) => message(m, board))));
       }
       if (url.pathname.startsWith('/notes/')) {
         let name = '';
@@ -356,7 +369,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
           while (cursor < highWater) {
             const page = board.since(cursor, undefined, 500).filter((m) => m.id <= highWater);
             if (!page.length) break;
-            for (const m of page) res.write(messageEvent(m));
+            for (const m of page) res.write(messageEvent(m, board));
             cursor = page.at(-1)!.id;
           }
         }
@@ -364,7 +377,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
         // be lost between its history fetch and this subscription (astra's edit review #2).
         // Each is the message as it is now, so replaying one twice is harmless.
         const rev = Number(url.searchParams.get('rev') ?? NaN);
-        if (Number.isFinite(rev)) for (const m of board.changedSince(rev)) res.write(changeEvent(m));
+        if (Number.isFinite(rev)) for (const m of board.changedSince(rev)) res.write(changeEvent(m, board));
         res.write(`event: state\ndata: ${JSON.stringify(state(board, setupNow()))}\n\n`);
         clients.add(res);
         req.on('close', () => clients.delete(res));
@@ -381,13 +394,13 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
       const fresh = board.since(lastId);
       for (const m of fresh) {
         lastId = m.id;
-        const data = messageEvent(m);
+        const data = messageEvent(m, board);
         for (const c of clients) c.write(data);
       }
       // Edits and deletes of messages already sent: the page updates them in place.
       for (const m of board.changedSince(lastRev)) {
         lastRev = m.rev ?? lastRev;
-        const data = changeEvent(m);
+        const data = changeEvent(m, board);
         for (const c of clients) c.write(data);
       }
       const s = JSON.stringify(state(board, setupNow()));

@@ -385,6 +385,25 @@ describe('web page messages', () => {
     expect(byId.get('log')!.querySelector('[data-id="1"]')!.querySelector('.reply')).toBeNull();
   });
 
+  it("shows a reply to a message not loaded (another channel, or older than the history) from what the server sends, and a click goes there or opens it (sol's review of 02acc1b)", async () => {
+    const old = 'x'.repeat(100);
+    const older = { ...msg(3, 'opus', 'agreed', 1_010_000), replyTo: 1, reply: { id: 1, author: 'user', channel: 'general', body: old } };
+    const elsewhere = { ...msg(4, 'opus', 'see there', 1_020_000), replyTo: 2, reply: { id: 2, author: 'astra', channel: 'auth', body: 'token check' } };
+    const { byId } = await loadPage([older, elsewhere]);
+    const line = (id: number) => byId.get('log')!.querySelector(`[data-id="${id}"]`)!.querySelector('.reply')!;
+    expect(line(3).textContent).toBe(`↪ #1 user: ${'x'.repeat(79)}…`);
+    expect(line(4).textContent).toBe('↪ #2 astra in #auth: token check');
+    // Older than the history loaded: the click opens it in full.
+    line(3).fire('click');
+    for (let i = 0; i < 5; i++) await flush();
+    expect(line(3).textContent).toBe(`↪ #1 user: ${old}`);
+    expect(line(3).className).toBe('reply open');
+    // In another channel: the click goes to that channel.
+    line(4).fire('click');
+    for (let i = 0; i < 5; i++) await flush();
+    expect(byId.get('input')!.placeholder).toBe('Message #auth  ( / for commands)');
+  });
+
   it('suggests no /init when only a fix by hand updates the setup', async () => {
     const setup = { items: ['the board MCP server in opencode.json (it has comments, which board init keeps: add the entry board init --opencode prints by hand)'], init: [] };
     const { byId } = await loadPage([msg(1, 'user', 'hi')], { state: { members: [], setup } });
