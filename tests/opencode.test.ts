@@ -65,7 +65,7 @@ class FakeOpencode implements OpencodeApi {
 function setup() {
   const { board } = tempBoard();
   const oc = new FakeOpencode();
-  const sync = new OpencodeSync(board, oc, DIR, oc.t);
+  const sync = new OpencodeSync(board, oc, DIR, oc.t, { windows: async () => [1] }); // an OpenCode window is open
   return { board, oc, sync };
 }
 
@@ -101,7 +101,7 @@ describe('OpenCode identity', () => {
     expect(board.liveSessions()).toEqual([]);
     expect(board.post({ author: 'user', body: '@glm still there?' }).targets).toMatchObject([{ handle: 'glm', online: false }]);
     // The next board MCP server for the directory picks it up on its first poll.
-    const sync = new OpencodeSync(board, oc, DIR, oc.t, { mcpPid: process.pid });
+    const sync = new OpencodeSync(board, oc, DIR, oc.t, { mcpPid: process.pid, windows: async () => [1] });
     await sync.tick();
     expect(board.session('ses_1')).toMatchObject({ handle: 'glm', mcp_pid: process.pid });
     expect(oc.prompts.map((p) => p.id)).toEqual(['ses_1']);
@@ -357,6 +357,51 @@ describe('OpenCode sync', () => {
     oc.messages = messages;
     await sync.tick();
     expect(board.lastHumanPostId()).toBeGreaterThanOrEqual(chatter);
+  });
+});
+
+describe('OpenCode windows (the user, live)', () => {
+  it('takes the sessions offline when the last window closes, holds their mentions, and brings them back when one opens', async () => {
+    const { board } = tempBoard();
+    const oc = new FakeOpencode();
+    let open: number[] = [4242];
+    const sync = new OpencodeSync(board, oc, DIR, oc.t, { windows: async () => open, windowCheckMs: 0 });
+    oc.session('ses_1', 'glm-5.3');
+    oc.use('ses_1', 'hi');
+    await sync.tick();
+    expect(board.isLive(board.session('ses_1')!)).toBe(true);
+    open = []; // Ctrl+C: the service and its board server run on
+    await sync.tick();
+    expect(board.session('ses_1')!.state).toBe('offline');
+    board.post({ author: 'user', body: '@glm when you are back' });
+    await sync.tick();
+    expect(oc.prompts).toEqual([]); // not run unseen in the service
+    open = [4243]; // OpenCode opened again
+    await sync.tick();
+    expect(board.isLive(board.session('ses_1')!)).toBe(true);
+    expect(oc.prompts.map((p) => p.id)).toEqual(['ses_1']);
+  });
+
+  it("keeps the sessions as they are when the windows can't be listed", async () => {
+    const { board } = tempBoard();
+    const oc = new FakeOpencode();
+    const sync = new OpencodeSync(board, oc, DIR, oc.t, { windows: async () => { throw new Error('no CIM'); }, windowCheckMs: 0 });
+    oc.session('ses_1', 'glm-5.3');
+    oc.use('ses_1', 'hi');
+    await sync.tick();
+    expect(board.isLive(board.session('ses_1')!)).toBe(true);
+  });
+
+  it("doesn't bring back, unused, a session an earlier OpenCode service left behind (the user, live)", async () => {
+    const { board, oc, sync } = setup();
+    // A week-old row from another service, still marked idle.
+    board.registerSession({ sessionId: 'ses_old', harness: 'opencode', model: 'glm-5.3', cwd: DIR, harnessPid: dead, mcpPid: dead, state: 'idle' });
+    oc.session('ses_old', 'glm-5.3', { updated: 5 });
+    await sync.tick();
+    expect(board.isLive(board.session('ses_old')!)).toBe(false);
+    oc.use('ses_old', 'back to work');
+    await sync.tick();
+    expect(board.isLive(board.session('ses_old')!)).toBe(true);
   });
 });
 

@@ -175,6 +175,36 @@ export function codexWindows(): StartedProc[] {
   return procs;
 }
 
+/**
+ * Running OpenCode windows (its TUI: `opencode` without `serve`), as pids. The
+ * service (`opencode serve --service`) outlives them, so they are the only sign
+ * that anyone has OpenCode open. Read without blocking; throws when the process
+ * table can't be read.
+ */
+export async function opencodeWindows(): Promise<number[]> {
+  const run = promisify(execFile);
+  const isWindow = (args: string) => !/(^|\s)serve(\s|$)/.test(args);
+  if (process.platform === 'win32') {
+    const { stdout } = await run(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process -Filter \"Name = 'opencode.exe'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"],
+      { encoding: 'utf8', windowsHide: true, timeout: 30_000 },
+    );
+    return stdout
+      .split(/\r?\n/)
+      .map((line) => line.split('\t'))
+      .filter(([pid, args]) => pid && isWindow(args ?? ''))
+      .map(([pid]) => Number(pid));
+  }
+  const { stdout } = await run('ps', ['-eo', 'pid=,args='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  const pids: number[] = [];
+  for (const line of stdout.split('\n')) {
+    const m = /^\s*(\d+)\s+(\S+)(.*)$/.exec(line);
+    if (m && basename(m[2]) === 'opencode' && isWindow(m[3])) pids.push(Number(m[1]));
+  }
+  return pids;
+}
+
 /** The nearest ancestor whose executable name matches `pattern` (for example /^claude(\.exe)?$/i). */
 export function findAncestor(pattern: RegExp, pid: number = process.pid): ProcInfo | null {
   return ancestors(pid).find((p) => pattern.test(p.name)) ?? null;

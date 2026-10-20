@@ -1,5 +1,5 @@
 import type { OpencodeApi, OpencodeSession } from '../adapters/opencode-client.ts';
-import { type Board, type SessionRow, renderWakePrompt } from '../core/index.ts';
+import { type Board, type SessionRow, opencodeWindows, renderWakePrompt } from '../core/index.ts';
 import { isHumanPrompt } from '../hooks/claude.ts';
 import { samePath } from './codex-session.ts';
 
@@ -130,6 +130,10 @@ function activity(s: OpencodeSession): number {
 export interface SyncOptions {
   log?: (line: string) => void;
   now?: () => number;
+  /** The running OpenCode windows (see opencodeWindows); throws when that can't be told. */
+  windows?: () => Promise<number[]>;
+  /** How often to look for windows. */
+  windowCheckMs?: number;
 }
 
 /**
@@ -154,6 +158,13 @@ export class OpencodeSync {
    * update made an unchanged old session look newly used (web review OpenCode #1).
    */
   private readonly seen = new Map<string, { updated: number; viewed: number }>();
+  private readonly windows: () => Promise<number[]>;
+  private readonly windowCheckMs: number;
+  private windowsCheckedAt = -Infinity;
+  /** Whether an OpenCode window is open; null until known (or when it can't be told). */
+  private windowsOpen: boolean | null = null;
+  /** Sessions taken offline when the last window closed, back when one opens. */
+  private closedWithWindows = new Set<string>();
 
   constructor(board: Board, api: OpencodeApi, directory: string, startedAt: number, opts: SyncOptions & { mcpPid?: number } = {}) {
     this.board = board;
@@ -162,6 +173,8 @@ export class OpencodeSync {
     this.startedAt = startedAt;
     this.log = opts.log ?? (() => {});
     this.mcpPid = opts.mcpPid ?? process.pid;
+    this.windows = opts.windows ?? opencodeWindows;
+    this.windowCheckMs = opts.windowCheckMs ?? 15_000;
   }
 
   /** The service to talk to: a restarted OpenCode service has a new address and password. */
@@ -169,7 +182,48 @@ export class OpencodeSync {
     this.api = api;
   }
 
+  /**
+   * The OpenCode service runs on after its last window closes (Ctrl+C), and with
+   * it this server, so the windows are what say anyone has OpenCode open (as a
+   * Codex window does for its daemon). With none open, this directory's sessions
+   * go offline and mentions wait, rather than run unseen in the service (the
+   * user, live); they come back when a window opens. A tab closed inside a window
+   * can't be told: the service isn't told of it. Returns whether to go on.
+   */
+  private async checkWindows(): Promise<boolean> {
+    if (Date.now() - this.windowsCheckedAt >= this.windowCheckMs) {
+      this.windowsCheckedAt = Date.now();
+      try {
+        this.windowsOpen = (await this.windows()).length > 0;
+      } catch (e) {
+        this.log(`opencode: listing windows failed: ${(e as Error).message}`);
+      }
+    }
+    const mine = () =>
+      this.board.sessions().filter((r) => r.harness === HARNESS && r.cwd && samePath(r.cwd, this.directory) && this.board.linkedTo(r, this.mcpPid));
+    if (this.windowsOpen === false) {
+      for (const r of mine()) {
+        if (!this.board.isLive(r)) continue;
+        this.board.setSessionState(r.session_id, 'offline');
+        this.closedWithWindows.add(r.session_id);
+        this.log(`opencode: no OpenCode window open; @${r.handle} session ${r.session_id} marked offline`);
+      }
+      return false;
+    }
+    if (this.windowsOpen && this.closedWithWindows.size) {
+      for (const r of mine()) {
+        if (!this.closedWithWindows.has(r.session_id) || r.state !== 'offline') continue;
+        this.board.setSessionState(r.session_id, 'idle');
+        this.board.settleHandle(r.session_id);
+        this.log(`opencode: a window opened; @${r.handle} session ${r.session_id} back`);
+      }
+      this.closedWithWindows.clear();
+    }
+    return true;
+  }
+
   async tick(): Promise<void> {
+    if (!(await this.checkWindows())) return;
     const [all, active] = await Promise.all([this.api.listSessions(), this.api.activeSessions()]);
     const here = all.filter((s) => !s.parentID && s.location && samePath(s.location.directory, this.directory));
     // Oldest activity first, so the most recently used session takes a contested
@@ -196,8 +250,10 @@ export class OpencodeSync {
     const running = active.has(s.id);
     const used = running || s.time.updated > before.updated || viewed > before.viewed;
     // Unknown sessions join once used; a replaced or ended one rejoins only when
-    // used again. One that lost its board connection rejoins this one at once.
-    if (!used && (!known || known.state === 'offline')) return;
+    // used again. One that lost its board connection rejoins this one at once,
+    // but only from this same service: one left from an earlier service (glm and
+    // kimi, a week old) came back with no one using it (the user, live).
+    if (!used && (!known || known.state === 'offline' || known.harness_pid !== this.api.pid)) return;
     const keep = (peerId: string) => {
       const peer = byId.get(peerId);
       return active.has(peerId) || (!!peer && activity(peer) > activity(s));
