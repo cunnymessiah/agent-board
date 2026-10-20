@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { initHarnesses } from '../src/cli/setup.ts';
-import { Board, NoRoomError, ancestors, boardExcludePattern, boardInGitDir, coreBare, isGitDir, resolveRoom, worktreeOf } from '../src/core/index.ts';
+import { Board, NoRoomError, ancestors, boardExcludePattern, boardInGitDir, coreBare, isGitDir, notesHint, resolveRoom, worktreeOf } from '../src/core/index.ts';
+import { postAction } from '../src/tools/actions.ts';
 import { tempDir } from './helpers.ts';
 
 function git(cwd: string, ...args: string[]) {
@@ -88,6 +89,31 @@ describe('resolveRoom', () => {
     const primary = resolveRoom(work, {});
     expect(resolveRoom(join(base, 'linked'), {}).id).toBe(primary.id);
     expect(primary.root.toLowerCase()).toBe(realpathSync(dirname(meta)).toLowerCase());
+  });
+
+  it("tells an agent in a linked worktree where the board's notes are, and posts flag a note that isn't there (deepseek's project review #8)", () => {
+    const base = tempDir();
+    const repo = join(base, 'repo');
+    const wt = join(base, 'wt');
+    execFileSync('git', ['init', '-q', repo]);
+    git(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    git(repo, 'worktree', 'add', '-q', wt, '-b', 'feature');
+    const room = resolveRoom(repo, {});
+    expect(notesHint(room, repo)).toBe('');
+    expect(notesHint(room, wt)).toContain(`Board notes go in ${join(room.dir, 'notes')}, not this worktree's .board/notes/`);
+
+    const board = Board.open(room);
+    try {
+      mkdirSync(join(wt, '.board', 'notes'), { recursive: true });
+      writeFileSync(join(wt, '.board', 'notes', 'review.md'), 'findings');
+      const stray = postAction(board, 'user', { body: 'Findings in .board/notes/review.md.' });
+      expect(stray).toContain(`Not in the board's notes folder, ${join(room.dir, 'notes')}: .board/notes/review.md.`);
+      mkdirSync(join(room.dir, 'notes'), { recursive: true });
+      writeFileSync(join(room.dir, 'notes', 'review.md'), 'findings');
+      expect(postAction(board, 'user', { body: 'Findings in `.board/notes/review.md`.' })).not.toContain('notes folder');
+    } finally {
+      board.close();
+    }
   });
 
   it('board init in a linked worktree sets up that worktree, on the shared board (sol project review #4)', () => {

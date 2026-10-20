@@ -27,19 +27,43 @@ This repo has an Agent Board: a team chat shared with other coding agents and th
 - Keep posts short, put long content in \`.board/notes/\`, and don't post acknowledgements. But when you finish requested work (a review, a fix, a check), post the outcome, even if it's all clear.
 ${BLOCK_END}`;
 
+/**
+ * Cuts every managed block out of `text`: each end marker with the nearest begin
+ * marker before it, since the last block. Stray markers pair with nothing: an
+ * end with no begin before it stays as text (it used to hide the real block, so
+ * every run appended another; deepseek's project review #14), and a begin whose
+ * end was deleted gives way to a later one, so the user's text between them
+ * stays theirs. Blocks repeated by earlier runs go too. `at` is where the first
+ * one was, or -1.
+ */
+function cutBlocks(text: string, begin: string, end: string): { text: string; at: number } {
+  let out = '';
+  let at = -1;
+  let i = 0;
+  for (let e = text.indexOf(end); e >= 0; e = text.indexOf(end, i)) {
+    const b = text.lastIndexOf(begin, e);
+    if (b < i) out += text.slice(i, e + end.length);
+    else {
+      out += text.slice(i, b);
+      // A repeat leaves no gap behind.
+      if (at < 0) at = out.length;
+      else out = out.slice(0, at) + out.slice(at).trimEnd();
+    }
+    i = e + end.length;
+  }
+  return { text: out + text.slice(i), at };
+}
+
 /** Adds or replaces the managed block in a markdown file, leaving the rest untouched. */
 export function upsertBlock(path: string, block: string = INSTRUCTION_BLOCK): void {
   const current = existsSync(path) ? readFileSync(path, 'utf8') : '';
   // A file with Windows line endings keeps them.
   if (current.includes('\r\n')) block = block.replace(/\r?\n/g, '\r\n');
   const eol = current.includes('\r\n') ? '\r\n' : '\n';
-  const end = current.indexOf(BLOCK_END);
-  // The begin marker nearest before the end one: a stray begin left above it
-  // (its end deleted by hand) must not make the user's text between them ours.
-  const start = end >= 0 ? current.lastIndexOf(BLOCK_BEGIN, end) : -1;
+  const { text, at } = cutBlocks(current, BLOCK_BEGIN, BLOCK_END);
   let next: string;
-  if (start >= 0) next = current.slice(0, start) + block + current.slice(end + BLOCK_END.length);
-  else next = current ? `${current.replace(/\s*$/, '')}${eol}${eol}${block}${eol}` : `${block}${eol}`;
+  if (at >= 0) next = text.slice(0, at) + block + text.slice(at);
+  else next = text ? `${text.replace(/\s*$/, '')}${eol}${eol}${block}${eol}` : `${block}${eol}`;
   writeAtomic(path, next);
 }
 
@@ -50,15 +74,26 @@ function installSkill(dir: string): string {
   return target;
 }
 
-/** How hook and MCP configs should launch this CLI: the running entry point, by absolute path. */
-export function cliCommand(entry: string = process.argv[1]): { command: string; args: string[]; shell: string } {
+/**
+ * How hook and MCP configs should launch this CLI: the running entry point, by
+ * absolute path, in double quotes. A path with a character a shell reads inside
+ * them (sh's `$` and backtick, cmd's `%`, a quote or a line break) is refused
+ * rather than run as a command (deepseek's project review #7).
+ *
+ * `node` is the Node running this, by path, so a harness whose PATH lacks it
+ * still runs the hooks; but by name on Windows, and wherever its path would need
+ * quotes: hook shells differ there (PowerShell can't run a quoted path as a
+ * command, cmd can't run one with `/`), and the installer puts it on PATH.
+ */
+export function cliCommand(entry: string = process.argv[1], execPath: string = process.execPath, platform: string = process.platform): { node: string; args: string[]; shell: string } {
   const path = resolve(entry).replace(/\\/g, '/');
-  return { command: process.execPath.replace(/\\/g, '/'), args: [path], shell: `node "${path}"` };
+  if (/["$`%\r\n]/.test(path)) throw new BoardError(`The board's path ${path} has a character hook shells would read (" $ \` % or a line break); move the checkout and rerun.`);
+  const node = platform !== 'win32' && /^[\w./+@-]+$/.test(execPath) ? execPath : 'node';
+  return { node, args: [path], shell: `${node} "${path}"` };
 }
 
-function readJson(path: string): Record<string, any> {
-  if (!existsSync(path)) return {};
-  const text = readFileSync(path, 'utf8').trim();
+function readJson(path: string, text: string = existsSync(path) ? readFileSync(path, 'utf8') : ''): Record<string, any> {
+  text = text.trim();
   if (!text) return {};
   let value: unknown;
   try {
@@ -119,10 +154,19 @@ function isBoardHook(h: { command?: string }, entry: string): boolean {
   // A CLI by path: this one, or another checkout of the board (moved, or built
   // to dist/), told by the board core beside it. Another project's own
   // tools/cli/index.js stays (astra's subagent-fixes #5).
-  const path = /"([^"]+[\\/]cli[\\/]index\.(?:ts|js))"/.exec(c)?.[1].replace(/\\/g, '/');
+  const path = boardHookPath(c);
   if (!path) return false;
   if (path === entry) return true;
-  return ['ts', 'js'].some((ext) => existsSync(join(dirname(path), '..', 'core', `board.${ext}`)) && existsSync(join(dirname(path), `setup.${ext}`)));
+  if (['ts', 'js'].some((ext) => existsSync(join(dirname(path), '..', 'core', `board.${ext}`)) && existsSync(join(dirname(path), `setup.${ext}`)))) return true;
+  // A checkout that moved or was deleted leaves nothing to tell it by; a hook in
+  // the board's own layout (src/cli/index.ts, dist/cli/index.js) whose CLI is
+  // gone fails at every event anyway (deepseek's project review #7).
+  return /\/(src\/cli\/index\.ts|dist\/cli\/index\.js)$/.test(path) && !existsSync(path);
+}
+
+/** The CLI a hook command runs, by its quoted path, when it runs one at `.../cli/index.ts` or `.js`. */
+export function boardHookPath(command: string): string | null {
+  return /"([^"]+[\\/]cli[\\/]index\.(?:ts|js))"/.exec(command)?.[1].replace(/\\/g, '/') ?? null;
 }
 
 function mergeHooks(existing: Record<string, unknown>, ours: Record<string, HookGroup>, path: string, entry: string): Record<string, HookGroup[]> {
@@ -158,25 +202,89 @@ export function installCodex(root: string, entry?: string): { files: string[]; m
   writeJson(path, file);
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
-  const mcpCommand = `codex mcp add board --env BOARD_HARNESS=codex -- node "${cli.args[0]}" mcp`;
+  const mcpCommand = `codex mcp add board --env BOARD_HARNESS=codex -- ${cli.shell} mcp`;
   return { files: [path, skill, join(root, 'AGENTS.md')], mcpCommand };
 }
 
 /**
- * Adds the board MCP server to the project's OpenCode 2 config (`opencode.json`,
- * or an existing comment-free `opencode.jsonc`). OpenCode has no hooks: the
- * board MCP server polls the OpenCode service for sessions and wakes. OpenCode
- * reads AGENTS.md and the skills in `.agents/skills`.
+ * JSON text as JSONC reads it: comments and trailing commas become spaces, so
+ * positions and strings stay as they were.
  */
-export function installOpencode(root: string, entry?: string, gitCommonDir: string | null = null): string[] {
+export function stripJsonc(text: string): string {
+  // Each pass copies strings whole, so nothing inside one is touched.
+  const walk = (src: string, other: (i: number) => [string, number]) => {
+    let out = '';
+    for (let i = 0; i < src.length; ) {
+      if (src[i] === '"') {
+        let j = i + 1;
+        while (j < src.length && src[j] !== '"') j += src[j] === '\\' ? 2 : 1;
+        out += src.slice(i, j + 1);
+        i = j + 1;
+      } else {
+        const [s, next] = other(i);
+        out += s;
+        i = next;
+      }
+    }
+    return out;
+  };
+  const blank = (s: string) => s.replace(/[^\r\n]/g, ' ');
+  const plain = walk(text, (i) => {
+    let stop = i + 1;
+    if (text.startsWith('//', i)) {
+      const n = text.indexOf('\n', i);
+      stop = n < 0 ? text.length : n;
+    } else if (text.startsWith('/*', i)) {
+      const n = text.indexOf('*/', i + 2);
+      stop = n < 0 ? text.length : n + 2;
+    }
+    return [stop > i + 1 ? blank(text.slice(i, stop)) : text[i], stop];
+  });
+  const closes = /\s*[}\]]/y;
+  return walk(plain, (i) => {
+    closes.lastIndex = i + 1;
+    return [plain[i] === ',' && closes.test(plain) ? ' ' : plain[i], i + 1];
+  });
+}
+
+/**
+ * The project's OpenCode 2 config with the board MCP server in it, checked
+ * before anything is written: `opencode.json`, or an existing `opencode.jsonc`.
+ * Rewriting a JSONC file with comments would drop them, so one without the
+ * server is refused with the entry to add by hand (deepseek's project review #13).
+ */
+function opencodeConfig(root: string, entry?: string): { path: string; config: Record<string, any>; write: boolean } {
   const cli = cliCommand(entry);
   const jsonc = join(root, 'opencode.jsonc');
   const path = existsSync(jsonc) && !existsSync(join(root, 'opencode.json')) ? jsonc : join(root, 'opencode.json');
+  const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  const plain = stripJsonc(text);
+  const config = readJson(path, plain);
+  const board = { type: 'local', command: [cli.node, ...cli.args, 'mcp'], environment: { BOARD_HARNESS: 'opencode' } };
+  const servers = section(section(config, 'mcp', path), 'servers', path);
+  // Every comment starts with a / that stripping blanked; a trailing comma is no loss.
+  if (![...text].some((c, i) => c === '/' && plain[i] !== '/')) {
+    config.$schema ??= 'https://opencode.ai/config.json';
+    servers.board = board;
+    return { path, config, write: true };
+  }
+  if (JSON.stringify(servers.board) === JSON.stringify(board)) return { path, config, write: false };
+  throw new BoardError(
+    `${path} has comments, which rewriting it would drop. Add the board server to its "mcp" → "servers" by hand and rerun:
+"board": ${JSON.stringify(board)}`,
+  );
+}
+
+/**
+ * Adds the board MCP server to the project's OpenCode 2 config (see
+ * opencodeConfig). OpenCode has no hooks: the board MCP server polls the
+ * OpenCode service for sessions and wakes. OpenCode reads AGENTS.md and the
+ * skills in `.agents/skills`.
+ */
+export function installOpencode(root: string, entry?: string, gitCommonDir: string | null = null): string[] {
+  const { path, config, write } = opencodeConfig(root, entry);
   const created = !existsSync(path);
-  const config = readJson(path);
-  config.$schema ??= 'https://opencode.ai/config.json';
-  section(section(config, 'mcp', path), 'servers', path).board = { type: 'local', command: ['node', ...cli.args, 'mcp'], environment: { BOARD_HARNESS: 'opencode' } };
-  writeJson(path, config);
+  if (write) writeJson(path, config);
   // It holds this machine's absolute path to the board CLI: keep a file we
   // created out of git; one that existed may hold shared settings, so leave it.
   if (created) excludeFromGit(gitCommonDir, '/' + basename(path));
@@ -212,11 +320,10 @@ export function installDsh(root: string, entry: string = CLI_ENTRY, env: NodeJS.
     `      name: '${pathToFileURL(plugin).href.replaceAll("'", "''")}'`,
     DSH_END,
   ].join('\n');
-  let current = existsSync(path) ? readFileSync(path, 'utf8') : '';
-  const eol = current.includes('\r\n') ? '\r\n' : '\n';
-  const end = current.indexOf(DSH_END);
-  const start = end >= 0 ? current.lastIndexOf(DSH_BEGIN, end) : -1;
-  if (start >= 0) current = current.slice(0, start) + current.slice(end + DSH_END.length).replace(/^\r?\n/, '');
+  const before = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  const eol = before.includes('\r\n') ? '\r\n' : '\n';
+  const cut = cutBlocks(before, DSH_BEGIN, DSH_END);
+  let current = cut.at >= 0 ? cut.text.slice(0, cut.at) + cut.text.slice(cut.at).replace(/^\r?\n/, '') : cut.text;
   // A row added by hand would load the plugin twice.
   if (/^\s*-?\s*id:\s*['"]?agent-board['"]?\s*$/m.test(current)) {
     throw new BoardError(`${path} already has an agent-board row outside the board's markers; remove it and rerun.`);
@@ -250,7 +357,7 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
   // Both files are read and checked before either is written.
   const settings = readJson(settingsPath);
   const hooks = section(settings, 'hooks', settingsPath);
-  section(mcp, 'mcpServers', mcpPath).board = { command: 'node', args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'claude-code' } };
+  section(mcp, 'mcpServers', mcpPath).board = { command: cli.node, args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'claude-code' } };
 
   const run = (event: string) => `${cli.shell} hook ${event}`;
   // asyncRewake hooks keep running in the background; Claude Code enforces their
@@ -327,7 +434,7 @@ export type HarnessName = (typeof HARNESSES)[number];
 export const CLI_ENTRY = fileURLToPath(new URL(`./index${extname(fileURLToPath(import.meta.url))}`, import.meta.url));
 
 /** Whether Codex already has the board MCP server (it lives in the user's Codex config, not the repo). */
-function codexHasBoard(env: NodeJS.ProcessEnv = process.env): boolean {
+export function codexHasBoard(env: NodeJS.ProcessEnv = process.env): boolean {
   const config = join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml');
   try {
     return /^\[mcp_servers\.board\]/m.test(readFileSync(config, 'utf8'));
@@ -344,6 +451,8 @@ function codexHasBoard(env: NodeJS.ProcessEnv = process.env): boolean {
  */
 export function initHarnesses(room: Room, which: readonly HarnessName[], dest: string = room.root, entry: string = CLI_ENTRY): string[] {
   const lines: string[] = [];
+  // An OpenCode config it can't take stops the run before anything is written.
+  if (which.includes('opencode')) opencodeConfig(dest, entry);
   if (which.includes('claude')) {
     for (const f of installClaude(dest, entry, room.gitCommonDir)) lines.push(`Wrote ${f}`);
     lines.push('Claude Code: restart it in this repo (and approve the board MCP server) to load the hooks.');

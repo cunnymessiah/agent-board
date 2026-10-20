@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Board } from '../src/core/index.ts';
-import { CLI_ENTRY } from '../src/cli/setup.ts';
+import { doctorReport } from '../src/cli/doctor.ts';
+import { CLI_ENTRY, installClaude, installOpencode } from '../src/cli/setup.ts';
 import { COMMANDS, runCommand, runSlash, shortenWritten } from '../src/web/commands.ts';
-import { join_, tempBoard } from './helpers.ts';
+import { join_, tempBoard, tempDir } from './helpers.ts';
 
 describe('board post from outside a terminal (opus review, P3-6)', () => {
   it('needs --as, so an agent shell never posts as the user by default', () => {
@@ -140,6 +141,8 @@ describe('web slash commands', () => {
 
   it('/doctor checks the setup, outside any transaction', async () => {
     const { board } = tempBoard();
+    // A repo using Codex: the daemon is checked.
+    board.registerSession({ sessionId: 'c', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
     const fixture = fileURLToPath(new URL('./fixtures/fake-codex-daemon.mjs', import.meta.url));
     const prev = process.env.BOARD_CODEX_BIN;
     process.env.BOARD_CODEX_BIN = `"${process.execPath}" "${fixture}"`; // never the real codex
@@ -184,5 +187,57 @@ describe('web slash commands', () => {
     expect(() => runCommand(board, '/frobnicate', 'general')).toThrow(/Unknown command \/frobnicate/);
     expect(() => runCommand(board, 'xpause', 'general')).toThrow(/Commands start with \//);
     expect(board.paused).toBe(false);
+  });
+});
+
+describe("board doctor checks the board's own entries (deepseek's project review #9)", () => {
+  it('reads the hook and MCP entries, not that the files exist, and names a CLI that has gone', async () => {
+    const { board } = tempBoard();
+    const root = board.room.root;
+    mkdirSync(join(root, '.claude'));
+    writeFileSync(join(root, '.claude', 'settings.local.json'), JSON.stringify({ permissions: {} }));
+    writeFileSync(join(root, 'opencode.json'), JSON.stringify({ theme: 'board', mcp: { servers: {} } }));
+    let text = await doctorReport(board);
+    expect(text).toMatch(/^Claude Code: not installed \(board init --claude\)$/m);
+    expect(text).toMatch(/^OpenCode: {4}not installed \(board init --opencode\)$/m);
+    expect(text).not.toMatch(/FIX:.*(settings\.local|opencode)/);
+
+    const entry = join(root, 'src', 'cli', 'index.ts');
+    installClaude(root, entry);
+    installOpencode(root, entry);
+    text = await doctorReport(board);
+    expect(text).toMatch(/^Claude Code: FIX: board hooks in .*: they run .*src\/cli\/index\.ts, which doesn't exist\. Rerun board init --claude\.$/m);
+    expect(text).toMatch(/FIX: the board MCP server in .*\.mcp\.json runs .*index\.ts, which doesn't exist/);
+    expect(text).toMatch(/^OpenCode: {4}FIX: the board MCP server in .*opencode\.json runs/m);
+
+    mkdirSync(dirname(entry), { recursive: true });
+    writeFileSync(entry, '');
+    text = await doctorReport(board);
+    expect(text).toMatch(/^Claude Code: board hooks in .*settings\.local\.json\n {13}board MCP server in .*\.mcp\.json$/m);
+    expect(text).toMatch(/^OpenCode: {4}board MCP server in /m);
+    // A hook taken out is named.
+    const settings = JSON.parse(readFileSync(join(root, '.claude', 'settings.local.json'), 'utf8'));
+    delete settings.hooks.PreToolUse;
+    writeFileSync(join(root, '.claude', 'settings.local.json'), JSON.stringify(settings));
+    expect(await doctorReport(board)).toMatch(/^Claude Code: FIX: board hooks in .*: none for PreToolUse\./m);
+  });
+
+  it("doesn't start a board where there is none, and fails when something needs fixing", () => {
+    const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
+    const run = (cwd: string, env: NodeJS.ProcessEnv = {}) =>
+      spawnSync(process.execPath, ['--no-warnings', cli, 'doctor'], { cwd, env: { ...process.env, BOARD_ROOM_DIR: '', ...env }, encoding: 'utf8' });
+    const repo = tempDir();
+    spawnSync('git', ['init', '-q'], { cwd: repo });
+    const none = run(repo);
+    expect(none.status).toBe(1);
+    expect(none.stderr).toMatch(/No board in .* yet/);
+    expect(existsSync(join(repo, '.board'))).toBe(false);
+
+    const { board } = tempBoard();
+    mkdirSync(join(board.room.root, '.claude'));
+    writeFileSync(join(board.room.root, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node "/gone/src/cli/index.ts" hook stop' }] }] } }));
+    const broken = run(board.room.root, { BOARD_ROOM_DIR: board.room.root });
+    expect(broken.stdout).toMatch(/Claude Code: FIX:/);
+    expect(broken.status).toBe(1);
   });
 });

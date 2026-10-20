@@ -122,8 +122,11 @@ async function tail(args: string[]): Promise<number> {
 
 async function doctor(): Promise<number> {
   const { doctorReport } = await import('./doctor.ts');
-  console.log(await doctorReport(open()));
-  return 0;
+  // It reports on a board; making one where there is none would hide that (deepseek's project review #9).
+  const report = await doctorReport(Board.open(resolveRoom(process.cwd(), process.env, { create: 'never' })));
+  console.log(report);
+  // Something to fix fails the command, so a setup script can check it.
+  return /\bFIX:/.test(report) ? 1 : 0;
 }
 
 export async function main(argv: string[]): Promise<number> {

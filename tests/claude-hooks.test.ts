@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { installClaude, upsertBlock } from '../src/cli/setup.ts';
+import { INSTRUCTION_BLOCK, cliCommand, installClaude, upsertBlock } from '../src/cli/setup.ts';
 import { Board, WAKE_MAX, renderWake, resolveRoom } from '../src/core/index.ts';
 import { idle, modelFromTranscript, modelSwitch, preTool, promptSubmit, sessionEnd, sessionStart, stop, watch } from '../src/hooks/claude.ts';
 import { tempDir } from './helpers.ts';
@@ -582,5 +582,39 @@ describe('board init --claude', () => {
     expect(text).toContain('my own text');
     expect(text.match(/## Agent Board/g)).toHaveLength(1);
     expect(text.replace(/\r\n/g, '')).not.toContain('\n');
+  });
+
+  it("updates the block past a stray end marker, and folds blocks repeated by earlier runs into one (deepseek's project review #14)", () => {
+    const root = tempDir();
+    const path = join(root, 'CLAUDE.md');
+    writeFileSync(path, '# Notes\n<!-- agent-board:end -->\nmine\n');
+    for (let i = 0; i < 3; i++) upsertBlock(path);
+    expect(readFileSync(path, 'utf8')).toBe(`# Notes\n<!-- agent-board:end -->\nmine\n\n${INSTRUCTION_BLOCK}\n`);
+    // What earlier runs left: the stray end, then a block per run, one of them stale.
+    writeFileSync(path, `# Notes\n<!-- agent-board:end -->\nmine\n\n<!-- agent-board:begin -->\nold\n<!-- agent-board:end -->\n\n${INSTRUCTION_BLOCK}\n\n${INSTRUCTION_BLOCK}\nafter\n`);
+    upsertBlock(path);
+    expect(readFileSync(path, 'utf8')).toBe(`# Notes\n<!-- agent-board:end -->\nmine\n\n${INSTRUCTION_BLOCK}\nafter\n`);
+  });
+
+  it("replaces a hook whose board checkout moved away, but not a user's own (deepseek's project review #7)", () => {
+    const root = tempDir();
+    mkdirSync(join(root, '.claude'));
+    const gone = `node "${join(tempDir(), 'moved', 'src', 'cli', 'index.ts').replace(/\\/g, '/')}" hook stop`;
+    const mine = 'node "C:/my-project/tools/cli/index.js" hook stop';
+    writeFileSync(join(root, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [gone, mine].map((command) => ({ type: 'command', command })) }] } }));
+    installClaude(root, join(root, 'src', 'cli', 'index.ts'));
+    const settings = JSON.parse(readFileSync(join(root, '.claude', 'settings.local.json'), 'utf8'));
+    expect(settings.hooks.Stop.flatMap((g: any) => g.hooks.map((h: any) => h.command))).toEqual([mine, expect.stringMatching(/src\/cli\/index\.ts" hook stop$/), expect.stringMatching(/hook watch$/)]);
+  });
+
+  it("refuses a checkout path a hook shell would read, and runs the installing Node where its path is safe to (deepseek's project review #7)", () => {
+    for (const bad of ['/tmp/a"b', '/tmp/$(id)', '/tmp/`id`', 'C:/100%x/']) {
+      expect(() => cliCommand(`${bad}/src/cli/index.ts`)).toThrow(/has a character hook shells would read/);
+    }
+    const entry = join(tempDir(), 'src', 'cli', 'index.ts');
+    const path = entry.replace(/\\/g, '/');
+    expect(cliCommand(entry, '/home/me/.nvm/versions/node/v24.7.0/bin/node', 'linux')).toMatchObject({ node: '/home/me/.nvm/versions/node/v24.7.0/bin/node', shell: `/home/me/.nvm/versions/node/v24.7.0/bin/node "${path}"` });
+    expect(cliCommand(entry, '/opt/my node/bin/node', 'linux').shell).toBe(`node "${path}"`);
+    expect(cliCommand(entry, 'C:\\nvm4w\\nodejs\\node.exe', 'win32').shell).toBe(`node "${path}"`);
   });
 });

@@ -217,3 +217,15 @@ export function excludeFromGit(gitCommonDir: string | null, pattern: string): vo
   mkdirSync(infoDir, { recursive: true });
   appendFileSync(exclude, `${current && !current.endsWith('\n') ? '\n' : ''}${pattern}\n`);
 }
+
+/**
+ * For an agent working in `cwd` whose own `.board/notes/` isn't the board's (in
+ * a linked worktree, or with the board kept in a git dir): where notes go
+ * instead, since one written there is a note nobody else finds and the web view
+ * can't show (deepseek's project review #8). '' when it is the board's.
+ */
+export function notesHint(room: Room, cwd: string): string {
+  const tree = worktreeOf(room, cwd);
+  if (tree === room.root) return '';
+  return `Board notes go in ${join(room.dir, 'notes')}, not this worktree's .board/notes/; refer to them in posts as .board/notes/<name>.`;
+}

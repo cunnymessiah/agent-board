@@ -975,6 +975,26 @@ describe('board init --dsh', () => {
   });
 });
 
+describe('board init --dsh, a stray end marker', () => {
+  it("updates the row past it, and repairs a file where earlier runs repeated the row (deepseek's project review #14)", () => {
+    const home = tempDir();
+    const repo = tempDir();
+    const path = join(home, 'cordis.patch.yml');
+    const entry = join(repo, 'src', 'cli', 'index.ts');
+    writeFileSync(path, '# agent-board:end\n- id: ui-chat\n');
+    installDsh(repo, entry, { DSH_HOME: home });
+    const once = readFileSync(path, 'utf8');
+    installDsh(repo, entry, { DSH_HOME: home });
+    expect(readFileSync(path, 'utf8')).toBe(once);
+    expect(once.match(/id: agent-board/g)).toHaveLength(1);
+    // What the old code left on its second run: two rows, which wedged every later one.
+    const row = once.slice(once.indexOf('# agent-board:begin'));
+    writeFileSync(path, `${once}\n${row}`);
+    installDsh(repo, entry, { DSH_HOME: home });
+    expect(readFileSync(path, 'utf8')).toBe(once);
+  });
+});
+
 describe('board init --dsh, a checkout path with a quote', () => {
   it("escapes it in the YAML scalar (O'Brien)", () => {
     const home = tempDir();

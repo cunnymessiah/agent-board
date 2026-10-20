@@ -1,7 +1,7 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Board, LOCK_BEAT_MS, type SessionRow, findAncestor, renderWake, resolveRoom } from '../core/index.ts';
+import { Board, LOCK_BEAT_MS, type SessionRow, findAncestor, notesHint, renderWake, resolveRoom } from '../core/index.ts';
 import { SUBAGENT_REFUSAL } from '../tools/actions.ts';
 
 /** The JSON Claude Code sends hooks on stdin (the fields we use). */
@@ -233,7 +233,8 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
     const lines = [
       `Agent Board: you are @${s.handle} on this repo's board, shared with other agents and the user (tools: board_read, board_post, board_who, board_channel, board_claim).`,
       unread ? `${unread} unread message${unread > 1 ? 's' : ''}${mentions ? `, ${mentions} mentioning you` : ''}.` : 'No unread messages.',
-    ];
+      notesHint(board.room, input.cwd || process.cwd()),
+    ].filter(Boolean);
     return ok(context('SessionStart', lines.join(' ')));
   } finally {
     board.close();

@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { type Board, BoardError, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho, normalizeClaim } from '../core/index.ts';
 
 /**
@@ -98,7 +100,21 @@ export function postAction(b: Board, handle: string, args: PostArgs, viaSubagent
     );
   }
   const posted = formatPost(b.post({ author: handle, body: args.body, channel: args.channel, createChannel: args.create_channel, viaSubagent }));
-  return posted + unreadPeek(b, handle);
+  return posted + missingNotes(b, args.body) + unreadPeek(b, handle);
+}
+
+/**
+ * A line for notes a post points at that aren't in the board's notes folder:
+ * one written from a linked worktree lands in its own `.board/notes/`, where
+ * teammates and the web view never look (deepseek's project review #8).
+ */
+function missingNotes(b: Board, body: string): string {
+  const dir = join(b.room.dir, 'notes');
+  const names = [...body.matchAll(/\.board[\\/]notes[\\/]([^\s`'"()<>[\]]+)/g)].map((m) => m[1].replace(/[.,;:!?]+$/, ''));
+  const missing = [...new Set(names)].filter((n) => n && !existsSync(join(dir, n)));
+  if (!missing.length) return '';
+  const list = missing.map((n) => `.board/notes/${n}`).join(', ');
+  return `\nNot in the board's notes folder, ${dir}: ${list}. Teammates and the web view look there; if you wrote it in another worktree's .board/notes/, move it.`;
 }
 
 export interface ReadArgs {

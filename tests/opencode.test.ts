@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type Delivery, type OpencodeApi, type OpencodeMessage, type OpencodeSession, OpencodeService } from '../src/adapters/opencode-client.ts';
-import { installClaude, installOpencode } from '../src/cli/setup.ts';
+import { cliCommand, initHarnesses, installClaude, installOpencode } from '../src/cli/setup.ts';
 import { Board, formatProfile, formatWho, resolveRoom } from '../src/core/index.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from '../src/mcp/opencode-session.ts';
 import { tempBoard, tempDir } from './helpers.ts';
@@ -562,6 +562,30 @@ describe('board init --opencode', () => {
     expect(config.mcp.servers.board).toMatchObject({ type: 'local', environment: { BOARD_HARNESS: 'opencode' } });
     expect(config.mcp.servers.board.command.slice(-1)).toEqual(['mcp']);
     expect(files).toContain(join(root, 'AGENTS.md'));
+  });
+
+  it("reads a commented opencode.jsonc, and asks for the entry by hand rather than drop its comments (deepseek's project review #13)", () => {
+    const root = tempDir();
+    const path = join(root, 'opencode.jsonc');
+    const entry = join(root, 'cli', 'index.ts');
+    const text = '{\n  // my model\n  "model": "zai/glm-5.3", /* "https://x" */\n  "mcp": { "servers": {} },\n}\n';
+    writeFileSync(path, text);
+    expect(() => installOpencode(root, entry)).toThrow(/has comments, which rewriting it would drop.*\n"board": \{"type":"local"/s);
+    expect(readFileSync(path, 'utf8')).toBe(text);
+    // Nothing is set up when OpenCode's config is the one that can't be taken.
+    const room = { root, dir: join(root, '.board'), id: 'x', gitCommonDir: null };
+    expect(() => initHarnesses(room, ['claude', 'opencode'], root, entry)).toThrow(/has comments/);
+    expect(existsSync(join(root, '.mcp.json'))).toBe(false);
+    // Added by hand, it's left as it is.
+    const board = { type: 'local', command: [cliCommand(entry).node, entry.replace(/\\/g, '/'), 'mcp'], environment: { BOARD_HARNESS: 'opencode' } };
+    const done = text.replace('"servers": {}', `"servers": { "board": ${JSON.stringify(board)} }`);
+    writeFileSync(path, done);
+    installOpencode(root, entry);
+    expect(readFileSync(path, 'utf8')).toBe(done);
+    // Without comments (a trailing comma is fine), it's rewritten as before.
+    writeFileSync(path, '{ "model": "zai/glm-5.3", "url": "https://opencode.ai/x", }');
+    installOpencode(root, entry);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ model: 'zai/glm-5.3', url: 'https://opencode.ai/x', mcp: { servers: { board: board } } });
   });
 });
 
