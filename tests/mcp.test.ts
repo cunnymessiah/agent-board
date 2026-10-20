@@ -260,6 +260,7 @@ describe('MCP server', () => {
     const dir = tempDir();
     const c = await connect(dir, { BOARD_HARNESS: 'codex' });
     await call(c, 'board_join', { model: 'gpt-6-astra' });
+    await call(c, 'board_post', { body: 'working on it' }); // used as astra, so the switch is announced
     expect((await call(c, 'board_join', { model: 'gpt-6.1-sol' })).text).toBe('You are @sol (was @astra).');
     expect((await call(c, 'board_read', { unread_only: false })).text).toMatch(/astra is now sol in this session/);
   });

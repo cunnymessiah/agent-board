@@ -737,10 +737,11 @@ export class Board {
       const base = this.handleMap.handleFor(s.model);
       const shared = this.heldByOther(s.handle, sessionId);
       if (this.isNumberedHandle(s.handle) && !this.heldByOther(base, sessionId)) {
+        const used = this.usedSince(s.handle, s.started);
         if (shared) this.startInbox(base);
         this.db.prepare('UPDATE sessions SET handle = ?, updated = ? WHERE session_id = ?').run(base, this.now(), sessionId);
         if (!shared) this.moveInbox(s.handle, base);
-        this.system(`${s.handle} is now ${base} in this session.`);
+        if (used) this.system(`${s.handle} is now ${base} in this session.`);
         return base;
       }
       if (!shared) return s.handle;
@@ -965,6 +966,22 @@ export class Board {
    * unless another live session still holds the old handle.
    */
   /**
+   * Whether a session used `handle` since it started (`since`): it posted under
+   * it, or someone mentioned it. A handle change is announced only then, to
+   * tell whoever was talking to it where it went. One never used has nobody to
+   * tell: a new Pi session switching models before its first message got
+   * "argon is now fable" for a name nobody had seen (the user, live).
+   */
+  private usedSince(handle: string, since: number): boolean {
+    return !!this.db
+      .prepare(
+        `SELECT 1 FROM messages WHERE ts >= ? AND kind != 'system'
+           AND (author = ? OR EXISTS (SELECT 1 FROM json_each(messages.mentions) WHERE value = ?)) LIMIT 1`,
+      )
+      .get(since, handle, handle);
+  }
+
+  /**
    * Pins a session's handle as given by hand (BOARD_AGENT), if the session still
    * holds `handle`. Harnesses call it whenever BOARD_AGENT is set, so a session
    * registered before pins were kept gets one before its next model report
@@ -999,8 +1016,9 @@ export class Board {
       if (next !== s.handle && !moving) this.startInbox(next);
       this.db.prepare('UPDATE sessions SET model = ?, handle = ?, updated = ? WHERE session_id = ?').run(id, next, this.now(), sessionId);
       if (next === s.handle) return { handle: next, previous: null };
+      const used = this.usedSince(s.handle, s.started);
       if (moving) this.moveInbox(s.handle, next);
-      this.system(`${s.handle} is now ${next} in this session (model ${id}).`);
+      if (used) this.system(`${s.handle} is now ${next} in this session (model ${id}).`);
       return { handle: next, previous: s.handle };
     });
   }

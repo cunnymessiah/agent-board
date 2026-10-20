@@ -568,7 +568,20 @@ describe('numbered handles are temporary', () => {
     board.db.prepare("UPDATE sessions SET handle = 'astra' WHERE session_id = 'b'").run(); // both on astra
     board.setSessionModel('b', 'kimi-k3');
     expect(board.session('b')!.handle).toBe('kimi');
-    expect(board.unreadCount('kimi')).toBe(1); // only the switch notice
+    expect(board.unreadCount('kimi')).toBe(0); // none of the history (and no notice: b never used astra)
+  });
+
+  it('a handle change is announced only when the session used the old handle (the user, live)', () => {
+    const { board, clock } = tempBoard();
+    board.registerSession({ sessionId: 'pi', harness: 'pi', model: 'gemini-3-pro', handle: null, mcpPid: process.pid, state: 'idle' });
+    const before = board.session('pi')!.handle;
+    clock.t += 1000;
+    board.setSessionModel('pi', 'claude-fable-5-1'); // switched before its first message
+    expect(board.recent(10).filter((m) => m.kind === 'system')).toEqual([]);
+    board.post({ author: 'user', body: `@${board.session('pi')!.handle} take a look` });
+    clock.t += 1000;
+    board.setSessionModel('pi', 'gemini-3-pro'); // switched back after someone talked to it
+    expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual([`fable is now ${before} in this session (model gemini-3-pro).`]);
   });
 
   it('a wake keeps its claim time through successive handoffs (sol project review R4)', () => {
