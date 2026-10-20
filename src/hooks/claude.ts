@@ -95,6 +95,19 @@ function unregisteredKey(sessionId: string): string {
 function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.ProcessEnv, state: string | null): SessionRow | null {
   if (!input.session_id) return null;
   const existing = board.session(input.session_id);
+  // In use again without a SessionStart (after SessionEnd, or Claude's process
+  // gone): it restarts as the Codex hooks' sessions do, so it is live before its
+  // handle is settled and never shares one with a session that took it meanwhile
+  // (argon's review of 3bbbcc6, F1). The watcher (no state) waits for SessionStart instead.
+  if (existing && state !== null && (existing.state === 'offline' || !board.isLive(existing))) {
+    const harness = claudeProc(env);
+    return board.tx(() => {
+      board.restartSession(existing.session_id, harness?.pid ?? null, harness?.started ?? null);
+      board.setSessionState(existing.session_id, state);
+      board.settleHandle(existing.session_id);
+      return board.session(existing.session_id);
+    });
+  }
   // A numbered session (opus-2) takes its base handle once the session holding it
   // has gone, at its next hook or watcher poll, as Codex's do (argon's review of e517965..bc1b329, R2).
   if (existing) return board.settleHandle(existing.session_id) === existing.handle ? existing : board.session(existing.session_id);

@@ -458,6 +458,21 @@ describe('a numbered Claude session', () => {
   });
 });
 
+describe('a Claude session used again without SessionStart', () => {
+  it("restarts before its handle is settled, so it never shares one taken meanwhile (argon's review of 3bbbcc6, F1)", () => {
+    const { dir, env, board, start } = setup();
+    start('c1');
+    sessionEnd({ session_id: 'c1', cwd: dir }, env);
+    start('c2'); // takes @opus while c1 is away
+    promptSubmit({ session_id: 'c1', cwd: dir, prompt: 'back again' }, env);
+    withBoard(board, (b) => {
+      expect(b.session('c2')!.handle).toBe('opus');
+      expect(b.session('c1')).toMatchObject({ handle: 'opus-2', state: 'working' });
+      expect(b.isLive(b.session('c1')!)).toBe(true);
+    });
+  });
+});
+
 describe('board init --claude', () => {
   it('merges the MCP server and hooks into existing config, idempotently', () => {
     const root = tempDir();
