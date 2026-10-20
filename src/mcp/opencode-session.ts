@@ -323,10 +323,11 @@ export class OpencodeSync {
 
   private async deliver(active: Set<string>): Promise<void> {
     if (this.board.paused) return;
-    // The newest live session holds each handle's wakes.
+    // The newest live session holds each handle's wakes. Only this service's: a
+    // server on another service would queue them where the session isn't (sol's review of bbe2cc4, O4).
     const byHandle = new Map<string, SessionRow>();
     for (const r of this.board.liveSessions()) {
-      if (r.harness !== HARNESS || !r.cwd || !samePath(r.cwd, this.directory)) continue;
+      if (r.harness !== HARNESS || !r.cwd || !samePath(r.cwd, this.directory) || !this.sameService(r)) continue;
       const cur = byHandle.get(r.handle);
       if (!cur || r.started > cur.started) byHandle.set(r.handle, r);
     }

@@ -434,6 +434,24 @@ describe('OpenCode windows (the user, live)', () => {
     expect(next.prompts.map((p) => p.id)).toEqual(['ses_1']);
   });
 
+  it("a board server on another OpenCode service doesn't take a mention for this service's session (sol's review of bbe2cc4, O4)", async () => {
+    const { board } = tempBoard();
+    const a = new FakeOpencode();
+    const b = new FakeOpencode();
+    b.pid = process.ppid; // a second service
+    b.sessions = a.sessions;
+    const first = new OpencodeSync(board, a, DIR, a.t, { windows: async () => [1], windowCheckMs: 0 });
+    a.session('ses_1', 'glm-5.3');
+    a.use('ses_1', 'hi');
+    await first.tick();
+    // A second server, on the other service, starts after that use: the session is the first one's.
+    const second = new OpencodeSync(board, b, DIR, a.t, { windows: async () => [1], windowCheckMs: 0, mcpPid: process.ppid });
+    board.post({ author: 'user', body: '@glm for service A' });
+    await second.tick();
+    await first.tick();
+    expect({ a: a.prompts.length, b: b.prompts.length }).toEqual({ a: 1, b: 0 });
+  });
+
   it("a service whose pid an earlier, gone service had isn't taken for that one (sol's review of 2579383, O2)", async () => {
     const { board, oc, sync } = setup();
     board.registerSession({ sessionId: 'ses_old', harness: 'opencode', model: 'glm-5.3', cwd: DIR, harnessPid: oc.pid, mcpPid: dead, state: 'idle' });
