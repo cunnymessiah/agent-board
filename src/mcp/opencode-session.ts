@@ -66,6 +66,16 @@ export function retirePeers(
     if (!r.cwd || !cwd || !samePath(r.cwd, cwd) || keep(r.session_id)) continue;
     board.setSessionState(r.session_id, 'offline');
   }
+  // One taken offline with the last window is replaced too: brought back when a
+  // window opens, it would take a numbered handle beside this one, never retired
+  // (argon's review of a9902a1..e208473, R2).
+  if (harness !== HARNESS) return;
+  for (const key of board.metaKeys(CLOSED_PREFIX)) {
+    const r = board.session(key.slice(CLOSED_PREFIX.length));
+    if (!r || r.session_id === sessionId || r.harness !== harness || r.handle !== handle) continue;
+    if (!r.cwd || !cwd || !samePath(r.cwd, cwd) || keep(r.session_id)) continue;
+    board.setMeta(key, null);
+  }
 }
 
 /**
@@ -217,7 +227,6 @@ export class OpencodeSync {
       }
       return false;
     }
-    if (this.windowsOpen) this.reopen();
     return true;
   }
 
@@ -229,7 +238,7 @@ export class OpencodeSync {
    * offline after a window reopened, until prompted). Only from the service still
    * running: one from before it restarted rejoins when used (sol's review of 2579383, O1).
    */
-  private reopen(): void {
+  private reopen(listed: Set<string>): void {
     if (!this.board.metaKeys(CLOSED_PREFIX).length) return;
     // Chosen inside the transaction: another server relinking a session
     // meanwhile mustn't be overwritten by a stale choice (sol's review of a9902a1, O2).
@@ -245,7 +254,7 @@ export class OpencodeSync {
         }
         if (r.harness !== HARNESS || !r.cwd || !samePath(r.cwd, this.directory)) continue;
         if (!this.board.linkedTo(r, this.mcpPid) && this.board.mcpAlive(r)) continue; // its own server is there to do it
-        if (r.state === 'offline' && this.sameService(r)) chosen.push(r);
+        if (r.state === 'offline' && this.sameService(r) && listed.has(r.session_id)) chosen.push(r);
         // Settled otherwise: back already, or its service gone (it rejoins when used).
         // Another live service's session keeps its record for that service's server (O1).
         else if (r.state !== 'offline' || !this.board.harnessAlive(r)) this.board.setMeta(key, null);
@@ -293,6 +302,10 @@ export class OpencodeSync {
     // handle whatever order the API lists them in.
     here.sort((a, b) => activity(a) - activity(b));
     const byId = new Map(here.map((s) => [s.id, s]));
+    // Back from the window closing, once the service's listing says which still
+    // exist: one deleted meanwhile isn't revived, nor any when the listing fails
+    // (argon's review of a9902a1..e208473, R1).
+    if (this.windowsOpen) this.reopen(new Set(byId.keys()));
     // One session failing to register mustn't hold up the others or delivery.
     for (const s of here) {
       try {

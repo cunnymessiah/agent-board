@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { type Delivery, type OpencodeApi, type OpencodeMessage, type OpencodeSession, OpencodeService } from '../src/adapters/opencode-client.ts';
 import { cliCommand, initHarnesses, installClaude, installCodex, installOpencode } from '../src/cli/setup.ts';
 import { Board, formatProfile, formatWho, resolveRoom } from '../src/core/index.ts';
-import { OpencodeSync, identifyCall, opencodeSessionOf } from '../src/mcp/opencode-session.ts';
+import { OpencodeSync, identifyCall, opencodeSessionOf, retirePeers } from '../src/mcp/opencode-session.ts';
 import { tempBoard, tempDir } from './helpers.ts';
 
 const DIR = 'F:\\repo';
@@ -424,6 +424,32 @@ describe('OpenCode windows (the user, live)', () => {
     await sync.tick(); // this service lists neither
     expect(board.session('ses_other')!.state).toBe('offline');
     expect(board.metaKeys('opencode-closed:')).toEqual(['opencode-closed:ses_other']);
+  });
+
+  it("brings nothing back before the service lists what still exists, and a session replaced meanwhile stays replaced (argon's review of a9902a1..e208473)", async () => {
+    const { board } = tempBoard();
+    const oc = new FakeOpencode();
+    let open: number[] = [4242];
+    const sync = new OpencodeSync(board, oc, DIR, oc.t, { windows: async () => open, windowCheckMs: 0 });
+    oc.session('ses_1', 'glm-5.3');
+    oc.use('ses_1', 'hi');
+    await sync.tick();
+    open = [];
+    await sync.tick();
+    // R1: the window reopens, but the service can't list its sessions this time.
+    open = [4243];
+    const list = oc.listSessions.bind(oc);
+    oc.listSessions = async () => {
+      throw new Error('service busy');
+    };
+    await expect(sync.tick()).rejects.toThrow(/service busy/);
+    expect(board.session('ses_1')!.state).toBe('offline');
+    oc.listSessions = list;
+    // R2: a new glm session joins first and takes the handle; the old one isn't brought back as glm-2.
+    retirePeers(board, 'ses_new', 'glm', DIR, () => false);
+    expect(board.metaKeys('opencode-closed:')).toEqual([]);
+    await sync.tick();
+    expect(board.session('ses_1')!.state).toBe('offline');
   });
 
   it("a session used in a window opened since the last check isn't taken offline on stale news (argon's review, R1)", async () => {
