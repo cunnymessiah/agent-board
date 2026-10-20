@@ -156,6 +156,15 @@ export function procOf(pid: number | null | undefined, started?: number | null):
   return at === null ? null : `${pid}@${Math.round(at)}`;
 }
 
+/**
+ * Whether `handle` is the mapped handle `mapped` or a numbered one of it
+ * (astra-2 of astra). A mapped handle may itself end in a number (astra-9);
+ * stripping any suffix took that for a handle set by hand (sol's allocator review, G2).
+ */
+function ofMappedHandle(handle: string, mapped: string): boolean {
+  return handle === mapped || (handle.startsWith(`${mapped}-`) && /^\d+$/.test(handle.slice(mapped.length + 1)));
+}
+
 /** The start time a stored instance records for `pid`; null if unknown or it names another pid. */
 function startedOf(pid: number, proc: string | null | undefined): number | null {
   const m = proc ? /^(\d+)@(\d+)$/.exec(proc) : null;
@@ -510,17 +519,10 @@ export class Board {
         this.supersedeLocked(sessionId, 'codex', s.handle, s.cwd);
         if (s.model) this.supersedeLocked(sessionId, 'codex', this.handleMap.handleFor(s.model), s.cwd);
       }
-      this.comeBack(sessionId);
+      // Back after a break: a free handle if another took its own, and its model's
+      // own handle again if it held a numbered one now free (sol's review of b10b59c, R2).
+      this.settleHandle(sessionId);
     });
-  }
-
-  /**
-   * A session back in use after a break: a free handle if another took its own,
-   * and its model's own handle again if it held a numbered one that is now free
-   * (sol's review of b10b59c, R2).
-   */
-  private comeBack(sessionId: string): void {
-    this.settleHandle(sessionId);
   }
 
   // --- standby: a harness that is open but has no session yet ---------------
@@ -598,7 +600,7 @@ export class Board {
 
   /** Whether a session's handle is its model's (or a numbered one of it), not one set with BOARD_AGENT. */
   private modelHandled(s: SessionRow): s is SessionRow & { model: string } {
-    return !!s.model && s.handle.replace(/-\d+$/, '') === this.handleMap.handleFor(s.model);
+    return !!s.model && ofMappedHandle(s.handle, this.handleMap.handleFor(s.model));
   }
 
   /**
@@ -675,8 +677,6 @@ export class Board {
   }): SessionRow {
     return this.tx(() => {
       const existing = this.session(input.sessionId);
-      // A resumed session: its handle may have been taken, or a base one freed (argon's review #2).
-      const returning = !!existing && !this.isLive(existing);
       if (existing && input.model && !input.handle) {
         this.setSessionModel(input.sessionId, input.model);
       }
@@ -730,7 +730,10 @@ export class Board {
           procOf(input.harnessPid, input.harnessStarted),
           keepMcp ? (existing!.mcp_proc ?? null) : procOf(input.mcpPid),
         );
-      if (returning) this.comeBack(input.sessionId);
+      // A resumed session's handle may have been taken, or a base one freed
+      // (argon's review #2), and so may a live one's that registers again: a
+      // Claude SessionStart left astra-2 with astra free (sol's allocator review, G1).
+      if (existing) this.settleHandle(input.sessionId);
       return this.session(input.sessionId)!;
     });
   }
@@ -857,7 +860,7 @@ export class Board {
       const id = normalizeModel(model);
       const mapped = this.handleMap.handleFor(id);
       // Same model under its mapped handle (or a numbered variant like astra-2): nothing to do.
-      if (s.model === id && s.handle.replace(/-\d+$/, '') === mapped) return { handle: s.handle, previous: null };
+      if (s.model === id && ofMappedHandle(s.handle, mapped)) return { handle: s.handle, previous: null };
       // A Codex thread switching models takes the new handle from abandoned
       // threads first, as a new thread does, rather than end up numbered (argon's review #3).
       if (s.harness === 'codex') this.supersedeLocked(sessionId, 'codex', mapped, s.cwd);

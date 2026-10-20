@@ -672,6 +672,33 @@ describe('settling handles (settleHandle)', () => {
     expect(board.settleHandle('b')).toBe('astra-2'); // c holds it now
   });
 
+  it("a live session registering again (Claude's SessionStart) takes its freed base handle with its mentions (sol's allocator review, G1)", () => {
+    const { board } = tempBoard();
+    const claude = (id: string) => board.registerSession({ sessionId: id, harness: 'claude-code', model: 'gpt-6-astra', harnessPid: process.pid, state: 'idle' });
+    claude('a');
+    expect(claude('b').handle).toBe('astra-2');
+    board.post({ author: 'user', body: '@astra-2 for b' });
+    board.setSessionState('a', 'offline');
+    board.post({ author: 'user', body: '@astra for whoever is astra' });
+    expect(claude('b').handle).toBe('astra');
+    expect(board.mentionsPending('astra')).toBe(2);
+    expect(board.mentionsPending('astra-2')).toBe(0);
+  });
+
+  it("two live sessions never share a mapped handle that ends in a number (sol's allocator review, G2)", () => {
+    const { board } = tempBoard();
+    board.handleMap.set('gpt-6-astra', 'astra-9');
+    reg(board, 'a');
+    board.setSessionState('a', 'offline');
+    expect(reg(board, 'b').handle).toBe('astra-9');
+    board.post({ author: 'user', body: '@astra-9 for b' });
+    board.restartSession('a', null);
+    board.setSessionState('a', 'idle');
+    expect(board.session('a')!.handle).toBe('astra-9-2');
+    expect(board.session('b')!.handle).toBe('astra-9');
+    expect(board.mentionsPending('astra-9')).toBe(1);
+  });
+
   it('a session renumbered while away goes back to its base handle when it returns and the base is free', () => {
     const { board } = tempBoard();
     reg(board, 'a');
