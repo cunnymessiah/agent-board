@@ -49,12 +49,12 @@ export async function doctorReport(board: Board): Promise<string> {
     `Limits:      posts told ${board.targetChars} chars (${board.limits.maxChars} accepted), ${board.uncapped ? 'agent ping cap off (board cap on to restore it)' : `${board.limits.loopLimit} agent pings per human post, ${board.limits.rateLimit} pings/hour`}`,
     `Live:        ${live.length ? live.map((s) => `@${s.handle} (${s.harness}, ${s.state})`).join(', ') : 'no live agent sessions'}`,
     `Failed:      ${failed.length ? failed.map((f) => `#${f.message_id} → @${f.handle} after ${f.attempts} attempts`).join(', ') : 'no failed deliveries'}`,
-    `Claude Code: ${claudeCheck(tree, installedHooks(hookRecord(room), join(tree, '.claude', 'settings.local.json')))}`,
+    `Claude Code: ${claudeCheck(tree, installedHooks(hookRecord(room)))}`,
   ];
   const codexSessions = board.sessions().filter((s) => s.harness === 'codex');
   const wakerPid = board.getMeta('waker');
   const codexPath = join(tree, '.codex', 'hooks.json');
-  const codexHooks = hookCheck(codexPath, CODEX_HOOKS, '--codex', installedHooks(hookRecord(room), codexPath));
+  const codexHooks = hookCheck(codexPath, CODEX_HOOKS, '--codex', installedHooks(hookRecord(room)));
   lines.push(`Codex hooks: ${codexHooks.text}${codexHooks.installed && !codexHasBoard() ? `\n             FIX: Codex has no board MCP server; ${'`board init --codex`'} prints the command to add it.` : ''}`);
   // Codex's daemon only matters to a repo that uses Codex.
   const usesCodex = codexHooks.installed || codexSessions.length > 0;

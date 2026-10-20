@@ -190,12 +190,17 @@ function recordKey(record: string, config: string): string {
   return relative(dirname(record), resolve(config)).replace(/\\/g, '/');
 }
 
-export function installedHooks(record: string | undefined, config: string): Set<string> {
+/**
+ * Every hook command the record holds, whichever config it was written to: a
+ * command board init wrote is the board's in any config, and its key may name
+ * a path that has since moved (105eb8a's absolute keys, a project moved before
+ * its next init; sol's reviews of 57dcc4f and 9bc1ada, H3 and H3b).
+ */
+export function installedHooks(record: string | undefined): Set<string> {
   if (!record) return new Set();
   try {
     const all = JSON.parse(readFileSync(record, 'utf8'));
-    // Under its relative key, or the absolute one 105eb8a wrote (sol's review of 57dcc4f, H3).
-    const lists = [all[recordKey(record, config)], all[resolve(config)]];
+    const lists: unknown[] = isObject(all) ? Object.values(all) : [];
     return new Set(lists.flatMap((l) => (Array.isArray(l) ? l.filter((c): c is string => typeof c === 'string') : [])));
   } catch {
     return new Set();
@@ -263,7 +268,7 @@ export function installCodex(root: string, entry?: string, record?: string): { f
     Stop: { hooks: [{ type: 'command', command: run('stop'), timeout: 15 }] },
     SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 3 }] },
   };
-  file.hooks = mergeHooks(section(file, 'hooks', path), ours, path, cli.args[0], installedHooks(record, path));
+  file.hooks = mergeHooks(section(file, 'hooks', path), ours, path, cli.args[0], installedHooks(record));
   writeJson(path, file);
   recordHooks(record, path, ours);
   const skill = installSkill(join(root, '.agents', 'skills'));
@@ -449,7 +454,7 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
     // The board's tools refuse a subagent's call (the server alone can't tell who calls).
     PreToolUse: { matcher: 'mcp__board__.*', hooks: [{ type: 'command', command: run('pre-tool'), timeout: 10 }] },
   };
-  settings.hooks = mergeHooks(hooks, ours, settingsPath, cli.args[0], installedHooks(record, settingsPath));
+  settings.hooks = mergeHooks(hooks, ours, settingsPath, cli.args[0], installedHooks(record));
 
   writeJson(mcpPath, mcp);
   // Machine-specific (absolute CLI path): keep it out of git if we created it;

@@ -631,6 +631,11 @@ describe('board init --claude', () => {
     installClaude(moved, join(tempDir(), 'again', 'src', 'cli', 'index.ts'), null, movedRecord);
     expect(readFileSync(movedConfig, 'utf8')).not.toContain('/relocated/');
     expect(Object.keys(JSON.parse(readFileSync(movedRecord, 'utf8')))).toEqual(['../.claude/settings.local.json']);
+    // One whose absolute key names where the project was before it moved (sol's review of 9bc1ada, H3b).
+    writeFileSync(movedRecord, JSON.stringify({ [join(tempDir(), 'original', '.claude', 'settings.local.json')]: JSON.parse(readFileSync(movedRecord, 'utf8'))['../.claude/settings.local.json'] }));
+    installClaude(moved, join(tempDir(), 'last', 'src', 'cli', 'index.ts'), null, movedRecord);
+    expect(readFileSync(movedConfig, 'utf8')).not.toContain('/again/');
+    expect(readFileSync(movedConfig, 'utf8')).toContain('/last/');
     // Without a record (an install from before it), a gone CLI's hooks stay: board doctor names them.
     installClaude(root, join(tempDir(), 'newer', 'src', 'cli', 'index.ts'));
     expect(readFileSync(join(root, '.claude', 'settings.local.json'), 'utf8')).toContain('/new/src/cli/index.ts');
