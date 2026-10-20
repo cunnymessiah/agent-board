@@ -2104,11 +2104,13 @@ export class Board {
     if (opts.unreadOnly === false) {
       // Without a channel, the latest across every channel the reader is in, in
       // one call (a fresh fable session's review); #general is everyone's.
+      // Archived ones stay out, as for unread (argon's review of 93d856b, R2).
       const rows = channel
         ? this.db.prepare('SELECT * FROM messages WHERE channel = ? AND deleted = 0 ORDER BY id DESC LIMIT ?').all(channel, limit)
         : this.db
             .prepare(
               `SELECT * FROM messages WHERE deleted = 0
+                 AND channel IN (SELECT name FROM channels WHERE archived = 0)
                  AND (channel = 'general' OR channel IN (SELECT channel FROM channel_members WHERE handle = ?))
                ORDER BY id DESC LIMIT ?`,
             )

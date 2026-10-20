@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatWho, normalizeClaim, renderMessage } from '../src/core/index.ts';
-import { claimAction } from '../src/tools/actions.ts';
+import { claimAction, whoAction } from '../src/tools/actions.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -476,6 +476,25 @@ describe('catching up (a fresh fable session review, round two)', () => {
     const r = board.read('opus', { unreadOnly: false });
     expect(r.messages.map((m) => m.body)).toEqual(['in general', 'in auth']);
     expect(board.read('opus', { unreadOnly: false, channel: 'web' }).messages.map((m) => m.body)).toEqual(['in web, not mine']);
+    // Not from a channel archived since, as for unread (argon's review of 93d856b, R2); asked for by name, it still reads.
+    board.archiveChannel('auth');
+    expect(board.read('opus', { unreadOnly: false }).messages.map((m) => m.body)).toEqual(['in general']);
+    expect(board.read('opus', { unreadOnly: false, channel: 'auth' }).messages.map((m) => m.body)).toEqual(['in auth']);
+  });
+
+  it("board_who doesn't list a mention as waiting when its own preview showed it and marked it read (argon's review of 93d856b, R3)", () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    join_(board, 'gpt-6-astra', 'codex');
+    const short = board.post({ author: 'astra', body: '@opus have a look' }).message;
+    const out = whoAction(board, 'opus', {});
+    expect(out).not.toContain('Mentions waiting for you');
+    expect(out).toContain('@opus have a look'); // shown in the preview below
+    expect(board.unreadMentions('opus')).toEqual([]);
+    // A long one the preview only names stays waiting, at the top too.
+    const long = board.post({ author: 'astra', body: '@opus ' + 'detail '.repeat(80) }).message;
+    expect(whoAction(board, 'opus', {})).toContain(`Mentions waiting for you: #${long.id} (astra in #general)`);
+    expect(short.id).toBeLessThan(long.id);
   });
 
   it('a post can say which message it answers, shown as ↪ #id; one that no longer exists is refused', () => {

@@ -142,7 +142,11 @@ export function whoAction(b: Board, handle: string | undefined, args: { handle?:
   // must only run once nothing can fail (an unknown handle used to consume
   // an unread mention and cancel its wake; astra's review of 6a9054c).
   const answer = args.handle ? formatProfile(b, args.handle, handle) : formatWho(b, b.who(), handle);
-  return answer + (handle ? unreadPeek(b, handle) : '');
+  if (!handle) return answer;
+  const peek = unreadPeek(b, handle);
+  // The roster again once the preview has marked what it shows as read: its
+  // waiting mentions and unread counts must not list those (argon's review of 93d856b, R3).
+  return (args.handle ? answer : formatWho(b, b.who(), handle)) + peek;
 }
 
 export interface ClaimArgs {

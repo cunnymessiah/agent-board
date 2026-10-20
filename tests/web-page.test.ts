@@ -447,6 +447,19 @@ describe('web page messages', () => {
     expect(line(3).textContent).toBe('↪ #7 (deleted)');
   });
 
+  it("a reply arriving with a newer version of what it answers isn't overruled by an older edit the page saw (argon's review of 93d856b, R1)", async () => {
+    const answer = { ...msg(2, 'opus', 'agreed', 1_010_000), replyTo: 1, reply: { id: 1, author: 'user', channel: 'general', body: 'ship it?', rev: 0 } };
+    const { byId, emit } = await loadPage([answer]); // #1 isn't loaded
+    const line = (id: number) => byId.get('log')!.querySelector(`[data-id="${id}"]`)!.querySelector('.reply')!;
+    emit('change', { id: 1, author: 'user', channel: 'general', body: 'ship it v1', rev: 4, mentions: [], kind: 'chat', ts: 1 });
+    emit('message', { ...msg(3, 'astra', 'me too', 1_020_000), replyTo: 1, reply: { id: 1, author: 'user', channel: 'general', body: 'ship it v2', rev: 6 } });
+    for (let i = 0; i < 3; i++) await flush();
+    expect(line(3).textContent).toBe('↪ #1 user: ship it v2');
+    emit('message', { ...msg(4, 'kimi', 'late', 1_030_000), replyTo: 1, reply: { id: 1, author: '', channel: '', body: '', rev: 7 } });
+    for (let i = 0; i < 3; i++) await flush();
+    expect(line(4).textContent).toBe('↪ #1 (deleted)');
+  });
+
   it('suggests no /init when only a fix by hand updates the setup', async () => {
     const setup = { items: ['the board MCP server in opencode.json (it has comments, which board init keeps: add the entry board init --opencode prints by hand)'], init: [] };
     const { byId } = await loadPage([msg(1, 'user', 'hi')], { state: { members: [], setup } });

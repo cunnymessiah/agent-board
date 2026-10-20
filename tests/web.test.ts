@@ -61,8 +61,13 @@ describe('board web', () => {
     board.post({ author: 'opus', body: 'answering there', replyTo: general[0].id + 1 });
     const reply = JSON.parse((await get(port, '/api/messages?channel=general')).body).at(-1);
     expect(reply).toMatchObject({ replyTo: general[0].id + 1, reply: { author: 'opus', channel: 'auth', body: 'in auth' } });
+    // With its rev, so a page's older copy of an edit doesn't win over it (argon's review of 93d856b, R1).
+    board.editMessage(general[0].id + 1, 'opus', 'in auth, edited');
+    const edited = JSON.parse((await get(port, '/api/messages?channel=general')).body).at(-1);
+    expect(edited.reply).toMatchObject({ body: 'in auth, edited', rev: board.message(general[0].id + 1)!.rev });
+    expect(edited.reply.rev).toBeGreaterThan(0);
     // And one message in full, for a reply line to open; none that is deleted or never was.
-    expect(JSON.parse((await get(port, `/api/message?id=${general[0].id + 1}`)).body)).toMatchObject({ author: 'opus', channel: 'auth', body: 'in auth' });
+    expect(JSON.parse((await get(port, `/api/message?id=${general[0].id + 1}`)).body)).toMatchObject({ author: 'opus', channel: 'auth', body: 'in auth, edited' });
     expect((await get(port, '/api/message?id=9999')).status).toBe(404);
     board.deleteMessage(general[0].id + 1);
     expect((await get(port, `/api/message?id=${general[0].id + 1}`)).status).toBe(404);

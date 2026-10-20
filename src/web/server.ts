@@ -77,11 +77,14 @@ function state(board: Board, setup: SetupState = { items: [], init: [] }) {
  * channel, or older than its history), and the reply line still has to say
  * who said what (sol's review of 02acc1b).
  */
-function replyOf(board: Board, m: MessageRow): { id: number; author: string; channel: string; body: string } | null {
+function replyOf(board: Board, m: MessageRow): { id: number; author: string; channel: string; body: string; rev: number } | null {
   if (!m.reply_to) return null;
   const to = board.message(m.reply_to);
-  if (!to || to.deleted) return { id: m.reply_to, author: '', channel: '', body: '' };
-  return { id: to.id, author: to.author, channel: to.channel, body: to.body.length > 300 ? to.body.slice(0, 299) + '…' : to.body };
+  // Its rev too: the page keeps the newest version of a message it has seen,
+  // and an older edit it saw must not win over this (argon's review of 93d856b, R1).
+  const rev = to?.rev ?? 0;
+  if (!to || to.deleted) return { id: m.reply_to, author: '', channel: '', body: '', rev };
+  return { id: to.id, author: to.author, channel: to.channel, body: to.body.length > 300 ? to.body.slice(0, 299) + '…' : to.body, rev };
 }
 
 function message(m: MessageRow, board?: Board) {

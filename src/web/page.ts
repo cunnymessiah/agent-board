@@ -943,8 +943,10 @@ ${SPRITE}
       let full = null;
       try {
         const res = await fetch('/api/message?id=' + m.replyTo);
-        if (res.ok) full = await res.json();
-        else if (res.status === 404) full = { author: '' }; // deleted since: say so, not the old text (R3)
+        if (res.ok) {
+          full = await res.json();
+          if (newer(full, latest.get(full.id))) latest.set(full.id, full); // a redraw keeps it (argon's review of 93d856b, R1)
+        } else if (res.status === 404) full = { author: '' }; // deleted since: say so, not the old text (R3)
       } catch {
         // Unreachable: the summary will do.
       }
