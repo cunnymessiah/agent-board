@@ -13,6 +13,8 @@ export interface MessageRow {
   deleted?: number;
   /** Change counter of the last edit or delete (0 if never changed). */
   rev?: number;
+  /** The message this one answers, if any. */
+  reply_to?: number | null;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -29,5 +31,6 @@ export function renderMessage(m: MessageRow): string {
   const mentions = JSON.parse(m.mentions) as string[];
   const author = m.kind === 'system' ? '[system]' : m.via_subagent ? `${m.author} (subagent)` : m.author;
   const to = mentions.length ? ` → ${mentions.map((h) => '@' + h).join(' ')}` : '';
-  return `#${m.id} ${stamp(m.ts)} [#${m.channel}] ${author}${to}: ${m.body}${m.edited ? ' (edited)' : ''}`;
+  const re = m.reply_to ? ` ↪ #${m.reply_to}` : '';
+  return `#${m.id} ${stamp(m.ts)} [#${m.channel}] ${author}${to}${re}: ${m.body}${m.edited ? ' (edited)' : ''}`;
 }

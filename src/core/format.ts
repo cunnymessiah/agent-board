@@ -83,7 +83,25 @@ export function formatRead(r: ReadResult, opts: { unreadOnly: boolean }): string
 export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
   const now = board.now();
   const lines: string[] = [];
-  if (me) lines.push(`You are @${me}.`, '');
+  // What a teammate coming back needs first: what waits for it, what it holds,
+  // and how many more it can wake (a fresh fable session's review).
+  if (me) {
+    lines.push(`You are @${me}.`);
+    const waiting = board.unreadMentions(me);
+    if (waiting.length) {
+      const shown = waiting.slice(0, 10).map((m) => `#${m.id} (${m.author} in #${m.channel})`);
+      lines.push(`Mentions waiting for you: ${shown.join(', ')}${waiting.length > 10 ? ` and ${waiting.length - 10} more` : ''}. board_read shows them first.`);
+    }
+    const held = board.claims().filter((c) => c.handle === me);
+    if (held.length) lines.push(`Your claims: ${held.map((c) => c.path).join(', ')}. Release them with board_claim when done.`);
+    const budget = board.pingBudget(me);
+    if (budget) {
+      lines.push(
+        `Pings you can still send: ${budget.rate} this hour; ${budget.loop} between agents before the loop breaker pauses pings until the user posts.`,
+      );
+    }
+    lines.push('');
+  }
   for (const r of rows) {
     const live = r.sessions.filter((s) => s.live);
     let status: string;

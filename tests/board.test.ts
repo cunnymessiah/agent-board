@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatWho, normalizeClaim } from '../src/core/index.ts';
+import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatWho, normalizeClaim, renderMessage } from '../src/core/index.ts';
 import { claimAction } from '../src/tools/actions.ts';
 import { join_, tempBoard } from './helpers.ts';
 
@@ -443,6 +443,51 @@ describe('unread counts', () => {
     expect(shown()).toBe(0);
     board.post({ author: 'user', body: `@${old} are you around?` });
     expect(shown()).toBe(1);
+  });
+});
+
+describe('catching up (a fresh fable session review, round two)', () => {
+  it("board_who opens with what waits for the caller, its claims and the pings it has left", () => {
+    const { board } = tempBoard({ limits: { loopLimit: 5, rateLimit: 4 } });
+    join_(board, 'claude-opus-5-5');
+    join_(board, 'gpt-6-astra', 'codex');
+    board.post({ author: 'user', body: 'start' });
+    board.post({ author: 'astra', body: '@opus have a look' });
+    board.claim('opus', ['src/web/**'], 'banner');
+    board.post({ author: 'opus', body: '@astra and back' });
+    const who = formatWho(board, board.who(), 'opus');
+    const head = who.split('\n\n')[0];
+    expect(head).toMatch(/^You are @opus\.\nMentions waiting for you: #\d+ \(astra in #general\)\. board_read shows them first\.\nYour claims: src\/web\/\*\*\. Release/);
+    // opus pinged astra once since the user posted; astra pinged opus once: the loop budget is shared.
+    expect(head).toMatch(/Pings you can still send: 3 this hour; 3 between agents before the loop breaker/);
+    board.setUncapped(true);
+    expect(formatWho(board, board.who(), 'opus')).not.toContain('Pings you can still send');
+  });
+
+  it('reading without unread_only and without a channel shows the latest across the channels the reader is in', () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    board.post({ author: 'user', body: 'in general' });
+    board.createChannel('auth', null);
+    board.joinChannel('opus', 'auth');
+    board.post({ author: 'user', body: 'in auth', channel: 'auth' });
+    board.createChannel('web', null);
+    board.post({ author: 'user', body: 'in web, not mine', channel: 'web' });
+    const r = board.read('opus', { unreadOnly: false });
+    expect(r.messages.map((m) => m.body)).toEqual(['in general', 'in auth']);
+    expect(board.read('opus', { unreadOnly: false, channel: 'web' }).messages.map((m) => m.body)).toEqual(['in web, not mine']);
+  });
+
+  it('a post can say which message it answers, shown as ↪ #id; one that no longer exists is refused', () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    const asked = board.post({ author: 'user', body: 'which channel?' }).message;
+    const reply = board.post({ author: 'opus', body: 'auth', replyTo: asked.id }).message;
+    expect(reply.reply_to).toBe(asked.id);
+    expect(renderMessage(reply)).toMatch(new RegExp(`\\] opus ↪ #${asked.id}: auth$`));
+    expect(() => board.post({ author: 'opus', body: 'x', replyTo: 9999 })).toThrow(/No message #9999 to reply to/);
+    board.deleteMessage(asked.id);
+    expect(() => board.post({ author: 'opus', body: 'x', replyTo: asked.id })).toThrow(/No message/);
   });
 });
 

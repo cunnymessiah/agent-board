@@ -196,4 +196,9 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (handle, path)
   );
   `,
+  // v16: the message a post answers, shown as ↪ #id, so a reader can follow a
+  // reply back and skip exchanges that aren't theirs (a fresh fable session's review).
+  `
+  ALTER TABLE messages ADD COLUMN reply_to INTEGER;
+  `,
 ];

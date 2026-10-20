@@ -1550,10 +1550,10 @@ export class Board {
     });
   }
 
-  private insertMessage(channel: string, author: string, body: string, mentions: string[], kind: string, viaSubagent: boolean): MessageRow {
+  private insertMessage(channel: string, author: string, body: string, mentions: string[], kind: string, viaSubagent: boolean, replyTo: number | null = null): MessageRow {
     const r = this.db
-      .prepare('INSERT INTO messages (ts, channel, author, via_subagent, body, mentions, kind) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(this.now(), channel, author, viaSubagent ? 1 : 0, body, JSON.stringify(mentions), kind);
+      .prepare('INSERT INTO messages (ts, channel, author, via_subagent, body, mentions, kind, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(this.now(), channel, author, viaSubagent ? 1 : 0, body, JSON.stringify(mentions), kind, replyTo);
     return this.message(Number(r.lastInsertRowid))!;
   }
 
@@ -1595,6 +1595,21 @@ export class Board {
   // with no row any more was an agent's, renamed away (only those are deleted),
   // so it still counts as an agent (sol's project review #1).
 
+  /**
+   * How many more agents `handle` can wake before a limit stops its pings: the
+   * loop breaker's (shared, reset when the user posts) and its own hourly rate.
+   * Null when nothing limits it: the cap is lifted, or it isn't an agent. Shown
+   * in board_who, so an agent knows before its mentions stop waking anyone
+   * (a fresh fable session's review).
+   */
+  pingBudget(handle: string): { loop: number; rate: number } | null {
+    if (this.uncapped || this.handle(handle)?.kind !== 'agent') return null;
+    return {
+      loop: Math.max(0, this.limits.loopLimit - this.agentPingsSince(this.lastHumanPostId())),
+      rate: Math.max(0, this.limits.rateLimit - this.pingsInLastHour(handle)),
+    };
+  }
+
   private agentPingsSince(messageId: number): number {
     const row = this.db
       .prepare(
@@ -1623,7 +1638,7 @@ export class Board {
     return row.n;
   }
 
-  post(input: { author: string; body: string; channel?: string; createChannel?: boolean; viaSubagent?: boolean }): PostResult {
+  post(input: { author: string; body: string; channel?: string; createChannel?: boolean; viaSubagent?: boolean; replyTo?: number }): PostResult {
     const body = input.body.trim();
     if (!body) throw new BoardError('Message is empty.');
     if (body.length > this.limits.maxChars) {
@@ -1634,6 +1649,11 @@ export class Board {
     }
     const authorRow = this.handle(input.author);
     if (!authorRow || authorRow.kind === 'system') throw new BoardError(`Unknown author "${input.author}".`);
+    // The message it answers has to exist, as one a reader can look up (deleted ones can't be).
+    if (input.replyTo !== undefined) {
+      const to = Number.isInteger(input.replyTo) ? this.message(input.replyTo) : null;
+      if (!to || to.deleted) throw new BoardError(`No message #${input.replyTo} to reply to.`);
+    }
     const channelName = normalizeChannel(input.channel ?? 'general');
 
     return this.tx(() => {
@@ -1673,7 +1693,7 @@ export class Board {
       this.joinChannel(input.author, channelName);
       const joined = targets.filter((h) => this.joinChannel(h, channelName));
 
-      const msg = this.insertMessage(channelName, input.author, body, targets, 'chat', !!input.viaSubagent);
+      const msg = this.insertMessage(channelName, input.author, body, targets, 'chat', !!input.viaSubagent, input.replyTo ?? null);
       // With the cap lifted, agents ping each other freely: nothing is counted.
       const counted = authorRow.kind === 'agent' && !this.uncapped;
       const lastHuman = this.lastHumanPostId();
@@ -2082,11 +2102,18 @@ export class Board {
     if (channel && !this.channel(channel)) throw new BoardError(`No channel #${channel}. Open channels: ${this.openChannelList()}.`);
 
     if (opts.unreadOnly === false) {
-      const messages = (
-        this.db
-          .prepare('SELECT * FROM messages WHERE channel = ? AND deleted = 0 ORDER BY id DESC LIMIT ?')
-          .all(channel ?? 'general', limit) as unknown as MessageRow[]
-      ).reverse();
+      // Without a channel, the latest across every channel the reader is in, in
+      // one call (a fresh fable session's review); #general is everyone's.
+      const rows = channel
+        ? this.db.prepare('SELECT * FROM messages WHERE channel = ? AND deleted = 0 ORDER BY id DESC LIMIT ?').all(channel, limit)
+        : this.db
+            .prepare(
+              `SELECT * FROM messages WHERE deleted = 0
+                 AND (channel = 'general' OR channel IN (SELECT channel FROM channel_members WHERE handle = ?))
+               ORDER BY id DESC LIMIT ?`,
+            )
+            .all(handle, limit);
+      const messages = (rows as unknown as MessageRow[]).reverse();
       return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle) };
     }
 

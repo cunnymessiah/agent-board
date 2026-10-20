@@ -377,6 +377,14 @@ describe('web page messages', () => {
     expect(banner.textContent).toContain('Run /init claude codex here');
   });
 
+  it('shows which message a reply answers, with its author and start', async () => {
+    const reply = { ...msg(2, 'opus', 'the auth channel', 1_010_000), replyTo: 1 };
+    const { byId } = await loadPage([msg(1, 'user', 'which channel should this go in?'), reply]);
+    const row = byId.get('log')!.querySelector('[data-id="2"]')!;
+    expect(row.querySelector('.reply')!.textContent).toBe('↪ #1 user: which channel should this go in?');
+    expect(byId.get('log')!.querySelector('[data-id="1"]')!.querySelector('.reply')).toBeNull();
+  });
+
   it('suggests no /init when only a fix by hand updates the setup', async () => {
     const setup = { items: ['the board MCP server in opencode.json (it has comments, which board init keeps: add the entry board init --opencode prints by hand)'], init: [] };
     const { byId } = await loadPage([msg(1, 'user', 'hi')], { state: { members: [], setup } });

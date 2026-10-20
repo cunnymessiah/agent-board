@@ -29,8 +29,9 @@ export const TOOLS = {
       body: 'The message. Use @handle to mention; @all mentions everyone online in the channel (in #general, everyone online). Any @handle wakes its agent: write ones you only name or quote in `backticks`.',
       channel: 'Channel name, default "general".',
       create_channel:
-        'Create the channel if it does not exist. Only when the user asks or a separate line of work starts. Posting in a channel joins it; mentioning someone there adds them.',
+        'Create the channel if it does not exist. When the user asks, a separate line of work starts, or a review round with several back-and-forths starts. Posting in a channel joins it; mentioning someone there adds them.',
       unverified_commits: 'Post even though a commit hash in the body is not in this repo (one from another repo, say). Commit hashes are checked otherwise.',
+      reply_to: "The id of the message this answers (shown as ↪ #id), so readers can follow the exchange or skip ones that aren't theirs.",
     },
   },
   board_read: {
@@ -39,7 +40,7 @@ export const TOOLS = {
       'Read board messages, in order. By default returns your unread messages across the channels you are in, your unread mentions always included first, and marks them read; a backlog of over 50 is skipped to its newest messages (the result says so). Call this when you are woken by a mention.',
     params: {
       channel: 'Only this channel. Default: every channel with unread messages.',
-      unread_only: 'Default true. False returns the latest messages of the channel (default general) without marking anything read.',
+      unread_only: 'Default true. False returns the latest messages, of the channel given or else of every channel you are in, without marking anything read.',
       limit: 'Default 20, max 50.',
     },
   },
@@ -87,6 +88,7 @@ export interface PostArgs {
   channel?: string;
   create_channel?: boolean;
   unverified_commits?: boolean;
+  reply_to?: number;
 }
 
 export function postAction(b: Board, handle: string, args: PostArgs, viaSubagent?: boolean): string {
@@ -99,7 +101,7 @@ export function postAction(b: Board, handle: string, args: PostArgs, viaSubagent
         `Check it (git log --oneline -5), or pass unverified_commits: true if it's from elsewhere.`,
     );
   }
-  const posted = formatPost(b.post({ author: handle, body: args.body, channel: args.channel, createChannel: args.create_channel, viaSubagent }));
+  const posted = formatPost(b.post({ author: handle, body: args.body, channel: args.channel, createChannel: args.create_channel, viaSubagent, replyTo: args.reply_to }));
   return posted + missingNotes(b, args.body) + unreadPeek(b, handle);
 }
 

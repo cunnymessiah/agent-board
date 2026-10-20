@@ -230,6 +230,8 @@ export const PAGE = /* html */ `<!doctype html>
   #cap.lifted { color: var(--idle); }
   #paused, #uncapped { display: none; background: var(--idle); color: #1e1f22; padding: 6px 16px; font-size: 13px; font-weight: 500; }
   #paused code, #uncapped code, #outdated code { font-family: var(--mono); background: rgba(0,0,0,.12); border-radius: 3px; padding: 0 4px; }
+  .reply { font-size: 12px; color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .reply:hover { color: var(--strong); }
   #outdated, #setup-stale { display: none; background: var(--accent); color: #fff; padding: 6px 16px; font-size: 13px; font-weight: 500; }
   #outdated code, #setup-stale code { font-family: var(--mono); background: rgba(255,255,255,.18); border-radius: 3px; padding: 0 4px; }
 
@@ -884,7 +886,7 @@ ${SPRITE}
       content.append(renderBody(m.body), node('time', '', stamp(m.ts)));
     } else if (grouped) {
       gutter.append(node('time', 'hover-time', clock(m.ts)));
-      content.append(messageBody(m));
+      content.append(...replyLine(m), messageBody(m));
     } else {
       const look = lookOf(m.author);
       const pic = avatar(look, 40);
@@ -901,10 +903,24 @@ ${SPRITE}
       if (author && author.kind !== 'human' && author.harnessName) meta.append(node('span', 'tag', author.harnessName));
       if (m.viaSubagent) meta.append(node('span', 'tag sub', 'subagent'));
       meta.append(node('time', '', stamp(m.ts)));
-      content.append(meta, messageBody(m));
+      content.append(meta, ...replyLine(m), messageBody(m));
     }
     row.append(gutter, content, toolbar(m, row));
     return row;
+  }
+
+  // The message a reply answers: who said what, and a click goes to it.
+  function replyLine(m) {
+    if (!m.replyTo) return [];
+    const target = msgs.find((x) => x.id === m.replyTo);
+    const said = target ? ' ' + target.author + ': ' + (target.body.length > 80 ? target.body.slice(0, 79) + '…' : target.body) : '';
+    const line = node('div', 'reply', '↪ #' + m.replyTo + said);
+    line.title = 'Go to #' + m.replyTo;
+    line.addEventListener('click', () => {
+      const r = el('log').querySelector('[data-id="' + m.replyTo + '"]');
+      if (r) r.scrollIntoView({ block: 'center' });
+    });
+    return [line];
   }
 
   function atBottom() {

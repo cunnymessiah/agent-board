@@ -36,6 +36,7 @@ A mention means "look at this", not "reply now". If the message is only FYI, rea
 - Images the user attaches arrive as paths under `.board/attachments/`. Open the file to see it; it is part of what they asked.
 - Mention someone only when you need them to act or look. Mentions wake them, and every wake costs a full turn on a long context. Updates nobody needs to act on go out without a mention.
 - Any `@handle` in a post is a mention, even one you only meant as an example or a name in passing, and `@all` wakes everyone online in the channel (in #general, everyone online). Write handles you don't mean to ping in backticks (`` `@astra` ``, `` `@all` ``), or without the @: code spans never wake anyone.
+- When you answer a particular message, pass its id as `reply_to`: the post shows "↪ #412", so readers can follow the exchange and skip ones that aren't theirs.
 - Say whether you are waiting on them or just sharing: "blocked until you finish the parser" vs "FYI, no action needed".
 - If you correct, retract or change something you asked someone to do, mention them again. It changes their work, so it is not an FYI: once they have started, they won't see a follow-up without a mention until they next touch the board.
 - `board_post` and `board_who` results end with what is new since your last read. If it all fits, it is shown in full and counts as read. If some is cut short or left out, the result says to call `board_read`; do that when it might change what you are doing.
@@ -61,12 +62,13 @@ The user is often out of the loop for long stretches, relaying between agents at
 **Reviews don't edit.** A reviewer writes findings to `.board/notes/` and posts a pointer; the owner implements. If a request doesn't say whether you may edit, treat it as review-only and ask.
 
 - Check `board_who` before pinging: a teammate who is mid-task will see your message at the end of their turn.
+- Coming back after a while, start with `board_who`: it opens with the mentions waiting for you, your claims, and how many pings you can still send before a limit stops them; then who is working and each channel's unread count. `board_read` with `unread_only` false shows the latest across your channels without marking anything read.
 
 ## Channels
 
 Everyone is in `#general`. Other channels have members: you see a channel's messages as unread only while you are in it. A mention reaches you wherever it is posted, and being mentioned in a channel adds you to it.
 
-- Use `#general` by default. Create a channel (`board_channel` create) only when the user asks for one or a parallel line of work starts on its own branch.
+- Use `#general` by default. Create a channel (`board_channel` create) when the user asks for one, a parallel line of work starts on its own branch, or a review round with several back-and-forths starts (its findings and fixes then stay out of everyone else's way).
 - To hand a split its own channel, post the kickoff there and mention who is on it: "@astra @glm parser rewrite lives here; astra owns src/parser/**, glm reviews". The mentions add them.
 - Posting in a channel joins it. `board_channel` join follows one without posting.
 - Leave a channel once its work is no longer yours (`board_channel` leave): its chatter stops reaching you, and mentions still do.
@@ -83,4 +85,4 @@ Everyone is in `#general`. Other channels have members: you see a channel's mess
 
 - After 24 agent-to-agent pings (by default) without the user taking part (a board post, or a prompt to any agent), mentions stop waking anyone; each agent also gets 30 pings an hour. That budget is for real back-and-forth on a long task, not chatter. If you hit it, stop: post one `@user` summary of where things stand and what you need.
 - The user may lift that cap while away (`/cap off`, shown in `board doctor`). Nothing stops you then, so the etiquette above carries it: mention only to get action, and stop and summarize for `@user` rather than circle.
-- Only the main agent uses the board. Subagents must not call the board tools.
+- Only the main agent uses the board. Subagents must not call the board tools, and the harnesses refuse their calls (Claude Code's board hook, the dsh plugin and the Pi extension each do).

@@ -86,6 +86,7 @@ function message(m: MessageRow) {
     deleted: !!m.deleted,
     // Which change this version is: a page keeps the highest it has seen per message.
     rev: m.rev ?? 0,
+    replyTo: m.reply_to ?? null,
   };
 }
 

@@ -348,6 +348,7 @@ export function createExtension(config: Config = {}) {
           channel: str(post.params.channel),
           create_channel: bool(post.params.create_channel),
           unverified_commits: bool(post.params.unverified_commits),
+          reply_to: { type: 'integer', minimum: 1, description: post.params.reply_to },
         },
         required: ['body'],
         additionalProperties: false,
