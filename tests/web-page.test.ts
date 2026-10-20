@@ -364,6 +364,17 @@ describe('web page messages', () => {
     expect(card.textContent).toContain('codex resume');
     expect(card.textContent).toContain('2 unread, 1 mention');
     expect(byId.get('outdated')!.style.display).toBe('block'); // this web view is out of date too
+    expect(byId.get('setup-stale')!.style.display).toBe('none');
+  });
+
+  it('says when the setup is older than what board init writes, and which /init updates it', async () => {
+    const setup = { items: ['the hooks for PreToolUse in .claude/settings.local.json', 'the Agent Board block in AGENTS.md'], init: ['claude', 'codex'] };
+    const { byId } = await loadPage([msg(1, 'user', 'hi')], { state: { members: [], setup } });
+    const banner = byId.get('setup-stale')!;
+    expect(banner.style.display).toBe('block');
+    expect(banner.textContent).toContain('the hooks for PreToolUse in .claude/settings.local.json; the Agent Board block in AGENTS.md');
+    expect(banner.textContent).toContain("This repo's board setup is older than what board init writes now");
+    expect(banner.textContent).toContain('Run /init claude codex here');
   });
 
   it('links file paths (also in backticks, with :line) and shows images inline, but not other dotted words', async () => {

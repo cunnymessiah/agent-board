@@ -3,6 +3,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import { join, sep } from 'node:path';
 import { type Board, BoardError, type MessageRow, formatPost, harnessName, isGitDir, modelMaker, standbyName, worktreeOf } from '../core/index.ts';
+import { initFor, staleSetup } from '../cli/setup.ts';
 import { COMMANDS, runSlash } from './commands.ts';
 import { FileError, MAX_UPLOAD, readRepoFile, saveAttachment } from './files.ts';
 import { PAGE, favicon } from './page.ts';
@@ -22,7 +23,10 @@ const POST_ROUTES: Record<string, 'post' | 'command' | 'edit' | 'delete'> = {
 const NOTE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.md$/;
 
 /** What the page shows about each handle: model, presence, unread count. */
-function state(board: Board) {
+/** What board init would update here: shown as a banner telling the user which /init to run. */
+type SetupState = { items: string[]; init: string[] };
+
+function state(board: Board, setup: SetupState = { items: [], init: [] }) {
   const now = Date.now();
   return {
     room: { id: board.room.id, root: board.room.root },
@@ -62,6 +66,7 @@ function state(board: Board) {
     }),
     // This web view itself runs older code than is on disk.
     outdated: board.runsOldCode(process.pid),
+    setup,
     // Harnesses open without a session yet (Codex until its first prompt after /new or a resume).
     standby: board.standby().map((s) => ({ harness: standbyName(s.harness), sinceAgoMs: now - s.since })),
   };
@@ -239,17 +244,33 @@ async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse,
  * messages, live over Server-Sent Events, with a composer that posts as @user.
  * Viewing never marks anything read, and it listens on 127.0.0.1 only.
  */
+const SETUP_CHECK_MS = 5000;
+
 export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ server: Server; url: string; close: () => Promise<void> }> {
   const pollMs = opts.pollMs ?? 1000;
   board.registerProcess('web');
   const clients = new Set<ServerResponse>();
   let lastId = board.recent(1)[0]?.id ?? 0;
-  let lastState = JSON.stringify(state(board));
   let lastRev = board.lastRev();
   let port = 0;
   const token = randomBytes(24).toString('hex');
   // The worktree this was started in: where the files messages cite are read from.
   const tree = worktreeOf(board.room);
+  // It reads a few files, so every few seconds rather than every poll; a /init shows within that.
+  let setup: SetupState = { items: [], init: [] };
+  let setupAt = -Infinity;
+  const setupNow = (): SetupState => {
+    if (Date.now() - setupAt < SETUP_CHECK_MS) return setup;
+    setupAt = Date.now();
+    try {
+      const items = staleSetup(board.room, tree);
+      setup = { items: items.map((i) => i.what), init: initFor(items) };
+    } catch {
+      // Unreadable now: the last result stands.
+    }
+    return setup;
+  };
+  let lastState = JSON.stringify(state(board, setupNow()));
   const page = PAGE.replace('__BOARD_TOKEN__', token);
 
   const server = createServer((req, res) => {
@@ -291,7 +312,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
 
       if (url.pathname === '/') return send(res, 200, page, 'text/html; charset=utf-8');
       if (url.pathname === '/favicon.svg') return send(res, 200, favicon(Number(url.searchParams.get('n')) || 0), 'image/svg+xml');
-      if (url.pathname === '/api/state') return send(res, 200, JSON.stringify(state(board)));
+      if (url.pathname === '/api/state') return send(res, 200, JSON.stringify(state(board, setupNow())));
       // Which agents were shown a message (asked on hover, so it's always current).
       if (url.pathname === '/api/receipts') {
         const id = Number(url.searchParams.get('id'));
@@ -343,7 +364,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
         // Each is the message as it is now, so replaying one twice is harmless.
         const rev = Number(url.searchParams.get('rev') ?? NaN);
         if (Number.isFinite(rev)) for (const m of board.changedSince(rev)) res.write(changeEvent(m));
-        res.write(`event: state\ndata: ${JSON.stringify(state(board))}\n\n`);
+        res.write(`event: state\ndata: ${JSON.stringify(state(board, setupNow()))}\n\n`);
         clients.add(res);
         req.on('close', () => clients.delete(res));
         return;
@@ -368,7 +389,7 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
         const data = changeEvent(m);
         for (const c of clients) c.write(data);
       }
-      const s = JSON.stringify(state(board));
+      const s = JSON.stringify(state(board, setupNow()));
       // seenAgoMs changes every tick; only push when something else changed.
       // (Every *AgoMs field is a clock: leaving one in made an idle board resend
       // state and rebuild the sidebar each poll; astra's receipts review #3.)

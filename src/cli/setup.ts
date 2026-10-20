@@ -281,13 +281,7 @@ export function installCodex(root: string, entry?: string, record?: string): { f
   const cli = cliCommand(entry);
   const path = join(root, '.codex', 'hooks.json');
   const file = readJson(path);
-  const run = (event: string) => `${cli.shell} hook codex ${event}`;
-  const ours: Record<string, HookGroup> = {
-    SessionStart: { hooks: [{ type: 'command', command: run('session-start'), timeout: 30 }] },
-    UserPromptSubmit: { hooks: [{ type: 'command', command: run('prompt-submit'), timeout: 15 }] },
-    Stop: { hooks: [{ type: 'command', command: run('stop'), timeout: 15 }] },
-    SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 3 }] },
-  };
+  const ours = codexHooks(cli);
   file.hooks = mergeHooks(section(file, 'hooks', path), ours, path, cli.args[0], installedHooks(record));
   writeJson(path, file);
   recordHooks(record, path, ours);
@@ -358,7 +352,7 @@ function opencodeConfig(root: string, entry?: string): { path: string; config: R
   const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
   const plain = stripJsonc(text);
   const config = readJson(path, plain);
-  const board = { type: 'local', command: [cli.node, ...cli.args, 'mcp'], environment: { BOARD_HARNESS: 'opencode' } };
+  const board = opencodeMcp(cli);
   const servers = section(section(config, 'mcp', path), 'servers', path);
   // Every comment starts with a / that stripping blanked; a trailing comma is no
   // loss. By UTF-16 index, as stripping keeps them: an emoji before a URL mustn't
@@ -440,6 +434,47 @@ export function installDsh(root: string, entry: string = CLI_ENTRY, env: NodeJS.
 }
 
 type HookGroup = { matcher?: string; hooks: Record<string, unknown>[] };
+type Cli = ReturnType<typeof cliCommand>;
+
+/** The Claude Code hooks board init writes, by event. */
+export function claudeHooks(cli: Cli): Record<string, HookGroup> {
+  const run = (event: string) => `${cli.shell} hook ${event}`;
+  // asyncRewake hooks keep running in the background; Claude Code enforces their
+  // timeout, so give the watcher 12 hours (it exits on its own a minute earlier).
+  const watcher = { type: 'command', command: run('watch'), asyncRewake: true, timeout: 43_200 };
+  return {
+    SessionStart: { hooks: [{ type: 'command', command: run('session-start'), timeout: 30 }, watcher] },
+    UserPromptSubmit: { hooks: [{ type: 'command', command: run('prompt-submit'), timeout: 15 }] },
+    Stop: { hooks: [{ type: 'command', command: run('stop'), timeout: 15 }, watcher] },
+    PostModelSwitch: { hooks: [{ type: 'command', command: run('model-switch'), timeout: 15 }] },
+    SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 5 }] },
+    // Waiting for the user, after an interrupted turn too (Stop doesn't run then).
+    Notification: { matcher: 'idle_prompt', hooks: [{ type: 'command', command: run('idle'), timeout: 15 }, watcher] },
+    // The board's tools refuse a subagent's call (the server alone can't tell who calls).
+    PreToolUse: { matcher: 'mcp__board__.*', hooks: [{ type: 'command', command: run('pre-tool'), timeout: 10 }] },
+  };
+}
+
+/** The Codex hooks board init writes, by event. */
+export function codexHooks(cli: Cli): Record<string, HookGroup> {
+  const run = (event: string) => `${cli.shell} hook codex ${event}`;
+  return {
+    SessionStart: { hooks: [{ type: 'command', command: run('session-start'), timeout: 30 }] },
+    UserPromptSubmit: { hooks: [{ type: 'command', command: run('prompt-submit'), timeout: 15 }] },
+    Stop: { hooks: [{ type: 'command', command: run('stop'), timeout: 15 }] },
+    SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 3 }] },
+  };
+}
+
+/** The board's entry in Claude Code's `.mcp.json`. */
+function claudeMcp(cli: Cli): Record<string, unknown> {
+  return { command: cli.node, args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'claude-code' } };
+}
+
+/** The board's entry in OpenCode's config. */
+function opencodeMcp(cli: Cli): Record<string, unknown> {
+  return { type: 'local', command: [cli.node, ...cli.args, 'mcp'], environment: { BOARD_HARNESS: 'opencode' } };
+}
 
 /**
  * Writes the board MCP server into `.mcp.json` and the Claude Code hooks into
@@ -457,23 +492,8 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
   // Both files are read and checked before either is written.
   const settings = readJson(settingsPath);
   const hooks = section(settings, 'hooks', settingsPath);
-  section(mcp, 'mcpServers', mcpPath).board = { command: cli.node, args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'claude-code' } };
-
-  const run = (event: string) => `${cli.shell} hook ${event}`;
-  // asyncRewake hooks keep running in the background; Claude Code enforces their
-  // timeout, so give the watcher 12 hours (it exits on its own a minute earlier).
-  const watcher = { type: 'command', command: run('watch'), asyncRewake: true, timeout: 43_200 };
-  const ours: Record<string, HookGroup> = {
-    SessionStart: { hooks: [{ type: 'command', command: run('session-start'), timeout: 30 }, watcher] },
-    UserPromptSubmit: { hooks: [{ type: 'command', command: run('prompt-submit'), timeout: 15 }] },
-    Stop: { hooks: [{ type: 'command', command: run('stop'), timeout: 15 }, watcher] },
-    PostModelSwitch: { hooks: [{ type: 'command', command: run('model-switch'), timeout: 15 }] },
-    SessionEnd: { hooks: [{ type: 'command', command: run('session-end'), timeout: 5 }] },
-    // Waiting for the user, after an interrupted turn too (Stop doesn't run then).
-    Notification: { matcher: 'idle_prompt', hooks: [{ type: 'command', command: run('idle'), timeout: 15 }, watcher] },
-    // The board's tools refuse a subagent's call (the server alone can't tell who calls).
-    PreToolUse: { matcher: 'mcp__board__.*', hooks: [{ type: 'command', command: run('pre-tool'), timeout: 10 }] },
-  };
+  section(mcp, 'mcpServers', mcpPath).board = claudeMcp(cli);
+  const ours = claudeHooks(cli);
   settings.hooks = mergeHooks(hooks, ours, settingsPath, cli.args[0], installedHooks(record));
 
   writeJson(mcpPath, mcp);
@@ -533,6 +553,116 @@ export type HarnessName = (typeof HARNESSES)[number];
 
 /** The CLI the installed configs launch: this checkout's entry point, as source or as built. */
 export const CLI_ENTRY = fileURLToPath(new URL(`./index${extname(fileURLToPath(import.meta.url))}`, import.meta.url));
+
+/** Something board init would change in a setup, and the harnesses whose init changes it. */
+export interface StaleItem {
+  what: string;
+  init: HarnessName[];
+}
+
+/**
+ * What `board init` would change in this repo's setup in `tree`, for the
+ * harnesses set up there: the Agent Board block in CLAUDE.md / AGENTS.md, the
+ * skill copies, the board's hooks (each one's event, matcher, command after the
+ * CLI, timeout and background flag) and its MCP entries. Which Node and CLI
+ * checkout the entries run is left out: another checkout of the board is a
+ * choice, not a stale setup (and board doctor checks that they exist). Empty
+ * when it's current, or nothing is set up.
+ */
+export function staleSetup(room: Room, tree: string, entry: string = CLI_ENTRY, env: NodeJS.ProcessEnv = process.env): StaleItem[] {
+  const cli = cliCommand(entry);
+  const known = installedHooks(hookRecord(room));
+  const text = (path: string) => {
+    try {
+      return readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+    } catch {
+      return null;
+    }
+  };
+  const object = (path: string): Record<string, any> => {
+    try {
+      const v = JSON.parse(stripJsonc(text(path) ?? '').trim() || '{}');
+      return isObject(v) ? v : {};
+    } catch {
+      return {};
+    }
+  };
+  // A hook as compared: where it runs and what, but not by which Node or checkout.
+  const signature = (event: string, g: Record<string, any>, h: Record<string, any>) => {
+    const c = String(h.command);
+    return JSON.stringify([event, g.matcher ?? null, h.type, c.slice(c.lastIndexOf(' hook ')), h.timeout ?? null, h.asyncRewake ?? null]);
+  };
+  const hookDiff = (path: string, ours: Record<string, HookGroup>): { installed: boolean; events: string[] } => {
+    const hooks = object(path).hooks;
+    const have = new Map<string, string>();
+    for (const [event, groups] of Object.entries(isObject(hooks) ? hooks : {})) {
+      for (const g of Array.isArray(groups) ? groups.filter(isObject) : []) {
+        for (const h of Array.isArray(g.hooks) ? g.hooks.filter(isObject) : []) {
+          if (typeof h.command === 'string' && runsBoard(h.command, known)) have.set(signature(event, g, h), event);
+        }
+      }
+    }
+    const want = new Map<string, string>();
+    for (const [event, g] of Object.entries(ours)) for (const h of g.hooks) want.set(signature(event, g, h), event);
+    const events = new Set<string>();
+    for (const [s, e] of want) if (!have.has(s)) events.add(e);
+    for (const [s, e] of have) if (!want.has(s)) events.add(e);
+    return { installed: have.size > 0, events: [...events] };
+  };
+  // An MCP entry as compared: its Node and CLI left out.
+  // Claude Code's is { command: node, args: [cli, ...] }, OpenCode's { command: [node, cli, ...] }.
+  const mcpShape = (e: unknown, list: 'args' | 'command') => {
+    if (!isObject(e) || !Array.isArray(e[list])) return canonical(e);
+    const { command, args, ...rest } = e;
+    return canonical(list === 'args' ? { ...rest, args: args.slice(1) } : { ...rest, args, command: command.slice(2) });
+  };
+  const block = INSTRUCTION_BLOCK.slice(BLOCK_BEGIN.length, -BLOCK_END.length);
+  const blockItem = (file: string, init: HarnessName[], required: boolean): StaleItem | null => {
+    const blocks = blocksOf(text(join(tree, file)) ?? '', BLOCK_BEGIN, BLOCK_END);
+    if (!blocks.length) return required ? { what: `no Agent Board block in ${file}`, init } : null;
+    return blocks.length > 1 || blocks[0] !== block ? { what: `the Agent Board block in ${file}`, init } : null;
+  };
+  const skill = text(SKILL_SOURCE);
+  const skillItem = (dir: string, init: HarnessName[], required: boolean): StaleItem | null => {
+    const copy = text(join(tree, dir, 'agent-board', 'SKILL.md'));
+    if (copy === null) return required ? { what: `no agent-board skill in ${dir}`, init } : null;
+    return copy !== skill ? { what: `the agent-board skill in ${dir}`, init } : null;
+  };
+
+  const items: (StaleItem | null)[] = [];
+  // Claude Code.
+  const settings = join('.claude', 'settings.local.json');
+  const claude = hookDiff(join(tree, settings), claudeHooks(cli));
+  const claudeMcpEntry = object(join(tree, '.mcp.json')).mcpServers?.board;
+  if (claude.installed || claudeMcpEntry !== undefined) {
+    if (claude.events.length) items.push({ what: `the hooks for ${claude.events.join(', ')} in ${settings.replace(/\\/g, '/')}`, init: ['claude'] });
+    if (mcpShape(claudeMcpEntry, 'args') !== mcpShape(claudeMcp(cli), 'args')) items.push({ what: 'the board MCP server in .mcp.json', init: ['claude'] });
+    items.push(blockItem('CLAUDE.md', ['claude'], true), skillItem('.claude/skills', ['claude'], true));
+  }
+  // The harnesses that read AGENTS.md and .agents/skills: Codex and OpenCode set up here,
+  // dsh and Pi machine-wide (so only a copy init made here counts for them).
+  const codexPath = join('.codex', 'hooks.json');
+  const codex = hookDiff(join(tree, codexPath), codexHooks(cli));
+  if (codex.events.length && codex.installed) items.push({ what: `the hooks for ${codex.events.join(', ')} in ${codexPath.replace(/\\/g, '/')}`, init: ['codex'] });
+  const ocFile = ['opencode.json', 'opencode.jsonc'].find((f) => existsSync(join(tree, f)));
+  const ocEntry = ocFile ? object(join(tree, ocFile)).mcp?.servers?.board : undefined;
+  if (ocEntry !== undefined && mcpShape(ocEntry, 'command') !== mcpShape(opencodeMcp(cli), 'command')) items.push({ what: `the board MCP server in ${ocFile}`, init: ['opencode'] });
+  const repoLevel: HarnessName[] = [...(codex.installed ? (['codex'] as const) : []), ...(ocEntry !== undefined ? (['opencode'] as const) : [])];
+  const machineWide: HarnessName[] = [];
+  if (blocksOf(text(join(dshHome(env), 'cordis.patch.yml')) ?? '', DSH_BEGIN, DSH_END).some((b) => /id:\s*['"]?agent-board/.test(b))) machineWide.push('dsh');
+  const pi = object(join(piAgentDir(env), 'settings.json')).extensions;
+  if (Array.isArray(pi) && pi.some((e) => typeof e === 'string' && /[\\/]pi[\\/]extension\.[jt]s$/.test(e))) machineWide.push('pi');
+  const agents = [...repoLevel, ...machineWide];
+  if (agents.length) items.push(blockItem('AGENTS.md', agents, repoLevel.length > 0), skillItem('.agents/skills', agents, repoLevel.length > 0));
+  return items.filter((i): i is StaleItem => i !== null);
+}
+
+/** The init that updates every stale item: one harness per item, the first it names. */
+export function initFor(items: StaleItem[]): HarnessName[] {
+  const pick = new Set<HarnessName>();
+  for (const i of items) if (!i.init.some((h) => pick.has(h))) pick.add(i.init[0]);
+  return [...pick];
+}
 
 /** Whether Codex already has the board MCP server (it lives in the user's Codex config, not the repo). */
 export function codexHasBoard(env: NodeJS.ProcessEnv = process.env): boolean {

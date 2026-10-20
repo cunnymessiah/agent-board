@@ -49,6 +49,7 @@ describe('board web', () => {
     ]);
     expect(state.members.find((m: any) => m.handle === 'opus')).toMatchObject({ status: 'idle', harness: 'claude-code', model: 'claude-opus-5-5' });
     expect(state.standby).toEqual([]);
+    expect(state.setup).toEqual({ items: [], init: [] }); // nothing set up here for board init to update
     board.setStandby(process.ppid, { harness: 'codex', harnessPid: 4242, cwd: board.room.root, since: Date.now() });
     expect(JSON.parse((await get(port, '/api/state')).body).standby).toMatchObject([{ harness: 'Codex' }]);
 

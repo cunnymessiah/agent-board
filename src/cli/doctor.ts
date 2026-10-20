@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { assertSafeCodexCommand } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
-import { DSH_BEGIN, DSH_END, blocksOf, boardHookLaunch, codexHasBoard, dshHome, hookRecord, installedHooks, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
+import { DSH_BEGIN, DSH_END, type StaleItem, blocksOf, boardHookLaunch, codexHasBoard, dshHome, hookRecord, initFor, staleSetup, installedHooks, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
 
 /**
  * `codex app-server daemon version`, or null when it can't be read. Asynchronous,
@@ -105,6 +105,8 @@ export async function doctorReport(board: Board): Promise<string> {
     ...board.oldCodeProcesses().filter((p) => p.kind !== 'mcp').map((p) => `${p.kind} (pid ${p.pid})`),
   ];
   lines.push(`Board code:  ${stale.length ? `older code still running in ${stale.join(', ')}; restart to pick up changes` : 'every running board process is up to date'}`);
+  // What board init writes changes with the board (a new hook, the block's wording, the skill).
+  lines.push(`Setup:       ${setupLine(staleSetup(room, tree))}`);
   return lines.join('\n');
 }
 
@@ -257,6 +259,13 @@ function dshCheck(patch: string): string {
   }
   if (!plugin) return `FIX: the board's row in ${patch} doesn't name the plugin by file URL; rerun board init --dsh`;
   return existsSync(plugin) ? `board plugin row in ${patch}` : `FIX: ${patch} loads ${plugin}, which doesn't exist; rerun board init --dsh`;
+}
+
+/** The doctor's line for staleSetup's result. */
+export function setupLine(items: StaleItem[]): string {
+  if (!items.length) return 'matches what board init writes';
+  const which = initFor(items);
+  return `FIX: older than what board init writes now: ${items.map((i) => i.what).join('; ')}. Run board init ${which.map((h) => `--${h}`).join(' ')} (or /init ${which.join(' ')} in the web view), then restart those sessions.`;
 }
 
 /** A file's text, or '' when it can't be read. */

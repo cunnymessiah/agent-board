@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Board } from '../src/core/index.ts';
-import { doctorReport } from '../src/cli/doctor.ts';
-import { CLI_ENTRY, hookRecord, installClaude, installOpencode } from '../src/cli/setup.ts';
+import { doctorReport, setupLine } from '../src/cli/doctor.ts';
+import { CLI_ENTRY, hookRecord, initFor, installClaude, installCodex, installOpencode, staleSetup } from '../src/cli/setup.ts';
 import { COMMANDS, runCommand, runSlash, shortenWritten } from '../src/web/commands.ts';
 import { join_, tempBoard, tempDir } from './helpers.ts';
 
@@ -349,5 +349,45 @@ describe("board doctor's remaining checks (argon's review of 798479c..035e94d)",
       if (prev === undefined) delete process.env.DSH_HOME;
       else process.env.DSH_HOME = prev;
     }
+  });
+});
+
+describe('the setup check: what board init would update', () => {
+  it("is empty after board init, names what drifted and the init that updates it, and shows in doctor and the web view's state", async () => {
+    const { board } = tempBoard();
+    const root = board.room.root;
+    const env = { DSH_HOME: root, PI_CODING_AGENT_DIR: root }; // no machine-wide dsh or Pi here
+    expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([]); // nothing set up
+    installClaude(root, CLI_ENTRY, null, hookRecord(board.room));
+    installCodex(root, CLI_ENTRY, hookRecord(board.room));
+    expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([]);
+
+    // A hook's timeout changed, one removed, the skill an old copy, the block reworded.
+    const path = join(root, '.claude', 'settings.local.json');
+    const settings = JSON.parse(readFileSync(path, 'utf8'));
+    settings.hooks.Stop[0].hooks[0].timeout = 99;
+    delete settings.hooks.PreToolUse;
+    writeFileSync(path, JSON.stringify(settings));
+    writeFileSync(join(root, '.claude', 'skills', 'agent-board', 'SKILL.md'), 'an older skill');
+    writeFileSync(join(root, 'AGENTS.md'), readFileSync(join(root, 'AGENTS.md'), 'utf8').replace('Keep posts short', 'Keep posts tiny'));
+    const mcp = JSON.parse(readFileSync(join(root, '.mcp.json'), 'utf8'));
+    mcp.mcpServers.board.env = {};
+    writeFileSync(join(root, '.mcp.json'), JSON.stringify(mcp));
+    const items = staleSetup(board.room, root, CLI_ENTRY, env);
+    expect(items).toEqual([
+      { what: 'the hooks for Stop, PreToolUse in .claude/settings.local.json', init: ['claude'] },
+      { what: 'the board MCP server in .mcp.json', init: ['claude'] },
+      { what: 'the agent-board skill in .claude/skills', init: ['claude'] },
+      { what: 'the Agent Board block in AGENTS.md', init: ['codex'] },
+    ]);
+    expect(initFor(items)).toEqual(['claude', 'codex']);
+    expect(setupLine(items)).toMatch(/^FIX: older than what board init writes now: .*Run board init --claude --codex \(or \/init claude codex in the web view\)/);
+
+    // Another checkout of the board, or another Node, isn't a stale setup.
+    installClaude(root, CLI_ENTRY, null, hookRecord(board.room));
+    installCodex(root, CLI_ENTRY, hookRecord(board.room));
+    const other = join(tempDir(), 'src', 'cli', 'index.ts');
+    expect(staleSetup(board.room, root, other, env)).toEqual([]);
+    expect(setupLine([])).toBe('matches what board init writes');
   });
 });

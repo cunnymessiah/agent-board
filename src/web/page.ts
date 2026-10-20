@@ -230,8 +230,8 @@ export const PAGE = /* html */ `<!doctype html>
   #cap.lifted { color: var(--idle); }
   #paused, #uncapped { display: none; background: var(--idle); color: #1e1f22; padding: 6px 16px; font-size: 13px; font-weight: 500; }
   #paused code, #uncapped code, #outdated code { font-family: var(--mono); background: rgba(0,0,0,.12); border-radius: 3px; padding: 0 4px; }
-  #outdated { display: none; background: var(--accent); color: #fff; padding: 6px 16px; font-size: 13px; font-weight: 500; }
-  #outdated code { background: rgba(255,255,255,.18); }
+  #outdated, #setup-stale { display: none; background: var(--accent); color: #fff; padding: 6px 16px; font-size: 13px; font-weight: 500; }
+  #outdated code, #setup-stale code { font-family: var(--mono); background: rgba(255,255,255,.18); border-radius: 3px; padding: 0 4px; }
 
   .badge.old { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 700; text-transform: uppercase;
                background: rgba(240,178,50,.18); color: var(--idle); vertical-align: 1px; }
@@ -465,6 +465,7 @@ ${SPRITE}
 <main>
   <header><select id="chan-select" aria-label="Channel"></select><span class="hash">#</span><span id="title">general</span><span id="topic"></span><span id="count"></span><button id="cap" type="button"></button><button id="sound" type="button"></button></header>
   <div id="outdated" class="banner-bar">⟳ This web view runs older board code than is on disk. Restart <code>board web</code> to update.</div>
+  <div id="setup-stale" class="banner-bar"></div>
   <div id="paused">⏸ The board is paused: posts still arrive, but nobody is woken. Run <code>board resume</code> to turn wakes back on.</div>
   <div id="uncapped">∞ The agent ping cap is off: agents can ping each other without limit. <code>/cap on</code> (or the ∞ button) restores it.</div>
   <div id="log"></div>
@@ -1137,6 +1138,15 @@ ${SPRITE}
     el('uncapped').style.display = state.uncapped ? 'block' : 'none';
     renderCap();
     el('outdated').style.display = state.outdated ? 'block' : 'none';
+    // The repo's setup is older than what board init writes now: name what, and the /init to run.
+    const setup = state.setup || { items: [], init: [] };
+    const stale = el('setup-stale');
+    stale.style.display = setup.items.length ? 'block' : 'none';
+    if (setup.items.length) {
+      const run = '/init ' + setup.init.join(' ');
+      stale.replaceChildren('⚙ This repo\\'s board setup is older than what board init writes now (' + setup.items.join('; ') + '). Run ', node('code', '', run), ' here, then restart those sessions.');
+      stale.title = run;
+    }
 
     const chans = el('channels');
     const head = node('h2', 'chan-head', 'Channels');
