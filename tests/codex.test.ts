@@ -167,6 +167,24 @@ describe("a thread's Codex window, kept and checked (sonnet review)", () => {
     b.close();
   });
 
+  it("isLive's own window check answers from the record as it is now when another connection records a new window meanwhile (deepseek's review of e517965..HEAD, F1)", () => {
+    const { open } = setup();
+    const b = open();
+    const other = open();
+    const at = Date.now();
+    b.setMeta('codex-window:th-1', JSON.stringify({ pid: 2 ** 22 + 19, started: at - 3600_000 })); // exited
+    const fresh = { pid: process.pid, started: at };
+    const mark = b.markWindowGone.bind(b);
+    b.markWindowGone = (thread, w) => {
+      other.setMeta('codex-window:th-1', JSON.stringify(fresh)); // the resume's server records its window first
+      return mark(thread, w);
+    };
+    expect(b.codexWindowClosed('th-1')).toBe(false);
+    expect(b.codexWindow('th-1')).toEqual({ ...fresh, gone: false });
+    other.close();
+    b.close();
+  });
+
   it('a malformed record is no record, not a failed liveness check', () => {
     const { open, start } = setup();
     start('th-1');

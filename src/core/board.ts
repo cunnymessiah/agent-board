@@ -670,8 +670,13 @@ export class Board {
     if (w === null) return false;
     if (w.gone) return true;
     if (pidAlive(w.pid)) return false;
-    this.markWindowGone(threadId, w);
-    return true;
+    if (this.markWindowGone(threadId, w)) return true;
+    // Declined: the record as it is now answers (deepseek's review of e517965..HEAD, F1),
+    // as in checkWindow. Still this window, the board was only busy: it has exited.
+    const now = this.codexWindow(threadId);
+    if (!now) return false;
+    if (now.gone || (now.pid === w.pid && now.started === w.started)) return true;
+    return !pidAlive(now.pid);
   }
 
   /**
