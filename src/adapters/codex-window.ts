@@ -55,11 +55,8 @@ export function checkWindow(board: Board, threadId: string, windows: () => Start
   const w = board.codexWindow(threadId);
   if (!w) return false;
   if (w.gone) return true;
-  if (!pidAlive(w.pid)) {
-    // Recorded, so a process later given the pid doesn't reopen it (argon's review of 51cd8fc, R2).
-    board.markWindowGone(threadId, w);
-    return true;
-  }
+  // Recorded, so a process later given the pid doesn't reopen it (argon's review of 51cd8fc, R2).
+  if (!pidAlive(w.pid)) return gone(board, threadId, w);
   if (w.started === null) return false;
   let list: StartedProc[];
   try {
@@ -68,8 +65,17 @@ export function checkWindow(board: Board, threadId: string, windows: () => Start
     return false; // can't tell: keep it
   }
   if (list.some((p) => isWindow(p, w))) return false;
-  board.setMeta(codexWindowKey(threadId), JSON.stringify({ ...w, gone: true }));
-  return true;
+  return gone(board, threadId, w);
+}
+
+/**
+ * Records window `w` gone, if it is still the thread's recorded window. If
+ * another connection recorded a new one (or forgot it) meanwhile, the answer is
+ * the record as it is now, not the stale reading: a supervisor told "gone" would
+ * take a valid replacement session offline (sol's verification of ee4e145, W2b).
+ */
+function gone(board: Board, threadId: string, w: CodexWindow): boolean {
+  return board.markWindowGone(threadId, w) || board.codexWindowClosed(threadId);
 }
 
 /** Whether a process is the recorded window: same pid and, when recorded, the same start. */

@@ -149,6 +149,24 @@ describe("a thread's Codex window, kept and checked (sonnet review)", () => {
     b.close();
   });
 
+  it("a window another connection records while the check lists windows stands: the check neither overwrites it nor reports it gone (sol's verification of ee4e145, W2b)", () => {
+    const { open } = setup();
+    const b = open();
+    const other = open();
+    const at = Date.now();
+    recordWindow(b, 'th-1', at, () => [{ pid: process.pid, started: at - 700 }]);
+    const fresh = { pid: process.pid, started: at + 30_000 }; // the same pid, a new window half a minute on
+    // The old window isn't listed, but meanwhile another server records the thread's new one.
+    const windows = () => {
+      other.setMeta('codex-window:th-1', JSON.stringify(fresh));
+      return [fresh];
+    };
+    expect(checkWindow(b, 'th-1', windows)).toBe(false);
+    expect(b.codexWindow('th-1')).toEqual({ ...fresh, gone: false });
+    other.close();
+    b.close();
+  });
+
   it('a malformed record is no record, not a failed liveness check', () => {
     const { open, start } = setup();
     start('th-1');
