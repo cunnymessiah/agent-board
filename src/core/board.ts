@@ -174,6 +174,8 @@ export function normalizeClaim(path: string): string {
   const raw = path.trim().replace(/\\/g, '/');
   if (!raw) return '';
   const dir = raw.endsWith('/');
+  // `src/**/../x` would resolve to `src/x`, a narrower claim than it names (argon's review of 798479c, R1).
+  if (/[*?[][^/]*\/(.*\/)?\.\.(\/|$)/.test(raw)) throw new BoardError(`"${path}" has .. after a wildcard: name the path it means.`);
   const n = posix.normalize(raw);
   const p = n === '.' || n === './' ? '' : n.replace(/\/$/, '');
   if (p === '..' || p.startsWith('../') || posix.isAbsolute(p) || /^[a-z]:/i.test(p)) throw new BoardError(`"${path}" isn't in the repo: claim repo-relative paths.`);
@@ -181,19 +183,29 @@ export function normalizeClaim(path: string): string {
 }
 
 /**
- * Whether two claimed paths can name the same file: equal files, or a directory
- * or glob whose fixed part leads into the other. Errs towards overlap (src/*.ts
- * and src/waker/x.ts overlap), and ignores case, as Windows does.
+ * The prefix every file a claimed path can name starts with: a glob's fixed
+ * part, or for a plain path `p/`, since `p` may be a directory whether or not
+ * it ends in `/` (`p` itself counts too: `p/` ends where `p` does). Lowercase,
+ * as Windows ignores case.
+ */
+function claimKey(p: string): string {
+  const i = p.search(/[*?[]/);
+  return (i < 0 ? p.replace(/\/$/, '') + '/' : p.slice(0, i)).toLowerCase();
+}
+
+/**
+ * Whether two claimed paths can name the same file: one's prefix leads into the
+ * other's, so `src/waker` overlaps `src/waker/x.ts` (argon's review of 798479c,
+ * R1). Errs towards overlap (src/*.ts and src/waker/x.ts overlap).
  */
 export function claimsOverlap(a: string, b: string): boolean {
-  const open = (p: string) => /[*?[]/.test(p) || p.endsWith('/');
-  const base = (p: string) => {
-    const i = p.search(/[*?[]/);
-    return (i < 0 ? p : p.slice(0, i)).toLowerCase();
-  };
-  if (!open(a) && !open(b)) return a.toLowerCase() === b.toLowerCase();
-  const [x, y] = [base(a), base(b)];
-  return (open(a) && y.startsWith(x)) || (open(b) && x.startsWith(y));
+  const [x, y] = [claimKey(a), claimKey(b)];
+  return x.startsWith(y) || y.startsWith(x);
+}
+
+/** Whether two claimed paths are the same claim, whatever their case or trailing `/`. */
+function sameClaim(a: string, b: string): boolean {
+  return a.replace(/\/$/, '').toLowerCase() === b.replace(/\/$/, '').toLowerCase();
 }
 
 /** The board meta lock of the process that checks a room's recorded processes (see reconcileRooms). */
@@ -1021,7 +1033,10 @@ export class Board {
       .prepare('INSERT OR IGNORE INTO channel_members (channel, handle, joined) SELECT channel, ?, joined FROM channel_members WHERE handle = ?')
       .run(to, from);
     this.db.prepare('DELETE FROM channel_members WHERE handle = ?').run(from);
-    // Its claims too: the work goes on under the new handle.
+    // Its claims too: the work goes on under the new handle. Claims already on
+    // it are an ended session's, and would come back to life as this one's
+    // (argon's review of 798479c, R2).
+    this.db.prepare('DELETE FROM claims WHERE handle = ?').run(to);
     this.db.prepare('INSERT OR IGNORE INTO claims (handle, path, note, since) SELECT ?, path, note, since FROM claims WHERE handle = ?').run(to, from);
     this.db.prepare('DELETE FROM claims WHERE handle = ?').run(from);
     // What the conversation has read, it has read under its new handle too.
@@ -1237,8 +1252,9 @@ export class Board {
   release(handle: string, paths?: string[]): string[] {
     return this.tx(() => {
       const mine = (this.db.prepare('SELECT path FROM claims WHERE handle = ? ORDER BY since, path').all(handle) as { path: string }[]).map((r) => r.path);
-      const want = paths?.length ? new Set(paths.map(normalizeClaim)) : null;
-      const gone = want ? mine.filter((p) => want.has(p)) : mine;
+      // Named as claimed or not: src/core/board.ts releases src/Core/Board.ts (argon's review of 798479c, R1).
+      const want = paths?.length ? paths.map(normalizeClaim).filter(Boolean) : null;
+      const gone = want ? mine.filter((p) => want.some((w) => sameClaim(w, p))) : mine;
       const drop = this.db.prepare('DELETE FROM claims WHERE handle = ? AND path = ?');
       for (const p of gone) drop.run(handle, p);
       return gone;

@@ -142,7 +142,16 @@ function claimNote(max: number, verb: string, paths: string[], note: string, tak
   const after = named.length > max / 4 ? ` (taking over from ${takenFrom.length} offline members)` : named;
   const count = `${verb} ${paths.length} path${paths.length > 1 ? 's' : ''} (board_who lists them)`;
   const room = Math.min(Math.floor(max / 2), max - count.length - after.length - ' for .'.length);
-  const said = room <= 1 ? '' : note.length > room ? note.slice(0, room - 1) + '…' : note;
+  // The note's @handles go in code spans, so `update @types/node` neither fails as
+  // an unknown handle nor wakes anyone, and its backticks become quotes, so they
+  // can't pair with the spans around paths and handles (argon's review of 798479c, R3).
+  const quote = (s: string) => s.replace(/`/g, "'").replace(/@[a-z][a-z0-9_-]*/gi, (m) => '`' + m + '`');
+  let said = room <= 1 ? '' : quote(note);
+  if (said.length > room) {
+    let n = note.length;
+    while (n > 0 && quote(note.slice(0, n)).length + 1 > room) n--;
+    said = n ? quote(note.slice(0, n)) + '…' : '';
+  }
   const tail = `${said ? ` for ${said}` : ''}${after}.`;
   const more = (n: number) => (n ? ` and ${n} more (board_who lists them)` : '');
   const code = paths.map((p) => '`' + p.replace(/`/g, '') + '`');

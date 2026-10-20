@@ -372,6 +372,53 @@ describe('claims', () => {
     board.forgetHandles(['sol']);
     expect(board.claims()).toEqual([]);
   });
+
+  it("a directory named without / overlaps what's in it, and release ignores case and a trailing / (argon's review of 798479c, R1)", () => {
+    expect(claimsOverlap('src/waker', 'src/waker/index.ts')).toBe(true);
+    expect(claimsOverlap('src/waker', 'src/waker/**')).toBe(true);
+    expect(claimsOverlap('src/waker', 'src/waker/')).toBe(true);
+    expect(claimsOverlap('src/waker/*.ts', 'src/waker')).toBe(true);
+    expect(claimsOverlap('src/waker', 'src/waker-old/x.ts')).toBe(false);
+    expect(claimsOverlap('src/a.ts', 'src/a.tsx')).toBe(false);
+    expect(() => normalizeClaim('src/waker/*/../core/board.ts')).toThrow(/after a wildcard/);
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    board.claim('opus', ['src/Core/Board.ts', 'src/waker/'], null);
+    expect(board.release('opus', ['src/core/board.ts', 'src/waker'])).toEqual(['src/Core/Board.ts', 'src/waker/']);
+    expect(board.claims()).toEqual([]);
+  });
+
+  it("a session moving to a handle doesn't bring back the claims an ended session left on it (argon's review of 798479c, R2)", () => {
+    const { board } = tempBoard();
+    const old = board.registerSession({ sessionId: 'old', harness: 'codex', model: 'gpt-6.1-sol', mcpPid: process.pid, state: 'idle' }).session_id;
+    board.claim('sol', ['src/waker/**'], 'an ended session');
+    board.setSessionState(old, 'offline');
+    const s = join_(board, 'gpt-6-astra', 'codex');
+    board.claim('astra', ['src/core/board.ts'], 'current work');
+    board.setSessionModel(s, 'gpt-6.1-sol');
+    expect(board.claims().map((c) => [c.handle, c.path, c.note])).toEqual([['sol', 'src/core/board.ts', 'current work']]);
+  });
+
+  it("a claim's note never mentions anyone, and its backticks can't unquote a holder (argon's review of 798479c, R3)", () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    const astra = join_(board, 'gpt-6-astra', 'codex');
+    claimAction(board, 'opus', { action: 'claim', paths: 'package.json', note: 'update @types/node for @astra and @all' });
+    expect(board.claims().map((c) => c.path)).toEqual(['package.json']);
+    expect(board.mentionsPending('astra')).toBe(0);
+    board.claim('astra', ['src/x.ts'], null);
+    board.setSessionState(astra, 'offline');
+    claimAction(board, 'opus', { action: 'claim', paths: 'src/x.ts', note: 'fix `foo' });
+    expect(board.recent(1)[0].body).toContain("for fix 'foo (taking over from offline `@astra`).");
+    expect(board.mentionsPending('astra')).toBe(0);
+    // Cut short, an @handle stays quoted.
+    const small = tempBoard({ limits: { maxChars: 100 } }).board;
+    join_(small, 'claude-opus-5-5');
+    join_(small, 'gpt-6-astra', 'codex');
+    claimAction(small, 'opus', { action: 'claim', paths: 'src/x.ts', note: `${'n'.repeat(44)} @astra` });
+    expect(small.recent(1)[0].body.length).toBeLessThanOrEqual(100);
+    expect(small.mentionsPending('astra')).toBe(0);
+  });
 });
 
 describe('unread counts', () => {
