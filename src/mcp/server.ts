@@ -163,6 +163,13 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   async function refuseSubagent(extra: CallExtra): Promise<void> {
     const thread = harness === 'codex' ? codexThreadOf(extra) : null;
     if (thread && (await isSubagentThread(thread))) throw new SubagentCall();
+    // An OpenCode subagent too, under an override, which skips the session lookup
+    // that refuses it otherwise (sonnet's review of 22a591f..031b369, 3).
+    if (harness === 'opencode' && (env.BOARD_AGENT || env.BOARD_MODEL)) {
+      const id = opencodeSessionOf(extra);
+      const api = id ? opencodeApi() : null;
+      if (id && api && (await api.getSession(id))?.parentID) throw new SubagentCall();
+    }
   }
 
   /**
@@ -246,15 +253,25 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     }
     if (env.BOARD_AGENT || env.BOARD_MODEL) {
       // In Codex, speak for the thread (the call's, or the one found at startup),
-      // which this server registers under BOARD_AGENT and the waker can wake; a
-      // session of our own has no thread to wake (astra's project review, F4;
-      // argon's review of 22a591f..ecb12ce, R1). One registered first under
-      // another handle keeps the override on a session of our own, as before.
-      if (harness === 'codex' && env.BOARD_AGENT) {
+      // which the waker can wake; a session of our own has no thread to wake
+      // (astra's project review, F4). It takes BOARD_AGENT, also when its hooks
+      // registered it first under its model's handle (argon's review of
+      // 22a591f..ecb12ce, R1; sonnet's of 031b369, 2); with BOARD_MODEL alone the
+      // thread's own model stands. A daemon that can't answer leaves the session
+      // of our own, as before (6).
+      if (harness === 'codex') {
         const thread = codexThreadOf(extra);
-        if (thread) await adoptCodexThread(b, thread);
+        if (thread) {
+          await adoptCodexThread(b, thread).catch((e) => {
+            if (e instanceof SubagentCall) throw e;
+            return null;
+          });
+        }
         const real = identity.sessionId ? b.session(identity.sessionId) : null;
-        if (real && real.harness === 'codex' && b.isLive(real) && real.handle === env.BOARD_AGENT.toLowerCase()) return { board: b, handle: real.handle };
+        if (real && real.session_id !== identity.provisionalId && real.harness === 'codex' && b.isLive(real)) {
+          if (!env.BOARD_AGENT) return { board: b, handle: real.handle };
+          if (b.takeHandle(real.session_id, env.BOARD_AGENT)) return { board: b, handle: b.session(real.session_id)!.handle };
+        }
       }
       const existing = b.session(identity.provisionalId);
       const s =
@@ -443,6 +460,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         }
         // OpenCode reports the session's real model; trust it over the argument.
         const caller = harness === 'opencode' ? await opencodeCaller(b, extra) : null;
+        if (caller?.viaSubagent) throw new SubagentCall(); // sonnet's review of 22a591f..031b369, 3
         if (caller) return ok(`You are @${caller.handle} (from your OpenCode session's model). No need to join again.`);
         await refuseSubagent(extra);
         const thread = harness === 'codex' ? codexThreadOf(extra) : null;

@@ -68,6 +68,17 @@ export function retirePeers(
 }
 
 /**
+ * Whether a peer session is running on another live host (another OpenCode
+ * service, another dsh): this host can't see it in its own list of running
+ * sessions, but must not retire it mid-turn. An idle one there is replaced like
+ * any quiet session (sonnet's review of 22a591f..031b369, 1 and 4).
+ */
+export function busyElsewhere(board: Board, peerId: string, hostPid: number): boolean {
+  const r = board.session(peerId);
+  return !!r && r.state === 'working' && r.harness_pid !== null && r.harness_pid !== hostPid && board.harnessAlive(r);
+}
+
+/**
  * Registers or refreshes a top-level OpenCode session as a live board session.
  * Its handle follows the model the session last ran with (OpenCode's model
  * picker takes effect at the next prompt). When it joins or comes back into
@@ -77,13 +88,14 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
   if (!s.model) return null;
   const model = s.model.id;
   const provider = s.model.providerID;
+  const keep = (id: string) => o.keep(id) || busyElsewhere(board, id, o.servicePid);
   return board.tx(() => {
     const existing = board.session(s.id);
     if (existing) {
       // Its model's handle goes to it from older, inactive sessions first, whether
       // it joins again, switched to that model, or was left numbered (glm-2) while
       // a peer ran beside it and has since gone quiet (argon's review #3).
-      retirePeers(board, s.id, board.handleMap.handleFor(model), existing.cwd, o.keep);
+      retirePeers(board, s.id, board.handleMap.handleFor(model), existing.cwd, keep);
       board.setSessionModel(s.id, model);
       if (!board.isLive(existing) || existing.harness_pid !== o.servicePid) {
         // Joining again (used after being replaced, or under a new board
@@ -100,7 +112,7 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
       return board.session(s.id);
     }
     const cwd = s.location?.directory ?? null;
-    retirePeers(board, s.id, board.handleMap.handleFor(model), cwd, o.keep);
+    retirePeers(board, s.id, board.handleMap.handleFor(model), cwd, keep);
     return board.registerSession({ sessionId: s.id, harness: HARNESS, model, cwd, harnessPid: o.servicePid, mcpPid: o.mcpPid, state: o.state, provider });
   });
 }

@@ -1,6 +1,6 @@
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BoardError, type Room, excludeFromGit } from '../core/index.ts';
 
@@ -543,15 +543,17 @@ export function piAgentDir(env: NodeJS.ProcessEnv = process.env): string {
 
 /**
  * Whether a Pi extension entry is a board's: `pi/extension.ts` or `.js` with the
- * board CLI beside it, or one that is gone (a moved checkout). Others' extensions
- * of that name aren't (argon's review of 22a591f..ecb12ce, R2).
+ * board CLI beside it, or a gone one laid out as the board's (`src/pi/extension.ts`,
+ * `dist/pi/extension.js`: a moved checkout). Others' extensions of that name
+ * aren't, nor relative paths this can't place (argon's review of
+ * 22a591f..ecb12ce, R2; sonnet's of 031b369, 5).
  */
 export function isBoardPiExtension(e: unknown): e is string {
-  return (
-    typeof e === 'string' &&
-    /[\\/]pi[\\/]extension\.[jt]s$/.test(e) &&
-    (!existsSync(e) || ['index.ts', 'index.js'].some((f) => existsSync(join(dirname(e), '..', 'cli', f))))
-  );
+  if (typeof e !== 'string' || !/[\\/]pi[\\/]extension\.[jt]s$/.test(e)) return false;
+  const path = e.replace(/^~(?=[\\/])/, homedir());
+  if (!isAbsolute(path)) return false;
+  if (!existsSync(path)) return /[\\/](?:src[\\/]pi[\\/]extension\.ts|dist[\\/]pi[\\/]extension\.js)$/.test(path);
+  return ['index.ts', 'index.js'].some((f) => existsSync(join(dirname(path), '..', 'cli', f)));
 }
 
 /**
@@ -582,7 +584,8 @@ export function installPi(root: string, entry: string = CLI_ENTRY, env: NodeJS.P
   // One board extension: another checkout's, or this one's from source when this
   // is the build, would register the same tools twice; a moved one is gone anyway
   // (astra's project review, F8). Others' extensions stay.
-  settings.extensions = [...list.filter((e) => e === extension || !isBoardPiExtension(e)), ...(list.includes(extension) ? [] : [extension])];
+  // Its own once, even if listed twice (sonnet's review of 031b369, 5).
+  settings.extensions = [...list.filter((e) => e !== extension && !isBoardPiExtension(e)), extension];
   writeJson(path, settings);
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
@@ -709,7 +712,7 @@ export function staleSetup(room: Room, tree: string, entry: string = CLI_ENTRY, 
   const machineWide: HarnessName[] = [];
   if (blocksOf(text(join(dshHome(env), 'cordis.patch.yml')) ?? '', DSH_BEGIN, DSH_END).some((b) => /id:\s*['"]?agent-board/.test(b))) machineWide.push('dsh');
   const pi = object(join(piAgentDir(env), 'settings.json')).extensions;
-  if (Array.isArray(pi) && pi.some((e) => typeof e === 'string' && /[\\/]pi[\\/]extension\.[jt]s$/.test(e))) machineWide.push('pi');
+  if (Array.isArray(pi) && pi.some(isBoardPiExtension)) machineWide.push('pi'); // sonnet's review of 031b369, 5
   const agents = [...repoLevel, ...machineWide];
   // Set up here: Codex or OpenCode is, or an init left its block in AGENTS.md or its
   // skill in .agents/skills (dsh and Pi are machine-wide, so only those tell): then
@@ -768,7 +771,8 @@ export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string 
   }
   const table = (name: string) => {
     const lines = text.split(/\r?\n/);
-    const at = lines.findIndex((l) => l.trim() === `[${name}]`);
+    // A comment may follow the header (sonnet's review of 031b369, 5).
+    const at = lines.findIndex((l) => new RegExp(`^\\s*\\[${name.replace(/\./g, '\\.')}\\]\\s*(?:#.*)?$`).test(l));
     if (at < 0) return null;
     const end = lines.findIndex((l, i) => i > at && /^\s*\[/.test(l));
     return lines.slice(at + 1, end < 0 ? undefined : end).join('\n');
@@ -789,7 +793,8 @@ export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string 
   if (!existsSync(cli)) return `Codex's board MCP server runs ${cli}, which doesn't exist`;
   const inline = /^\s*env\s*=\s*\{([^}]*)\}/m.exec(board)?.[1] ?? '';
   const envTable = table('mcp_servers.board.env') ?? '';
-  if (!/^\s*BOARD_HARNESS\s*=\s*["']codex["']/m.test(envTable) && !/\bBOARD_HARNESS\s*=\s*["']codex["']/.test(inline)) {
+  const dotted = /^\s*env\.BOARD_HARNESS\s*=\s*["']codex["']/m.test(board);
+  if (!dotted && !/^\s*BOARD_HARNESS\s*=\s*["']codex["']/m.test(envTable) && !/\bBOARD_HARNESS\s*=\s*["']codex["']/.test(inline)) {
     return "Codex's board MCP server doesn't set BOARD_HARNESS=codex";
   }
   return null;
@@ -814,7 +819,10 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
     for (const f of r.files) lines.push(`Wrote ${f}`);
     const problem = codexBoardProblem();
     if (problem && !codexHasBoard()) lines.push(`Codex: add the board MCP server once (it's per user, not per repo):\n  ${r.mcpCommand}`);
-    else if (problem) lines.push(`Codex: ${problem}; replace it (it's per user, not per repo):\n  codex mcp remove board\n  ${r.mcpCommand}`);
+    else if (problem) {
+      // Other settings it had (BOARD_ROOM_DIR, say) go with the removal: say so (sonnet's review of 031b369, 5).
+      lines.push(`Codex: ${problem}; replace it (it's per user, not per repo; add back any other --env it had, such as BOARD_ROOM_DIR):\n  codex mcp remove board\n  ${r.mcpCommand}`);
+    }
     lines.push('Codex: restart it in this repo and trust the board hooks once with /hooks.');
   }
   if (which.includes('opencode')) {

@@ -1,5 +1,6 @@
 import { exec } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -91,7 +92,7 @@ export async function doctorReport(board: Board): Promise<string> {
   }
   // As board init --pi tells them: others' extensions of that name aren't the board's (argon's review of 22a591f..ecb12ce, R2).
   const piBoard = Array.isArray(piExtensions) ? piExtensions.filter(isBoardPiExtension) : [];
-  const piGone = piBoard.filter((e) => !existsSync(e));
+  const piGone = piBoard.filter((e) => !existsSync(e.replace(/^~(?=[\\/])/, homedir())));
   lines.push(
     `Pi:          ${
       piExtensions === null
@@ -99,7 +100,7 @@ export async function doctorReport(board: Board): Promise<string> {
         : !piBoard.length
           ? 'not installed (board init --pi)'
           : piGone.length
-            ? `FIX: ${piSettings} loads ${piGone.join(', ')}, which doesn't exist; rerun board init --pi and remove it`
+            ? `FIX: ${piSettings} loads ${piGone.join(', ')}, which doesn't exist; rerun board init --pi to drop it`
             : piBoard.length > 1
               ? `FIX: ${piSettings} loads ${piBoard.length} board extensions (${piBoard.join(', ')}), whose tools clash; rerun board init --pi to keep one`
               : `board extension in ${piSettings}; open sessions load it with /reload`

@@ -1140,6 +1140,20 @@ describe('settling handles (settleHandle)', () => {
     expect(board.session('a')!.handle).toBe('reviewer');
   });
 
+  it("a session registered first under its model's handle takes a BOARD_AGENT handle, pinned, with its mentions; not one another live session holds (sonnet's review of 22a591f..031b369, 2)", () => {
+    const { board } = tempBoard();
+    reg(board, 'a'); // astra, from the hooks
+    board.post({ author: 'user', body: '@astra for the thread' });
+    expect(board.takeHandle('a', 'Reviewer')).toBe(true);
+    expect(board.session('a')).toMatchObject({ handle: 'reviewer', pinned: 1 });
+    expect(board.mentionsPending('reviewer')).toBe(1);
+    expect(board.setSessionModel('a', 'gpt-6.1-sol').handle).toBe('reviewer'); // the waker following a /model
+    board.post({ author: 'user', body: '@reviewer can be mentioned' });
+    reg(board, 'b', { handle: 'other' });
+    expect(board.takeHandle('b', 'reviewer')).toBe(false);
+    expect(board.session('b')!.handle).toBe('other');
+  });
+
   it('a session renumbered while away goes back to its base handle when it returns and the base is free', () => {
     const { board } = tempBoard();
     reg(board, 'a');

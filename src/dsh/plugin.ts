@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type SessionRow, type WakeItem, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
-import { retirePeers } from '../mcp/opencode-session.ts';
+import { busyElsewhere, retirePeers } from '../mcp/opencode-session.ts';
 import { SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 
 /**
@@ -251,12 +251,8 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     // Only a session that is running too keeps its handle (or one brought back for a
     // wake not yet delivered: argon's review, R1); this one is the newest in use.
     // Another dsh's session isn't in this host's agents, so that says nothing of it:
-    // while its host runs, it keeps its handle (astra's project review, F6).
-    const elsewhere = (peerId: string) => {
-      const r = b.session(peerId);
-      return !!r && r.harness_pid !== null && r.harness_pid !== process.pid && b.harnessAlive(r);
-    };
-    const keep = (peerId: string) => forWake || ctx.agents.get(peerId)?.status === 'running' || waking.has(peerId) || elsewhere(peerId);
+    // running there, it keeps its handle (astra's project review, F6).
+    const keep = (peerId: string) => forWake || ctx.agents.get(peerId)?.status === 'running' || waking.has(peerId) || busyElsewhere(b, peerId, process.pid);
     listRoom(b);
     b.tx(() => {
       retirePeers(b, id, b.handleMap.handleFor(model), cwd, keep, HARNESS);

@@ -1172,6 +1172,32 @@ export class Board {
    * (sol's verification of d714429, G1). One whose handle has since changed is
    * left alone: nothing says that one was set by hand.
    */
+  /**
+   * Gives a session a handle set with BOARD_AGENT, pinned, when it registered
+   * first under its model's (a Codex thread's hooks don't see the board server's
+   * environment). Not while another live session holds it. Its inbox goes with
+   * it when nothing else holds the old handle, as on a model switch. Returns
+   * whether the session now has the handle (sonnet's review of 22a591f..031b369, 2).
+   */
+  takeHandle(sessionId: string, handle: string): boolean {
+    return this.tx(() => {
+      const s = this.session(sessionId);
+      const to = handle.toLowerCase();
+      if (!s) return false;
+      if (s.handle === to) {
+        this.pinHandle(sessionId, to);
+        return true;
+      }
+      if (!HANDLE_RE.test(to) || RESERVED.has(to) || this.heldByOther(to, sessionId)) return false;
+      this.db.prepare("INSERT OR IGNORE INTO handles (handle, model, kind) VALUES (?, ?, 'agent')").run(to, s.model);
+      const moving = !this.sessions().some((o) => o.session_id !== sessionId && o.handle === s.handle);
+      if (!moving) this.startInbox(to);
+      this.db.prepare('UPDATE sessions SET handle = ?, pinned = 1, updated = ? WHERE session_id = ?').run(to, this.now(), sessionId);
+      if (moving) this.moveInbox(s.handle, to);
+      return true;
+    });
+  }
+
   pinHandle(sessionId: string, handle: string): void {
     this.db.prepare('UPDATE sessions SET pinned = 1 WHERE session_id = ? AND handle = ? AND pinned = 0').run(sessionId, handle.toLowerCase());
   }

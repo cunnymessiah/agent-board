@@ -595,6 +595,34 @@ describe('OpenCode windows (the user, live)', () => {
     expect(board.session('ses_1')!.state).toBe('offline');
   });
 
+  it("a session of the same model on another service isn't retired while it runs there, but is once quiet (sonnet's review of 22a591f..031b369, 1)", async () => {
+    const { board } = tempBoard();
+    const a = new FakeOpencode();
+    const b = new FakeOpencode();
+    b.pid = process.ppid; // a second service, with its own sessions
+    const first = new OpencodeSync(board, a, DIR, a.t, { windows: async () => [1], windowCheckMs: 0 });
+    const second = new OpencodeSync(board, b, DIR, a.t, { windows: async () => [1], windowCheckMs: 0, mcpPid: process.ppid });
+    a.session('ses_a', 'glm-5.3');
+    a.use('ses_a', 'hi');
+    a.running.add('ses_a');
+    await first.tick();
+    expect(board.session('ses_a')).toMatchObject({ handle: 'glm', state: 'working' });
+    b.session('ses_b', 'glm-5.3');
+    b.use('ses_b', 'hi');
+    b.running.add('ses_b');
+    await second.tick();
+    await first.tick();
+    await second.tick();
+    expect(board.session('ses_a')).toMatchObject({ handle: 'glm', state: 'working' });
+    expect(board.session('ses_b')).toMatchObject({ handle: 'glm-2', state: 'working' });
+    // Quiet on A now, it is replaced as any older quiet session is.
+    a.running.delete('ses_a');
+    await first.tick();
+    b.use('ses_b', 'again');
+    await second.tick();
+    expect(board.session('ses_a')!.state).toBe('offline');
+  });
+
   it("a service whose pid an earlier, gone service had isn't taken for that one (sol's review of 2579383, O2)", async () => {
     const { board, oc, sync } = setup();
     board.registerSession({ sessionId: 'ses_old', harness: 'opencode', model: 'glm-5.3', cwd: DIR, harnessPid: oc.pid, mcpPid: dead, state: 'idle' });

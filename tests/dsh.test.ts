@@ -179,6 +179,16 @@ describe('dsh plugin', () => {
     });
   });
 
+  it("does retire another host's session once quiet there, as any quiet one (sonnet's review of 22a591f..031b369, 4)", async () => {
+    await withHost(async ({ dir, board, h }) => {
+      board.registerSession({ sessionId: 'ses_other', harness: 'dsh', model: 'deepseek', cwd: dir, harnessPid: process.ppid, mcpPid: process.ppid, state: 'idle' });
+      const mine = h.agent('ses_mine', dir);
+      await h.request(mine);
+      expect(board.session('ses_other')!.state).toBe('offline');
+      expect(board.session('ses_mine')!.handle).toBe('deepseek');
+    });
+  });
+
   it('refuses subagents, sessions outside a board, and bad arguments', async () => {
     await withHost(async ({ dir, h }) => {
       const child = h.agent('ses_child', dir, { parentSession: 'ses_1', origin: 'subagent' });

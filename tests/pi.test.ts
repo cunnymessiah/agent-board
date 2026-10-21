@@ -335,16 +335,21 @@ describe('board init --pi', () => {
     const path = join(agentDir, 'settings.json');
     mkdirSync(join(repo, 'src', 'cli'), { recursive: true });
     writeFileSync(join(repo, 'src', 'cli', 'index.ts'), '');
-    const source = join(repo, 'src', 'pi', 'extension.ts');
+    const source = join(repo, 'src', 'pi', 'extension.ts'); // there, with the board CLI beside it
+    mkdirSync(dirname(source), { recursive: true });
+    writeFileSync(source, '');
     const moved = join(tempDir(), 'gone', 'src', 'pi', 'extension.ts');
     const theirs = join(tempDir(), 'pi', 'extension.ts'); // someone else's, no board CLI beside it
     mkdirSync(dirname(theirs), { recursive: true });
     writeFileSync(theirs, '');
-    writeFileSync(path, JSON.stringify({ extensions: ['~/mine.ts', source, moved, theirs] }));
+    // Others' that this can't place or that aren't laid out as the board's stay (sonnet's review of 031b369, 5).
+    const others = ['~/code/other-tool/pi/extension.ts', './pi/extension.ts', join(tempDir(), 'absent', 'pi', 'extension.ts')];
+    const built = join(repo, 'dist', 'pi', 'extension.js');
+    writeFileSync(path, JSON.stringify({ extensions: ['~/mine.ts', source, moved, theirs, ...others, built, built] }));
     installPi(repo, join(repo, 'dist', 'cli', 'index.js'), env);
-    expect(JSON.parse(readFileSync(path, 'utf8')).extensions).toEqual(['~/mine.ts', theirs, join(repo, 'dist', 'pi', 'extension.js')]);
+    expect(JSON.parse(readFileSync(path, 'utf8')).extensions).toEqual(['~/mine.ts', theirs, ...others, built]);
     // Doctor counts them the same way (argon's review of 22a591f..ecb12ce, R2).
-    expect([source, moved, theirs].map(isBoardPiExtension)).toEqual([true, true, false]);
+    expect([source, moved, theirs, ...others].map(isBoardPiExtension)).toEqual([true, true, false, false, false, false]);
   });
 
   it("writes settings through a symlink to its target, keeping the link and the file's permissions (deepseek's re-verify)", (ctx) => {

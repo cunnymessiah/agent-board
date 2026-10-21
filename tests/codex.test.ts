@@ -83,6 +83,9 @@ describe("Codex's board MCP server entry (astra's project review, F7)", () => {
     expect(codexBoardProblem(env)).toBeNull();
     write(board(undefined, 'env = { BOARD_HARNESS = "codex" }'));
     expect(codexBoardProblem(env)).toBeNull();
+    // A comment after the header, and the dotted key form (sonnet's review of 031b369, 5).
+    write(board(undefined, 'env.BOARD_HARNESS = "codex"').map((l) => (l === '[mcp_servers.board]' ? '[mcp_servers.board] # the board' : l)));
+    expect(codexBoardProblem(env)).toBeNull();
     write([...board(undefined, 'enabled = false'), ...envTable]);
     expect(codexBoardProblem(env)).toBe("Codex's board MCP server is disabled");
     write(board());
