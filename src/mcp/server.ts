@@ -101,7 +101,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       // The one it linked on an earlier call is ours now, whatever else turned up
       // since (fable's verification of d7d141b); never the server's own session,
       // which stands in until a real one turns up (argon's review of b8c7daf, R1).
-      const mine = live.find((s) => s.session_id !== identity.provisionalId && b.linkedTo(s, process.pid));
+      // The newest, should two ever be linked to this server (deepseek's review, nit).
+      const mine = live
+        .filter((s) => s.session_id !== identity.provisionalId && b.linkedTo(s, process.pid))
+        .sort((x, y) => y.started - x.started)[0];
       if (mine) return mine;
       const cwd = process.cwd();
       // Only one whose harness process is unknown: one with a live harness pid would
@@ -516,7 +519,15 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         // The configured identity stands over the argument too (argon's review #7).
         if (env.BOARD_AGENT || env.BOARD_MODEL) {
           const { handle } = await me(extra);
-          return ok(`You are @${handle} (set by this board server's ${env.BOARD_AGENT ? 'BOARD_AGENT' : 'BOARD_MODEL'}). No need to join.`);
+          // Say what set it: the harness's own report wins over BOARD_MODEL, and a
+          // BOARD_AGENT another live session holds isn't taken (deepseek's review, nit).
+          const by =
+            env.BOARD_AGENT && handle === env.BOARD_AGENT.toLowerCase()
+              ? "set by this board server's BOARD_AGENT"
+              : identity.sessionId === identity.provisionalId
+                ? `set by this board server's ${env.BOARD_AGENT ? 'BOARD_AGENT' : 'BOARD_MODEL'}`
+                : 'your harness reported your model';
+          return ok(`You are @${handle} (${by}). No need to join.`);
         }
         // OpenCode reports the session's real model; trust it over the argument.
         const caller = harness === 'opencode' ? await opencodeCaller(b, extra) : null;

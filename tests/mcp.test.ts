@@ -420,5 +420,11 @@ describe('MCP server', () => {
     expect((await call(pinned, 'board_post', { body: 'still me' })).text).toMatch(/astra: still me/);
     const named = await connect(dir, { BOARD_HARNESS: 'claude-code', BOARD_AGENT: 'reviewer' });
     expect((await call(named, 'board_join', { model: 'gpt-6.1-sol' })).text).toBe("You are @reviewer (set by this board server's BOARD_AGENT). No need to join.");
+    // BOARD_MODEL alone with a session the hooks registered: its model, as the harness reported it (deepseek's review, nit).
+    const dir2 = tempDir();
+    const env = { ...process.env, BOARD_ROOM_DIR: dir2, CLAUDE_PID: String(process.pid) };
+    claudeHooks.sessionStart({ session_id: 'real', cwd: dir2, model: 'claude-opus-5-5', source: 'startup' }, env);
+    const modelOnly = await connect(dir2, { BOARD_HARNESS: 'claude-code', BOARD_MODEL: 'gpt-6-astra' });
+    expect((await call(modelOnly, 'board_join', { model: 'gpt-6.1-sol' })).text).toBe('You are @opus (your harness reported your model). No need to join.');
   });
 });
