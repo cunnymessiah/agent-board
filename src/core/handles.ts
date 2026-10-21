@@ -138,7 +138,15 @@ export class HandleMap {
     try {
       linkSync(tmp, this.path);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') return;
+      // No hard links here (FAT32 or exFAT, some network drives): an exclusive
+      // create, which still never replaces a file another process made (opus's final review, F15).
+      try {
+        writeFileSync(this.path, JSON.stringify(DEFAULT_HANDLES, null, 2) + '\n', { flag: 'wx' });
+      } catch (e2) {
+        if ((e2 as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      }
     } finally {
       rmSync(tmp, { force: true });
     }

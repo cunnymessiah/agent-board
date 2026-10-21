@@ -1,6 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import type { CodexThread } from '../adapters/codex-client.ts';
-import { type Board, type SessionRow } from '../core/index.ts';
+import { type Board, type SessionRow, samePath } from '../core/index.ts';
 
 export interface ThreadSource {
   listLoaded(): Promise<string[]>;
@@ -41,10 +41,6 @@ export function threadCreatedMs(id: string): number | null {
   return /^[0-9a-f]{12}$/i.test(hex) ? parseInt(hex, 16) : null;
 }
 
-export function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => p.replace(/[\\/]+$/, '').replace(/\\/g, '/');
-  return process.platform === 'win32' ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
-}
 
 /**
  * Whether a thread provably belongs to another board MCP server (a live one).

@@ -1,7 +1,6 @@
 import type { OpencodeApi, OpencodeSession } from '../adapters/opencode-client.ts';
-import { type Board, type SessionRow, opencodeWindows, renderWakePrompt } from '../core/index.ts';
+import { type Board, type SessionRow, opencodeWindows, renderWakePrompt, samePath } from '../core/index.ts';
 import { isHumanPrompt } from '../hooks/claude.ts';
-import { samePath } from './codex-session.ts';
 
 /**
  * OpenCode 2 runs one board MCP server per project directory, shared by every

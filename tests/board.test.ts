@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatWho, normalizeClaim, renderMessage } from '../src/core/index.ts';
-import { channelAction, claimAction, readAction, whoAction } from '../src/tools/actions.ts';
+import { channelAction, claimAction, claimPaths, readAction, whoAction } from '../src/tools/actions.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -292,6 +292,21 @@ describe('claims', () => {
     expect(normalizeClaim('src/ui/../core/board.ts')).toBe('src/core/board.ts');
     expect(normalizeClaim('src/waker/')).toBe('src/waker/');
     expect(() => normalizeClaim('../other/x.ts')).toThrow(/isn't in the repo/);
+  });
+
+  it("claims a quoted path with spaces in it whole, and releases it (sol's final review, F6)", () => {
+    expect(claimPaths(`"Agent Board Spec.md", 'docs/My Report.md' src/it's.ts,src/a.ts`)).toEqual([
+      'Agent Board Spec.md',
+      'docs/My Report.md',
+      "src/it's.ts",
+      'src/a.ts',
+    ]);
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra', 'codex');
+    join_(board, 'claude-opus-5-5');
+    expect(claimAction(board, 'astra', { action: 'claim', paths: "'docs/My Report.md'" })).toMatch(/Claiming `docs\/My Report\.md`\./);
+    expect(() => board.claim('opus', ['docs/My Report.md'], null)).toThrow(/is @astra's/);
+    expect(claimAction(board, 'astra', { action: 'release', paths: '"docs/My Report.md"' })).toMatch(/Done with `docs\/My Report\.md`/);
   });
 
   it("posts paths as code, never mentions, and keeps a long list's note short (sol's review of 0b7155b, C2 and C3)", () => {

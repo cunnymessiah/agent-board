@@ -5,9 +5,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService, readServiceInfo } from '../adapters/opencode-client.ts';
-import { Board, BoardError, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexWindows, pidAlive, reconcileRooms, resolveRoom, startupCode } from '../core/index.ts';
+import { Board, BoardError, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexWindows, pidAlive, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
 import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, whoAction } from '../tools/actions.ts';
-import { samePath } from './codex-session.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const VERSION = '0.1.0';
@@ -124,6 +123,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       const found = live.filter((s) => !!s.cwd && samePath(s.cwd, cwd) && !b.mcpAlive(s) && s.harness_pid === null);
       if (found.length !== 1) return null;
       b.linkMcp(found[0].session_id, process.pid);
+      // Its harness is the process that started this server: recorded, the
+      // session ends with it, not stays live with nothing behind it once this
+      // server exits and unlinks (opus's final review, F10).
+      b.db.prepare('UPDATE sessions SET harness_pid = ? WHERE session_id = ? AND harness_pid IS NULL').run(process.ppid, found[0].session_id);
       return b.session(found[0].session_id);
     });
   }

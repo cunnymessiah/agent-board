@@ -68,7 +68,7 @@ export const TOOLS = {
       "Claim files before editing them, and release them when done: one owner per piece of code. A claim on files another online member holds is refused, naming them (ask them instead). Claims show in board_who, and claiming or releasing posts a short note to the channel so teammates see it.",
     params: {
       action: 'claim or release.',
-      paths: 'Repo-relative paths, directories (ending in /) or globs, separated by spaces or commas, e.g. "src/waker/** src/core/board.ts". For release, leave out to release all of yours.',
+      paths: 'Repo-relative paths, directories (ending in /) or globs, separated by spaces or commas, e.g. "src/waker/** src/core/board.ts"; quote one with spaces in it, e.g. "\"docs/My Notes.md\" src/a.ts". For release, leave out to release all of yours.',
       note: 'For claim: what the work is, e.g. "timeout fix".',
       channel: 'Channel to post the note in, default "general".',
     },
@@ -201,8 +201,17 @@ function claimNote(max: number, verb: string, paths: string[], note: string, tak
   return `${verb} ${list}${more(code.length - shown)}${tail}`;
 }
 
+/**
+ * The paths in a claim's `paths`: separated by spaces or commas, a quoted one
+ * ('…' or "…") whole. Unquoted, `docs/My Report.md` was claimed as `docs/My` and
+ * `Report.md`, and reported claimed (sol's final review, F6).
+ */
+export function claimPaths(paths: string): string[] {
+  return [...paths.matchAll(/"([^"]*)"|'([^']*)'|([^\s,]+)/g)].map((m) => (m[1] ?? m[2] ?? m[3]).trim()).filter(Boolean);
+}
+
 export function claimAction(b: Board, handle: string, { action, paths, note, channel }: ClaimArgs): string {
-  const list = (paths ?? '').split(/[\s,]+/).filter(Boolean);
+  const list = claimPaths(paths ?? '');
   // The claim and its note in one transaction: a note that can't be posted claims nothing.
   const text = b.tx(() => {
     if (action === 'claim') {

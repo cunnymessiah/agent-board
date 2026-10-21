@@ -7,7 +7,7 @@ import { HANDLE_RE, HandleMap, RESERVED, normalizeModel, numberedHandle } from '
 import { parseMentions } from './mentions.ts';
 import { harnessName } from './profile.ts';
 import type { MessageRow } from './render.ts';
-import { type Room, boardExcludePattern, excludeFromGit } from './room.ts';
+import { type Room, boardExcludePattern, excludeFromGit, samePath } from './room.ts';
 import { codeStamp, startupCode } from './code.ts';
 import { unknownCommits } from './git.ts';
 import { SAME_PROC_MS, SELF_STARTED, processStarts } from './process.ts';
@@ -2203,7 +2203,7 @@ export class Board {
         s.session_id !== sessionId &&
         s.harness === harness &&
         s.handle === handle &&
-        (s.cwd ?? null) === (cwd ?? null) &&
+        (s.cwd && cwd ? samePath(s.cwd, cwd) : (s.cwd ?? null) === (cwd ?? null)) &&
         !this.mcpAlive(s),
     );
     for (const s of stale) this.setSessionState(s.session_id, 'offline');

@@ -423,6 +423,8 @@ describe('MCP server', () => {
     const c = await connect(dir, { BOARD_HARNESS: 'claude-code' }, dir);
     expect((await call(c, 'board_post', { body: 'found myself' })).text).toMatch(/opus: found myself/);
     expect(b.session('real')!.mcp_pid).not.toBeNull();
+    // Its harness is the server's parent from now on: when that ends, so does the session (opus's final review, F10).
+    expect(b.session('real')!.harness_pid).toBe(process.pid);
     // And on every call after, though it has a server now (fable's verification of d7d141b),
     // also once another unlinked session turns up in the directory.
     expect((await call(c, 'board_post', { body: 'still me' })).text).toMatch(/opus: still me/);

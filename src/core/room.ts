@@ -229,3 +229,9 @@ export function notesHint(room: Room, cwd: string): string {
   if (tree === room.root) return '';
   return `Board notes go in ${join(room.dir, 'notes')}, not this worktree's .board/notes/; refer to them in posts as .board/notes/<name>.`;
 }
+
+/** Whether two directories are the same: case- and slash-insensitive on Windows, a trailing slash aside. */
+export function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => p.replace(/[\\/]+$/, '').replace(/\\/g, '/');
+  return process.platform === 'win32' ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
+}

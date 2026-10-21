@@ -1,5 +1,4 @@
-import { type Board, type CodexWindow, type SessionRow, type StartedProc, codexWindowKey, codexWindows, codexWindowsAsync, pidAlive } from '../core/index.ts';
-import { samePath } from '../mcp/codex-session.ts';
+import { type Board, type CodexWindow, type SessionRow, type StartedProc, codexWindowKey, codexWindows, codexWindowsAsync, pidAlive, samePath } from '../core/index.ts';
 
 /**
  * Which Codex window (the TUI client process) a thread was opened in, so the
