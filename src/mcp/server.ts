@@ -94,15 +94,21 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
    * review, F2).
    */
   function unlinkedHere(b: Board): SessionRow | null {
-    const live = b.liveSessions().filter((s) => s.harness === harness);
-    // The one it linked on an earlier call is ours now, whatever else turned up
-    // since (fable's verification of d7d141b).
-    // Never the server's own session, which stands in until a real one turns up (argon's review of b8c7daf, R1).
-    const mine = live.find((s) => s.session_id !== identity.provisionalId && b.linkedTo(s, process.pid));
-    if (mine) return mine;
-    const cwd = process.cwd();
-    const found = live.filter((s) => !!s.cwd && samePath(s.cwd, cwd) && !b.mcpAlive(s));
-    return found.length === 1 ? found[0] : null;
+    // Chosen and linked under the write lock: two servers in one directory can't
+    // both take the same session (sol's catch-up review, R3).
+    return b.tx(() => {
+      const live = b.liveSessions().filter((s) => s.harness === harness);
+      // The one it linked on an earlier call is ours now, whatever else turned up
+      // since (fable's verification of d7d141b); never the server's own session,
+      // which stands in until a real one turns up (argon's review of b8c7daf, R1).
+      const mine = live.find((s) => s.session_id !== identity.provisionalId && b.linkedTo(s, process.pid));
+      if (mine) return mine;
+      const cwd = process.cwd();
+      const found = live.filter((s) => !!s.cwd && samePath(s.cwd, cwd) && !b.mcpAlive(s));
+      if (found.length !== 1) return null;
+      b.linkMcp(found[0].session_id, process.pid);
+      return b.session(found[0].session_id);
+    });
   }
 
   /** Finds the hook-registered session of our harness process and links it to this server. */
