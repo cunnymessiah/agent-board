@@ -25,10 +25,9 @@ const SAME_START_MS = 2000;
  * Records the window a thread was opened in: the one Codex window started in
  * the moments before this board server, if it found its thread as it started (a
  * fresh launch or a resume; not `joinedLater`, at a first prompt, when a window
- * opened meanwhile isn't its own). With no window started near this server, the
- * thread was begun with /new in an open window: the only one open, then
- * (`windowsAtStart`, the list as the server started; the list now if not given)
- * and now, when that is certain (followedWindow). A recorded window still open is
+ * opened meanwhile isn't its own). Otherwise the thread was begun with /new in an
+ * open window: the only one open as the server started (`windowsAtStart`; the
+ * list now if not given), when that is certain (followedWindow). A recorded window still open is
  * kept: a replaced board server finds none near its own start (sonnet review),
  * but only while its pid is still that window, not a process that reused it
  * (sol's review, R2). Returns the recorded pid, or null.
@@ -50,10 +49,11 @@ export function recordWindow(
   }
   if (open && list.some((p) => isWindow(p, open))) return open.pid;
   const found = list.filter((w) => w.started <= serverStarted + 1000 && w.started >= serverStarted - WINDOW_LEAD_MS);
-  // No window started with this server: a thread begun with /new in a window
-  // already open, which is the window of the thread it follows.
+  // Otherwise a thread begun with /new in a window already open: the window of
+  // the thread it follows, when that is certain. Also when that window itself was
+  // launched just before (argon's review of 8adac31, R1).
   const atStart = opts.windowsAtStart === undefined ? list : opts.windowsAtStart;
-  const window = found.length === 0 ? followedWindow(board, threadId, list, atStart) : found.length === 1 && !opts.joinedLater ? found[0] : null;
+  const window = found.length === 1 && !opts.joinedLater ? found[0] : followedWindow(board, threadId, atStart);
   if (!window) {
     board.setMeta(codexWindowKey(threadId), null);
     return null;
@@ -64,26 +64,27 @@ export function recordWindow(
 
 /**
  * The window a /new thread was begun in, when that is certain: the only Codex
- * window open, recorded for another thread of this directory under this same
- * daemon. With two windows open it can't be told which the /new was typed in,
- * whatever their records or models say (a window resumed has none yet; a /new
- * may pick another model): none, as before (sol's review of 8fa1964, F1). The
- * only one both now and when the thread's board server started (`atStart`, when
- * /new began it; null if unknown): one closing before the thread was identified
- * leaves another as the only one, but not the origin (sol's verification of a99713e).
+ * window open as the thread's board server started (`atStart`, when /new began
+ * it; null if unknown), recorded for another thread of this directory under this
+ * same daemon. With two windows open it can't be told which the /new was typed
+ * in, whatever their records or models say (a window resumed has none yet; a /new
+ * may pick another model): none, as before (sol's review of 8fa1964, F1). What is
+ * open by the time the thread is identified doesn't change that: a window opened
+ * since isn't the origin, and the origin may have closed since (sol's verification
+ * of a99713e), which is recorded too, so the thread goes offline with it
+ * (argon's review of 8adac31, R2).
  */
-function followedWindow(board: Board, threadId: string, list: StartedProc[], atStart: StartedProc[] | null): StartedProc | null {
+function followedWindow(board: Board, threadId: string, atStart: StartedProc[] | null): StartedProc | null {
   const me = board.session(threadId);
-  if (list.length !== 1 || atStart?.length !== 1 || !me?.cwd) return null;
-  const only = list[0];
-  if (only.pid !== atStart[0].pid || Math.abs(only.started - atStart[0].started) > SAME_START_MS) return null;
+  if (atStart?.length !== 1 || !me?.cwd) return null;
+  const only = atStart[0];
   for (const key of board.metaKeys('codex-window:')) {
     const id = key.slice('codex-window:'.length);
     if (id === threadId) continue;
     const s = board.session(id);
     if (!s || s.harness !== 'codex' || !s.cwd || !samePath(s.cwd, me.cwd) || !sameDaemon(board, s, me)) continue;
     const w = board.codexWindow(id);
-    if (w && !w.gone && w.started !== null && isWindow(only, w)) return only;
+    if (w && w.started !== null && isWindow(only, w)) return only; // gone too: it closed since
   }
   return null;
 }

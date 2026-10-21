@@ -195,6 +195,31 @@ describe("a thread begun with /new takes the window of the thread it follows (th
     b.close();
   });
 
+  it("follows a window launched just before the /new, and one that closed before the thread was identified, so the thread goes offline with it (argon's review of 8adac31, R1, R2)", () => {
+    const { b, at, thread } = threads();
+    const w = { pid: process.pid, started: at - 5000 }; // launched 5 s before the /new
+    thread('th-1');
+    recordWindow(b, 'th-1', w.started + 700, () => [w]);
+    thread('th-new');
+    expect(recordWindow(b, 'th-new', at, () => [w], { joinedLater: true, windowsAtStart: [w] })).toBe(process.pid);
+    // The window closes after the /new thread's first prompt, before its server links it.
+    expect(checkWindow(b, 'th-1', () => [])).toBe(true);
+    thread('th-late');
+    expect(recordWindow(b, 'th-late', at + 20_000, () => [], { joinedLater: true, windowsAtStart: [w] })).toBe(process.pid);
+    expect(checkWindow(b, 'th-late', () => [])).toBe(true);
+    b.close();
+  });
+
+  it("a deleted session's window record goes with it (argon's review of 8adac31, R3)", () => {
+    const { b, at, thread } = threads();
+    thread('th-1');
+    recordWindow(b, 'th-1', at, () => [{ pid: process.pid, started: at - 700 }]);
+    b.deleteSession('th-1');
+    expect(b.codexWindow('th-1')).toBeNull();
+    expect(b.metaKeys('codex-window:')).toEqual([]);
+    b.close();
+  });
+
   it("doesn't follow a thread of an exited daemon whose pid the current one reuses (sol's review of 8fa1964, F2)", () => {
     const { dir, open } = setup();
     const b = open();
