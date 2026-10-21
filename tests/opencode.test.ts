@@ -75,14 +75,16 @@ describe('OpenCode identity', () => {
     expect(opencodeSessionOf({ _meta: {} })).toBeNull();
   });
 
-  it('registers the calling session under its model handle; a subagent acts for its parent', async () => {
+  it("registers the calling session under its model handle; a subagent's call is refused, its parent untouched (astra's project review)", async () => {
     const { board, oc } = setup();
     oc.session('ses_main', 'glm-5.3');
     oc.session('ses_child', 'glm-5.3-flash', { parentID: 'ses_main' });
     expect(await identifyCall(board, oc, 'ses_main')).toEqual({ handle: 'glm', viaSubagent: false });
     expect(board.session('ses_main')).toMatchObject({ harness: 'opencode', model: 'glm-5.3', harness_pid: process.pid, state: 'working', mcp_pid: process.pid });
-    expect(await identifyCall(board, oc, 'ses_child')).toEqual({ handle: 'glm', viaSubagent: true });
+    board.setSessionState('ses_main', 'idle');
+    expect(await identifyCall(board, oc, 'ses_child')).toEqual({ handle: '', viaSubagent: true });
     expect(board.session('ses_child')).toBeNull();
+    expect(board.session('ses_main')!.state).toBe('idle'); // not marked working by its subagent's call
     expect(await identifyCall(board, oc, 'ses_missing')).toBeNull();
   });
 

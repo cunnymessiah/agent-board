@@ -566,7 +566,15 @@ export function installPi(root: string, entry: string = CLI_ENTRY, env: NodeJS.P
   }
   const list = settings.extensions ?? [];
   if (!Array.isArray(list)) throw new BoardError(`${path} has an "extensions" setting that isn't a list; add ${extension} to it by hand.`);
-  if (!list.includes(extension)) settings.extensions = [...list, extension];
+  // One board extension: another checkout's, or this one's from source when this
+  // is the build, would register the same tools twice; a moved one is gone anyway
+  // (astra's project review, F8). Others' extensions stay.
+  const boardExtension = (e: unknown) =>
+    typeof e === 'string' &&
+    e !== extension &&
+    /[\\/]pi[\\/]extension\.[jt]s$/.test(e) &&
+    (!existsSync(e) || ['index.ts', 'index.js'].some((f) => existsSync(join(dirname(e), '..', 'cli', f))));
+  settings.extensions = [...list.filter((e) => !boardExtension(e)), ...(list.includes(extension) ? [] : [extension])];
   writeJson(path, settings);
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
@@ -737,6 +745,43 @@ export function codexHasBoard(env: NodeJS.ProcessEnv = process.env): boolean {
 }
 
 /**
+ * What is wrong with the board MCP server in Codex's config, or null: one that
+ * is there but can't run (disabled, its board CLI moved, not told it's Codex)
+ * would hide the command to add it again (astra's project review, F7). Reads only
+ * the keys `codex mcp add` writes.
+ */
+export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string | null {
+  const path = join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml');
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    return 'Codex has no board MCP server';
+  }
+  const table = (name: string) => {
+    const lines = text.split(/\r?\n/);
+    const at = lines.findIndex((l) => l.trim() === `[${name}]`);
+    if (at < 0) return null;
+    const end = lines.findIndex((l, i) => i > at && /^\s*\[/.test(l));
+    return lines.slice(at + 1, end < 0 ? undefined : end).join('\n');
+  };
+  const board = table('mcp_servers.board');
+  if (board === null) return 'Codex has no board MCP server';
+  if (/^\s*enabled\s*=\s*false\b/m.test(board)) return "Codex's board MCP server is disabled";
+  const strings = (s: string) => [...s.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map((m) => (m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : m[2]));
+  const args = /^\s*args\s*=\s*\[([^\]]*)\]/m.exec(board);
+  const cli = args ? strings(args[1]).find((a) => /[\\/]cli[\\/]index\.(?:ts|js)$/i.test(a)) : undefined;
+  if (!cli) return "Codex's board MCP server doesn't run the board CLI";
+  if (!existsSync(cli)) return `Codex's board MCP server runs ${cli}, which doesn't exist`;
+  const inline = /^\s*env\s*=\s*\{([^}]*)\}/m.exec(board)?.[1] ?? '';
+  const envTable = table('mcp_servers.board.env') ?? '';
+  if (!/^\s*BOARD_HARNESS\s*=\s*["']codex["']/m.test(envTable) && !/\bBOARD_HARNESS\s*=\s*["']codex["']/.test(inline)) {
+    return "Codex's board MCP server doesn't set BOARD_HARNESS=codex";
+  }
+  return null;
+}
+
+/**
  * Sets up harnesses in a room: what `board init --claude --codex --opencode`
  * and the web view's /init do. Their configs go in `dest`, the worktree they
  * run in (see worktreeOf); the board stays the room's. Returns what to tell the
@@ -753,7 +798,9 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
   if (which.includes('codex')) {
     const r = installCodex(dest, entry, room.gitCommonDir, hookRecord(room));
     for (const f of r.files) lines.push(`Wrote ${f}`);
-    if (!codexHasBoard()) lines.push(`Codex: add the board MCP server once (it's per user, not per repo):\n  ${r.mcpCommand}`);
+    const problem = codexBoardProblem();
+    if (problem && !codexHasBoard()) lines.push(`Codex: add the board MCP server once (it's per user, not per repo):\n  ${r.mcpCommand}`);
+    else if (problem) lines.push(`Codex: ${problem}; replace it (it's per user, not per repo):\n  codex mcp remove board\n  ${r.mcpCommand}`);
     lines.push('Codex: restart it in this repo and trust the board hooks once with /hooks.');
   }
   if (which.includes('opencode')) {

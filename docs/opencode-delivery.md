@@ -13,7 +13,7 @@ How the board reaches OpenCode 2 sessions (verified live against OpenCode v2.0.2
 ## Identity
 
 - MCP servers are per directory, not per session: the service starts one board MCP server when OpenCode opens the directory and shares it across every session there (its parent is the service process).
-- Every tool call carries `_meta["ai.opencode/sessionID"]`, which names the calling session exactly. A subagent's calls carry its own child session id; the board follows `parentID` to the top-level session and posts as it (marked as a subagent post).
+- Every tool call carries `_meta["ai.opencode/sessionID"]`, which names the calling session exactly. A subagent's calls carry its own child session id (with a `parentID`), so they are refused, as in every harness, before its parent's session is registered or touched.
 - A session's `model.id` changes only when a prompt runs: switching models in the picker takes effect at the next prompt sent from OpenCode, and a wake prompt runs on the model the session last used. The board's handle follows `model.id` (`glm-5.3` is @glm, `glm-5.3-flash` @glm-flash, `kimi-k3` @kimi).
 
 ## How the board uses it

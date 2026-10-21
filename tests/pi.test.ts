@@ -1,5 +1,5 @@
-import { lstatSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { installPi } from '../src/cli/setup.ts';
 import { Board, SELF_STARTED, procOf, resolveRoom } from '../src/core/index.ts';
@@ -326,6 +326,23 @@ describe('board init --pi', () => {
       extensions: ['~/mine.ts', join(repo, 'src', 'pi', 'extension.ts')],
     });
     expect(readFileSync(join(repo, 'AGENTS.md'), 'utf8')).toContain('## Agent Board');
+  });
+
+  it("replaces an earlier board extension (from source, a build, or a moved checkout) but keeps others' (astra's project review, F8)", () => {
+    const agentDir = tempDir();
+    const repo = tempDir();
+    const env = { PI_CODING_AGENT_DIR: agentDir };
+    const path = join(agentDir, 'settings.json');
+    mkdirSync(join(repo, 'src', 'cli'), { recursive: true });
+    writeFileSync(join(repo, 'src', 'cli', 'index.ts'), '');
+    const source = join(repo, 'src', 'pi', 'extension.ts');
+    const moved = join(tempDir(), 'gone', 'src', 'pi', 'extension.ts');
+    const theirs = join(tempDir(), 'pi', 'extension.ts'); // someone else's, no board CLI beside it
+    mkdirSync(dirname(theirs), { recursive: true });
+    writeFileSync(theirs, '');
+    writeFileSync(path, JSON.stringify({ extensions: ['~/mine.ts', source, moved, theirs] }));
+    installPi(repo, join(repo, 'dist', 'cli', 'index.js'), env);
+    expect(JSON.parse(readFileSync(path, 'utf8')).extensions).toEqual(['~/mine.ts', theirs, join(repo, 'dist', 'pi', 'extension.js')]);
   });
 
   it("writes settings through a symlink to its target, keeping the link and the file's permissions (deepseek's re-verify)", (ctx) => {

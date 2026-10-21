@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { assertSafeCodexCommand, codexEnv } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
-import { DSH_BEGIN, DSH_END, type StaleItem, blocksOf, boardHookLaunch, codexHasBoard, dshHome, hookRecord, initFor, staleSetup, staleText, installedHooks, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
+import { DSH_BEGIN, DSH_END, type StaleItem, blocksOf, boardHookLaunch, codexBoardProblem, codexHasBoard, dshHome, hookRecord, initFor, staleSetup, staleText, installedHooks, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
 
 /**
  * `codex app-server daemon version`, or null when it can't be read. Asynchronous,
@@ -55,7 +55,10 @@ export async function doctorReport(board: Board): Promise<string> {
   const wakerPid = board.getMeta('waker');
   const codexPath = join(tree, '.codex', 'hooks.json');
   const codexHooks = hookCheck(codexPath, CODEX_HOOKS, '--codex', installedHooks(hookRecord(room)));
-  lines.push(`Codex hooks: ${codexHooks.text}${codexHooks.installed && !codexHasBoard() ? `\n             FIX: Codex has no board MCP server; ${'`board init --codex`'} prints the command to add it.` : ''}`);
+  // There, and able to run: one disabled or pointing at a moved CLI wakes nobody (astra's project review, F7).
+  const codexMcp = codexHooks.installed ? codexBoardProblem() : null;
+  const codexFix = codexMcp && `${codexMcp}; ${'`board init --codex`'} prints the ${codexHasBoard() ? 'commands to replace it' : 'command to add it'}.`;
+  lines.push(`Codex hooks: ${codexHooks.text}${codexFix ? `\n             FIX: ${codexFix}` : ''}`);
   // Codex's daemon only matters to a repo that uses Codex.
   const usesCodex = codexHooks.installed || codexSessions.length > 0;
   const versions = usesCodex ? await codexVersions() : null;
@@ -69,7 +72,7 @@ export async function doctorReport(board: Board): Promise<string> {
       lines.push('             FIX: versions differ; run `codex app-server daemon restart` so wakes use the same protocol as your CLI.');
     }
   }
-  lines.push(`Waker:       ${wakerPid && pidAlive(Number(wakerPid)) ? `running (pid ${wakerPid}); log in .board/waker.log` : codexSessions.length ? 'not running; it starts with the next Codex hook or board MCP server, or run `board waker`' : 'not running (no Codex sessions yet)'}`);
+  lines.push(`Waker:       ${wakerPid && pidAlive(Number(wakerPid)) ? `running (pid ${wakerPid}); log in .board/waker.log` : codexSessions.length ? 'not running; a Codex board MCP server starts it within 30 s (restart Codex if none runs), or run `board waker`' : 'not running (no Codex sessions yet)'}`);
   // Only the service's pid and address: never its password.
   const oc = readServiceInfo();
   lines.push(`OpenCode:    ${opencodeCheck(tree)}`);
@@ -96,7 +99,9 @@ export async function doctorReport(board: Board): Promise<string> {
           ? 'not installed (board init --pi)'
           : piGone.length
             ? `FIX: ${piSettings} loads ${piGone.join(', ')}, which doesn't exist; rerun board init --pi and remove it`
-            : `board extension in ${piSettings}; open sessions load it with /reload`
+            : piBoard.length > 1
+              ? `FIX: ${piSettings} loads ${piBoard.length} board extensions (${piBoard.join(', ')}), whose tools clash; rerun board init --pi to keep one`
+              : `board extension in ${piSettings}; open sessions load it with /reload`
     }`,
   );
   // Long-running processes keep the code they started with (sessions' MCP servers, web, waker).

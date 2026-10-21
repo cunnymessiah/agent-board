@@ -23,17 +23,6 @@ export function opencodeSessionOf(extra: CallExtra): string | null {
   return typeof id === 'string' ? id : null;
 }
 
-/** Follows parentID up to the top-level session: a subagent acts for its parent. */
-async function rootOf(api: OpencodeApi, s: OpencodeSession): Promise<OpencodeSession> {
-  let cur = s;
-  for (let i = 0; i < 8 && cur.parentID; i++) {
-    const parent = await api.getSession(cur.parentID);
-    if (!parent) break;
-    cur = parent;
-  }
-  return cur;
-}
-
 export interface RegisterOptions {
   servicePid: number;
   /** The board MCP server serving (and delivering to) the session: it is live while this runs. */
@@ -117,9 +106,9 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
 }
 
 /**
- * The board identity behind a tool call's session: its top-level session's
- * handle. The caller is mid-turn, so it is the most recently active; only a
- * peer that is running too keeps its handle.
+ * The board identity behind a tool call's session: its handle, or `viaSubagent`
+ * for a subagent's session, whose calls are refused. The caller is mid-turn, so
+ * it is the most recently active; only a peer that is running too keeps its handle.
  */
 export async function identifyCall(
   board: Board,
@@ -129,10 +118,13 @@ export async function identifyCall(
 ): Promise<{ handle: string; viaSubagent: boolean } | null> {
   const s = await api.getSession(sessionId);
   if (!s) return null;
-  const root = await rootOf(api, s);
+  // A subagent's call is refused, as in every harness, before its parent's session
+  // is registered or touched: it would read the parent's inbox and change its
+  // claims (astra's project review).
+  if (s.parentID) return { handle: '', viaSubagent: true };
   const running = await api.activeSessions();
-  const row = registerOpencodeSession(board, root, { servicePid: api.pid, mcpPid, state: 'working', keep: (id) => running.has(id) });
-  return row ? { handle: row.handle, viaSubagent: root.id !== s.id } : null;
+  const row = registerOpencodeSession(board, s, { servicePid: api.pid, mcpPid, state: 'working', keep: (id) => running.has(id) });
+  return row ? { handle: row.handle, viaSubagent: false } : null;
 }
 
 /** When a session was last prompted or opened. */

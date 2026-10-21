@@ -228,6 +228,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const api = sessionId ? opencodeApi() : null;
     if (!sessionId || !api) return null;
     const who = await identifyCall(b, api, sessionId);
+    if (who?.viaSubagent) return who; // refused by the caller; nothing changes for it
     if (who && b.session(identity.provisionalId)) {
       b.deleteSession(identity.provisionalId);
       identity.sessionId = null;
@@ -240,6 +241,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     await refuseSubagent(extra);
     if (harness === 'opencode' && !env.BOARD_AGENT && !env.BOARD_MODEL) {
       const who = await opencodeCaller(b, extra);
+      if (who?.viaSubagent) throw new SubagentCall();
       if (who) return { board: b, ...who };
     }
     if (env.BOARD_AGENT || env.BOARD_MODEL) {

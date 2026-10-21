@@ -1,11 +1,11 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { CodexClient, type CodexThread, type CodexTurn, assertSafeCodexCommand } from '../src/adapters/codex-client.ts';
 import { checkWindow, forgetWindow, recordWindow, windowClosed, windowOf } from '../src/adapters/codex-window.ts';
-import { INSTRUCTION_BLOCK, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
+import { INSTRUCTION_BLOCK, codexBoardProblem, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
 import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
 import { claimedElsewhere, discoverThread, registerThread, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
@@ -67,6 +67,31 @@ const until = async (cond: () => boolean, ms = 3000) => {
     await new Promise((r) => setTimeout(r, 10));
   }
 };
+
+describe("Codex's board MCP server entry (astra's project review, F7)", () => {
+  it('is checked for what it needs to run, not only for being there', () => {
+    const home = tempDir();
+    const cli = join(home, 'board', 'src', 'cli', 'index.ts').replace(/\\/g, '/');
+    mkdirSync(dirname(cli), { recursive: true });
+    writeFileSync(cli, '');
+    const env = { CODEX_HOME: home } as NodeJS.ProcessEnv;
+    const write = (lines: string[]) => writeFileSync(join(home, 'config.toml'), lines.join('\n'));
+    const board = (args = [cli, 'mcp'], ...more: string[]) => ['[mcp_servers.other]', 'command = "x"', '', '[mcp_servers.board]', 'command = "node"', `args = ${JSON.stringify(args)}`, ...more];
+    const envTable = ['', '[mcp_servers.board.env]', 'BOARD_HARNESS = "codex"', '', '[windows]', 'sandbox = "x"'];
+    expect(codexBoardProblem(env)).toBe('Codex has no board MCP server');
+    write([...board(), ...envTable]);
+    expect(codexBoardProblem(env)).toBeNull();
+    write(board(undefined, 'env = { BOARD_HARNESS = "codex" }'));
+    expect(codexBoardProblem(env)).toBeNull();
+    write([...board(undefined, 'enabled = false'), ...envTable]);
+    expect(codexBoardProblem(env)).toBe("Codex's board MCP server is disabled");
+    write(board());
+    expect(codexBoardProblem(env)).toBe("Codex's board MCP server doesn't set BOARD_HARNESS=codex");
+    const moved = join(home, 'moved', 'src', 'cli', 'index.ts').replace(/\\/g, '/');
+    write([...board([moved, 'mcp']), ...envTable]);
+    expect(codexBoardProblem(env)).toBe(`Codex's board MCP server runs ${moved}, which doesn't exist`);
+  });
+});
 
 describe("a thread's Codex window", () => {
   const DEAD = 0x7ffffff0;
@@ -681,6 +706,25 @@ describe('waker', () => {
         // The hooks registered the thread under the override; the board server's own session, newer, has it too.
         b.registerSession({ sessionId: `mcp-${process.pid}-1`, harness: 'codex', handle: 'reviewer', cwd: process.cwd(), mcpPid: process.pid });
         b.db.prepare("UPDATE sessions SET handle = 'reviewer', pinned = 1 WHERE session_id = 'th-1'").run();
+      },
+    );
+  });
+
+  it("doesn't wake, or bring back, a thread that went offline while the daemon answered (astra's project review, F9)", async () => {
+    await withWaker(
+      async ({ board, codex }) => {
+        board.post({ author: 'opus', body: '@astra when you can' });
+        await new Promise((r) => setTimeout(r, 150));
+        expect(codex.started).toEqual([]);
+        expect(board.session('th-1')!.state).toBe('offline');
+      },
+      (b, c) => {
+        const read = c.readThread.bind(c);
+        // Its window closes while the read is in flight; the daemon still answers idle.
+        c.readThread = async (id: string) => {
+          b.setSessionState(id, 'offline');
+          return read(id);
+        };
       },
     );
   });

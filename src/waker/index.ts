@@ -206,6 +206,11 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
           continue;
         }
         if (!holding()) return 'superseded';
+        // Gone offline while the daemon answered (its window closed, say): the
+        // daemon still has the thread loaded, so it would answer idle, and this
+        // read mustn't wake it or bring it back (astra's project review, F9).
+        const still = board.session(s.session_id);
+        if (!still || still.state === 'offline' || !board.isLive(still)) continue;
         if (thread.status.type === 'notLoaded') {
           board.setSessionState(s.session_id, 'offline');
           log(`@${s.handle} thread ${s.session_id} is not loaded; marked offline`);
