@@ -794,9 +794,10 @@ export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string 
   const str = String.raw`(?:"(?:[^"\\]|\\.)*"|'[^']*')`;
   const args = new RegExp(String.raw`^\s*args\s*=\s*\[((?:${gap}${str}${gap},?)*${gap})\]`, 'm').exec(board);
   const list = args ? strings(args[1].replace(new RegExp(String.raw`${str}|#[^\n]*`, 'g'), (t) => (t.startsWith('#') ? '' : t))) : [];
-  const at = list.findIndex((a) => /[\\/]cli[\\/]index\.(?:ts|js)$/i.test(a));
-  const cli = at < 0 ? undefined : list[at];
-  if (!cli || list[at + 1] !== 'mcp') return "Codex's board MCP server doesn't run the board CLI's mcp command";
+  // The CLI as Node's script, then mcp, as for Claude Code and OpenCode: anything
+  // before it (--eval, say) can change what Node runs (sol's catch-up review).
+  const [cli, sub] = list;
+  if (!cli || !/[\\/]cli[\\/]index\.(?:ts|js)$/i.test(cli) || sub !== 'mcp') return "Codex's board MCP server doesn't run the board CLI's mcp command";
   if (!existsSync(cli)) return `Codex's board MCP server runs ${cli}, which doesn't exist`;
   const inline = /^\s*env\s*=\s*\{([^}]*)\}/m.exec(board)?.[1] ?? '';
   const envTable = table('mcp_servers.board.env') ?? '';

@@ -109,6 +109,9 @@ describe("Codex's board MCP server entry (astra's project review, F7)", () => {
     // Node running the CLI's mcp command (argon's review of 22a591f..ecb12ce, R3).
     write([...board([cli, 'hook']), ...envTable]);
     expect(codexBoardProblem(env)).toBe("Codex's board MCP server doesn't run the board CLI's mcp command");
+    // Only as Node's script: an --eval before it runs something else (sol's catch-up review).
+    write([...board(['--eval', "console.log('noop')", cli, 'mcp']), ...envTable]);
+    expect(codexBoardProblem(env)).toBe("Codex's board MCP server doesn't run the board CLI's mcp command");
     write([...board(), ...envTable].map((l) => (l === 'command = "node"' ? 'command = "python"' : l)));
     expect(codexBoardProblem(env)).toBe("Codex's board MCP server doesn't run node");
     const node = join(home, 'gone-node', 'node.exe').replace(/\\/g, '/');
