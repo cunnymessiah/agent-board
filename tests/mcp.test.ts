@@ -342,6 +342,11 @@ describe('MCP server', () => {
     const c = await connect(dir, { BOARD_HARNESS: 'claude-code' }, dir);
     expect((await call(c, 'board_post', { body: 'found myself' })).text).toMatch(/opus: found myself/);
     expect(b.session('real')!.mcp_pid).not.toBeNull();
+    // And on every call after, though it has a server now (fable's verification of d7d141b),
+    // also once another unlinked session turns up in the directory.
+    expect((await call(c, 'board_post', { body: 'still me' })).text).toMatch(/opus: still me/);
+    b.registerSession({ sessionId: 'other', harness: 'claude-code', model: 'claude-fable-5-1', cwd: dir, state: 'idle' });
+    expect((await call(c, 'board_post', { body: 'and still' })).text).toMatch(/opus: and still/);
     // With two such sessions it doesn't guess.
     const dir2 = tempDir();
     const b2 = Board.open(resolveRoom(dir2, { ...process.env, BOARD_ROOM_DIR: dir2 }));

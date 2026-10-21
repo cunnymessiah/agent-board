@@ -94,8 +94,13 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
    * review, F2).
    */
   function unlinkedHere(b: Board): SessionRow | null {
+    const live = b.liveSessions().filter((s) => s.harness === harness);
+    // The one it linked on an earlier call is ours now, whatever else turned up
+    // since (fable's verification of d7d141b).
+    const mine = live.find((s) => b.linkedTo(s, process.pid));
+    if (mine) return mine;
     const cwd = process.cwd();
-    const found = b.liveSessions().filter((s) => s.harness === harness && !!s.cwd && samePath(s.cwd, cwd) && !b.mcpAlive(s));
+    const found = live.filter((s) => !!s.cwd && samePath(s.cwd, cwd) && !b.mcpAlive(s));
     return found.length === 1 ? found[0] : null;
   }
 
