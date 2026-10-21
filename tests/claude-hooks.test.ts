@@ -10,9 +10,11 @@ function setup() {
   const dir = tempDir();
   const env = { BOARD_ROOM_DIR: dir, CLAUDE_PID: String(process.pid) } as NodeJS.ProcessEnv;
   const board = () => Board.open(resolveRoom(dir, env));
-  const start = (session = 'sess-1', model = 'claude-opus-5-5[1m]') =>
-    sessionStart({ session_id: session, cwd: dir, model, source: 'startup' }, env);
-  return { dir, env, board, start };
+  const start = (session = 'sess-1', model = 'claude-opus-5-5[1m]', e = env) =>
+    sessionStart({ session_id: session, cwd: dir, model, source: 'startup' }, e);
+  // Another Claude window: another live process.
+  const other = { ...env, CLAUDE_PID: String(process.ppid) } as NodeJS.ProcessEnv;
+  return { dir, env, other, board, start };
 }
 
 function withBoard<T>(open: () => Board, fn: (b: Board) => T): T {
@@ -208,10 +210,10 @@ describe('Claude Code hooks', () => {
   });
 
   it("a resumed session whose handle another window took meanwhile gets a free one (argon's review #2)", () => {
-    const { dir, env, board, start } = setup();
+    const { dir, env, other, board, start } = setup();
     start('s1');
     sessionEnd({ session_id: 's1', cwd: dir }, env);
-    start('s2'); // a new window takes @opus
+    start('s2', undefined, other); // a new window takes @opus
     start('s1'); // s1 resumed
     withBoard(board, (b) =>
       expect(b.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([
@@ -461,9 +463,9 @@ describe('an interrupted turn (opus review, P2-4)', () => {
 
 describe('a numbered Claude session', () => {
   it("takes its base handle at its next hook once the session holding it ends (argon's review of e517965..bc1b329, R2)", () => {
-    const { dir, env, board, start } = setup();
+    const { dir, env, other, board, start } = setup();
     start('s1');
-    start('s2');
+    start('s2', undefined, other);
     expect(withBoard(board, (b) => b.session('s2')!.handle)).toBe('opus-2');
     sessionEnd({ session_id: 's1', cwd: dir }, env);
     withBoard(board, (b) => b.post({ author: 'user', body: '@opus anyone?' }));
@@ -471,6 +473,22 @@ describe('a numbered Claude session', () => {
     const r = JSON.parse(stop({ session_id: 's2', cwd: dir }, env).stdout!).hookSpecificOutput;
     expect(r.additionalContext).toMatch(/@opus: new mention from the user/);
     expect(withBoard(board, (b) => b.session('s2')!.handle)).toBe('opus');
+  });
+});
+
+describe("one Claude process, one conversation (opus's final review, F5)", () => {
+  it('a session resumed in a running Claude ends the one it ran before, which keeps neither the handle nor the pid match', () => {
+    const { dir, env, board, start } = setup();
+    start('x');
+    sessionEnd({ session_id: 'x', cwd: dir }, env);
+    start('y'); // the same Claude, a new conversation
+    withBoard(board, (b) => b.post({ author: 'user', body: '@opus for whoever is here' }));
+    start('x'); // /resume x, with no SessionEnd for y
+    withBoard(board, (b) => {
+      expect(b.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['x', 'opus']]);
+      expect(b.sessionForHarnessPids('claude-code', [process.pid])!.session_id).toBe('x');
+      expect(b.mentionsPending('opus')).toBe(1);
+    });
   });
 });
 

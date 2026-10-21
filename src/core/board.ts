@@ -275,6 +275,11 @@ function claimable(p: string, retryMs: number): string {
   return `((${p}status = 'pending' AND ${p}updated <= ? - ${Math.floor(retryMs)} * ${p}attempts) OR (${p}status = 'sent' AND ${p}updated < ? AND ${p}attempts < 2))`;
 }
 
+/** Whether a session's harness process is still the one it had, as far as is known. */
+function sameHarness(before: number | null, now: number | null): boolean {
+  return before === null || now === null || before === now;
+}
+
 /**
  * Whether `handle` is the mapped handle `mapped` or a numbered one of it
  * (astra-2 of astra). A mapped handle may itself end in a number (astra-9);
@@ -737,11 +742,16 @@ export class Board {
     return this.sessions().filter((s) => this.isLive(s));
   }
 
-  /** The newest live session of `harness` whose harness process is one of `pids`. */
+  /**
+   * The live session of `harness` whose harness process is one of `pids` that
+   * was last used: a process hosts one conversation at a time, and one resumed
+   * in it keeps its first `started`, so the newest start took an earlier
+   * session of the process for it (opus's final review, F5).
+   */
   sessionForHarnessPids(harness: string, pids: number[]): SessionRow | null {
     const set = new Set(pids);
     const matches = this.liveSessions().filter((s) => s.harness === harness && s.harness_pid !== null && set.has(s.harness_pid));
-    return matches.sort((a, b) => b.started - a.started)[0] ?? null;
+    return matches.sort((a, b) => b.updated - a.updated || b.started - a.started)[0] ?? null;
   }
 
   /** Records which board MCP server process serves a session. */
@@ -778,7 +788,9 @@ export class Board {
     this.tx(() => {
       const now = this.now();
       const before = this.session(sessionId);
-      const keepMcp = before && this.mcpAlive(before) ? 1 : 0;
+      // Not one of another harness process: a session resumed in another window
+      // is that window's server's to link (opus's final review, F5).
+      const keepMcp = before && this.mcpAlive(before) && sameHarness(before.harness_pid, harnessPid) ? 1 : 0;
       this.db
         .prepare(
           `UPDATE sessions SET joined = COALESCE(joined, started), harness_pid = ?, harness_proc = ?, mcp_pid = CASE WHEN ? THEN mcp_pid END, mcp_proc = CASE WHEN ? THEN mcp_proc END,
@@ -1022,7 +1034,7 @@ export class Board {
       const t = this.now();
       // Keep a linked MCP server only while it is alive: a dead pid left by an
       // ungraceful exit would otherwise hide a resumed session (review #3).
-      const keepMcp = !input.mcpPid && !!existing && this.mcpAlive(existing);
+      const keepMcp = !input.mcpPid && !!existing && this.mcpAlive(existing) && sameHarness(existing.harness_pid, input.harnessPid ?? null);
       this.db
         .prepare(
           `INSERT INTO sessions (session_id, handle, harness, model, state, cwd, harness_pid, mcp_pid, started, updated, provider, harness_proc, mcp_proc, pinned, joined)
@@ -1565,6 +1577,10 @@ export class Board {
       const h = this.handle(handle);
       if (!h || h.kind === 'system') throw new BoardError(`No member @${handle}.`);
       if (this.isMember(handle, n)) return false;
+      // A handle that never had an inbox (one of the defaults, mentioned in
+      // #auth before it ever joined) gets one first: given only this channel's
+      // cursor, it began with all of #general unread (opus's final review, F7).
+      this.startInbox(handle);
       this.db.prepare('INSERT INTO channel_members (channel, handle, joined) VALUES (?, ?, ?)').run(n, handle, this.now());
       this.db
         .prepare(

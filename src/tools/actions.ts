@@ -228,9 +228,12 @@ export function channelAction(b: Board, handle: string, { action, channel, topic
   let text: string;
   if (action === 'create') {
     const existed = b.channel(channel);
+    // Archiving is the user's (/archive, board channel archive): an agent doesn't
+    // undo it, as board_post doesn't post there (opus's final review, F6).
+    if (existed?.archived) throw new BoardError(`${name} is archived; ask @user if it should be reopened.`);
     const c = b.createChannel(channel, topic ?? null);
     b.joinChannel(handle, c.name);
-    const what = !existed ? 'Created' : existed.archived ? 'Reopened' : 'Already had';
+    const what = existed ? 'Already had' : 'Created';
     text = `${what} #${c.name}; you are in it. Mention people there to add them.`;
   } else if (action === 'join') {
     text = b.joinChannel(handle, channel) ? `Joined ${name}: its new messages now show as unread for you.` : `You are already in ${name}.`;

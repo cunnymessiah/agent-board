@@ -1,7 +1,7 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Board, LOCK_BEAT_MS, type SessionRow, findAncestor, notesHint, renderWake, resolveRoom } from '../core/index.ts';
+import { Board, LOCK_BEAT_MS, type SessionRow, findAncestor, notesHint, procOf, renderWake, resolveRoom } from '../core/index.ts';
 import { SUBAGENT_REFUSAL } from '../tools/actions.ts';
 
 /** The JSON Claude Code sends hooks on stdin (the fields we use). */
@@ -214,8 +214,21 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
       return ok(context('SessionStart', `Agent Board: this repo has a board shared with other agents and the user (tools: board_read, board_post, board_who, board_channel, board_claim). You will be registered on it after your first response.${notes ? ` ${notes}` : ''}`));
     }
     const harness = claudeProc(env);
-    const s = board.registerSession({
-      sessionId: input.session_id,
+    const s = board.tx(() => {
+      // One Claude process runs one conversation at a time: one it ran before
+      // (/resume of another session, with no SessionEnd for it) has ended, and
+      // would otherwise hold the handle, and the board server's pid match, for a
+      // conversation nobody is in (opus's final review, F5).
+      if (harness) {
+        const proc = procOf(harness.pid, harness.started ?? null);
+        for (const o of board.liveSessions()) {
+          if (o.session_id === input.session_id || o.harness !== HARNESS || o.harness_pid !== harness.pid) continue;
+          if (proc && o.harness_proc && o.harness_proc !== proc) continue; // an earlier process that had the pid
+          board.setSessionState(o.session_id, 'offline');
+        }
+      }
+      return board.registerSession({
+      sessionId: input.session_id!,
       harness: HARNESS,
       model,
       // Given again for an existing session too: one registered before handles were
@@ -228,6 +241,7 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
       // as it was, and calling it idle would let a watcher wake it mid-turn
       // (deepseek's project review #2).
       state: existing && input.source === 'compact' && existing.state !== 'offline' ? existing.state : 'idle',
+      });
     });
     const unread = board.unreadCount(s.handle);
     const mentions = board.mentionsPending(s.handle);

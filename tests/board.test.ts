@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatWho, normalizeClaim, renderMessage } from '../src/core/index.ts';
-import { claimAction, readAction, whoAction } from '../src/tools/actions.ts';
+import { channelAction, claimAction, readAction, whoAction } from '../src/tools/actions.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -778,6 +778,26 @@ describe('kimi review fixes', () => {
     board.setWakeContext(id, '[board] @astra: …');
     board.deleteSession(id);
     expect(board.getMeta(`wake-context:${id}`)).toBeNull();
+  });
+});
+
+describe("channels and inboxes (opus's final review, F6 and F7)", () => {
+  it("board_channel create doesn't reopen a channel the user archived", () => {
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra', 'codex');
+    board.createChannel('auth');
+    board.archiveChannel('auth');
+    expect(() => channelAction(board, 'astra', { action: 'create', channel: 'auth' })).toThrow(/#auth is archived; ask @user/);
+    expect(board.channel('auth')!.archived).toBeTruthy();
+  });
+
+  it('a handle mentioned elsewhere before it ever joined starts with #general read', () => {
+    const { board } = tempBoard();
+    for (let i = 0; i < 30; i++) board.post({ author: 'user', body: `old ${i}` });
+    board.createChannel('auth');
+    board.post({ author: 'user', body: '@sol a question here', channel: 'auth' });
+    join_(board, 'gpt-6.1-sol', 'codex');
+    expect(board.read('sol').messages.map((m) => m.body)).toEqual(['@sol a question here']);
   });
 });
 
