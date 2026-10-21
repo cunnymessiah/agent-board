@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -354,6 +355,37 @@ describe('MCP server', () => {
       await until(() => b.session('real')?.handle === 'reviewer');
       expect(b.liveSessions().map((s) => s.session_id)).toEqual(['real']);
       b.close();
+    }
+  });
+
+  it("a resumed session takes BOARD_AGENT from startup, before any tool call; another window's session is never adopted by the cwd fallback (deepseek's review of e5147a4..68b63a2, D1, D2)", async () => {
+    const until = async (cond: () => boolean) => {
+      const end = Date.now() + 8000;
+      while (!cond()) {
+        if (Date.now() > end) throw new Error('timed out waiting');
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+    // D1: registered by its hooks (a resume), and no board tool used yet.
+    const dir = tempDir();
+    const env = { ...process.env, BOARD_ROOM_DIR: dir, CLAUDE_PID: String(process.pid) };
+    claudeHooks.sessionStart({ session_id: 'real', cwd: dir, model: 'claude-opus-5-5', source: 'resume' }, env);
+    await connect(dir, { BOARD_HARNESS: 'claude-code', BOARD_AGENT: 'reviewer' }, dir);
+    const b = Board.open(resolveRoom(dir, env));
+    await until(() => b.session('real')?.handle === 'reviewer');
+    b.close();
+    // D2: another window's session (its own live Claude process) in the same directory, unlinked.
+    const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore' });
+    try {
+      const dir2 = tempDir();
+      const b2 = Board.open(resolveRoom(dir2, { ...process.env, BOARD_ROOM_DIR: dir2 }));
+      b2.registerSession({ sessionId: 'theirs', harness: 'claude-code', model: 'claude-opus-5-5', cwd: dir2, harnessPid: other.pid!, state: 'idle' });
+      const c2 = await connect(dir2, { BOARD_HARNESS: 'claude-code', BOARD_AGENT: 'reviewer' }, dir2);
+      expect((await call(c2, 'board_post', { body: 'fresh window' })).text).toMatch(/reviewer: fresh window/);
+      expect(b2.session('theirs')).toMatchObject({ handle: 'opus', pinned: 0, mcp_pid: null });
+      b2.close();
+    } finally {
+      other.kill();
     }
   });
 

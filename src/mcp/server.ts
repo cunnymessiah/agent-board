@@ -104,7 +104,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       const mine = live.find((s) => s.session_id !== identity.provisionalId && b.linkedTo(s, process.pid));
       if (mine) return mine;
       const cwd = process.cwd();
-      const found = live.filter((s) => !!s.cwd && samePath(s.cwd, cwd) && !b.mcpAlive(s));
+      // Only one whose harness process is unknown: one with a live harness pid would
+      // have matched by pid if it were ours, so it is another window's (deepseek's
+      // review of e5147a4..68b63a2, D2: a fresh session's first turn took it).
+      const found = live.filter((s) => !!s.cwd && samePath(s.cwd, cwd) && !b.mcpAlive(s) && s.harness_pid === null);
       if (found.length !== 1) return null;
       b.linkMcp(found[0].session_id, process.pid);
       return b.session(found[0].session_id);
@@ -666,20 +669,28 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     setInterval(supervise, 30_000).unref();
   }
 
-  // Claude Code under an override: a tool call before the hooks register the
-  // session (a fresh one registers at its first Stop) left the override on a
-  // session of our own, which nothing wakes. The real one takes it as soon as
-  // it turns up, not at the next tool call, so an idle agent can be woken under
-  // it (argon's review of b8c7daf, R2).
+  // Claude Code under an override: the session the hooks register takes it as
+  // soon as it turns up, not at the agent's next tool call, so an idle agent can
+  // be woken under it: after a tool call left it on a session of our own (a fresh
+  // session registers at its first Stop; argon's review of b8c7daf, R2), and from
+  // startup, for a resumed one that hasn't used the board yet (deepseek's review
+  // of e5147a4..68b63a2, D1). Also again for a new session after /clear.
   if (harness !== 'codex' && harness !== 'opencode' && (env.BOARD_AGENT || env.BOARD_MODEL)) {
-    setInterval(() => {
+    let busy = false;
+    setInterval(async () => {
+      if (busy) return;
+      busy = true;
       try {
-        if (!board || !board.session(identity.provisionalId) || identity.sessionId !== identity.provisionalId) return;
-        if (!linkHookSession(board) || identity.sessionId === identity.provisionalId) return;
-        if (env.BOARD_AGENT) board.takeHandle(identity.sessionId!, env.BOARD_AGENT);
+        const b = board ?? (await getBoard());
+        const cur = identity.sessionId ? b.session(identity.sessionId) : null;
+        if (cur && cur.session_id !== identity.provisionalId && b.isLive(cur)) return;
+        if (!linkHookSession(b) || identity.sessionId === identity.provisionalId) return;
+        if (env.BOARD_AGENT) b.takeHandle(identity.sessionId!, env.BOARD_AGENT);
         debug('linked-override', { session: identity.sessionId });
       } catch {
-        // A busy board: the next tick tries again.
+        // No board here, or a busy one: the next tick tries again.
+      } finally {
+        busy = false;
       }
     }, 2000).unref();
   }
