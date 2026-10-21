@@ -251,6 +251,22 @@ describe('watcher (asyncRewake)', () => {
     });
   });
 
+  it("keeps watching through a failing poll, as while handles.json is half saved (opus's final review, F2)", async () => {
+    const { dir, env, board, start } = setup();
+    start();
+    const map = withBoard(board, (b) => b.handleMap.path);
+    const good = readFileSync(map, 'utf8');
+    const running = watch({ session_id: 'sess-1', cwd: dir }, env, { pollMs: 20, maxMs: 5000 });
+    await new Promise((r) => setTimeout(r, 100));
+    writeFileSync(map, '{"claude-opus-5-5": ');
+    await new Promise((r) => setTimeout(r, 200));
+    writeFileSync(map, good);
+    withBoard(board, (b) => b.post({ author: 'astra', body: '@opus ping' }));
+    const r = await running;
+    expect(r.exitCode).toBe(2);
+    expect(r.stderr).toMatch(/@opus: new mention from astra/);
+  });
+
   it('holds a per-session lock while running and releases it on exit', async () => {
     const { dir, env, board, start } = setup();
     start();

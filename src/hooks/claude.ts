@@ -409,23 +409,34 @@ export async function watch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
       // second), so wait for that too rather than leave the session unwatched.
       const registerBy = Date.now() + (opts.registerMs ?? 15_000);
       while (Date.now() < deadline && !opts.signal?.aborted) {
-        if (board.getMeta(lockKey) !== mine) return ok();
-        if (Date.now() - beaten >= LOCK_BEAT_MS) {
-          if (!board.beatLock(lockKey, mine)) return ok();
-          beaten = Date.now();
-        }
-        const s = ensureSession(board, input, env, null);
-        if ((!s || s.state === 'offline' || !board.isLive(s)) && Date.now() < registerBy) {
-          await sleep(Math.min(pollMs, 250));
-          continue;
-        }
-        if (!s || s.state === 'offline' || !board.isLive(s)) return ok();
-        if (s.state === 'idle') {
-          const items = board.claimWakes(s.handle, 'rewake');
-          if (items.length) {
-            board.setSessionState(s.session_id, 'working');
-            return { exitCode: 2, stderr: renderWake(s.handle, items) };
+        // A failing poll is tried again: nothing else re-arms the watcher of an
+        // idle session, so ending on a busy board or a half-saved handles.json
+        // left it unwoken until the user came back (opus's final review, F2).
+        try {
+          if (board.getMeta(lockKey) !== mine) return ok();
+          if (Date.now() - beaten >= LOCK_BEAT_MS) {
+            if (!board.beatLock(lockKey, mine)) return ok();
+            beaten = Date.now();
           }
+          const s = ensureSession(board, input, env, null);
+          if ((!s || s.state === 'offline' || !board.isLive(s)) && Date.now() < registerBy) {
+            await sleep(Math.min(pollMs, 250));
+            continue;
+          }
+          if (!s || s.state === 'offline' || !board.isLive(s)) return ok();
+          if (s.state === 'idle') {
+            const items = board.claimWakes(s.handle, 'rewake');
+            if (items.length) {
+              try {
+                board.setSessionState(s.session_id, 'working');
+              } catch {
+                // Claimed: the wake goes anyway, and the turn it starts marks the session working.
+              }
+              return { exitCode: 2, stderr: renderWake(s.handle, items) };
+            }
+          }
+        } catch {
+          // Tried again at the next poll.
         }
         await sleep(pollMs);
       }
