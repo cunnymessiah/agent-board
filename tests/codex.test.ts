@@ -206,7 +206,13 @@ describe("a thread begun with /new takes the window of the thread it follows (th
     expect(checkWindow(b, 'th-1', () => [])).toBe(true);
     thread('th-late');
     expect(recordWindow(b, 'th-late', at + 20_000, () => [], { joinedLater: true, windowsAtStart: [w] })).toBe(process.pid);
-    expect(checkWindow(b, 'th-late', () => [])).toBe(true);
+    // Recorded closed at once, though its pid is live (another process could hold it by now; argon's verification of ef838d2, F1a).
+    expect(b.codexWindow('th-late')).toEqual({ ...w, gone: true });
+    expect(b.isLive(b.session('th-late')!)).toBe(false);
+    // A window opened since isn't the origin; the closed one is, recorded closed (F1b: kept).
+    thread('th-later');
+    recordWindow(b, 'th-later', at + 20_000, () => [{ pid: process.ppid, started: at + 10_000 }], { joinedLater: true, windowsAtStart: [w] });
+    expect(b.codexWindow('th-later')).toEqual({ ...w, gone: true });
     b.close();
   });
 

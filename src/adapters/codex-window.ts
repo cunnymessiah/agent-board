@@ -58,7 +58,10 @@ export function recordWindow(
     board.setMeta(codexWindowKey(threadId), null);
     return null;
   }
-  board.setMeta(codexWindowKey(threadId), JSON.stringify({ pid: window.pid, started: window.started }));
+  // A followed window closed already is recorded closed: by the check its pid
+  // might be another process's (argon's verification of ef838d2, F1a).
+  const gone = !list.some((p) => isWindow(p, { ...window, gone: false }));
+  board.setMeta(codexWindowKey(threadId), JSON.stringify({ pid: window.pid, started: window.started, ...(gone ? { gone: true } : {}) }));
   return window.pid;
 }
 
