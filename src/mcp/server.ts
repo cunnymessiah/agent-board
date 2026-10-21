@@ -173,6 +173,16 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   }
 
   /**
+   * BOARD_AGENT on this server names the thread it links, also one its hooks or an
+   * earlier server registered under its model's handle, as soon as it links: a
+   * mention of that handle must reach the thread before its first tool call
+   * (argon's review of dad49b4, F1).
+   */
+  function overrideHandle(b: Board, threadId: string): void {
+    if (env.BOARD_AGENT) b.takeHandle(threadId, env.BOARD_AGENT);
+  }
+
+  /**
    * Registers (or relinks) a Codex thread as this server's session, reading it
    * from the daemon. Throws SubagentCall for a subagent's thread: it is never
    * adopted, not as a numbered handle of its own, nor as its parent, whose owner
@@ -189,6 +199,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       if (!b.linkedTo(existing, process.pid)) b.linkMcp(threadId, process.pid);
       identity.sessionId = threadId;
       if (fromDiscovery) discovered = { id: threadId, created: false };
+      overrideHandle(b, threadId);
       return b.session(threadId)?.handle ?? existing.handle;
     }
     const { DaemonCodexApi } = await import('../waker/index.ts');
@@ -206,8 +217,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       if (!s) return null;
       identity.sessionId = s.session_id;
       if (fromDiscovery) discovered = { id: threadId, created: !existing };
-      debug('adopted', { thread: threadId, handle: s.handle, fromDiscovery });
-      return s.handle;
+      overrideHandle(b, s.session_id);
+      const handle = b.session(s.session_id)?.handle ?? s.handle;
+      debug('adopted', { thread: threadId, handle, fromDiscovery });
+      return handle;
     } finally {
       api.close();
     }
