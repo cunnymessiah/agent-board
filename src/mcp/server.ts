@@ -195,7 +195,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       if (thread.parentThreadId) throw new SubagentCall();
       if (!fromDiscovery) dropWrongDiscovery(b, threadId);
       dropProvisional(b);
-      const s = registerThread(b, thread, process.pid, process.ppid);
+      const s = registerThread(b, thread, process.pid, process.ppid, env.BOARD_AGENT || null);
       if (!s) return null;
       identity.sessionId = s.session_id;
       if (fromDiscovery) discovered = { id: threadId, created: !existing };
@@ -245,16 +245,16 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       if (who) return { board: b, ...who };
     }
     if (env.BOARD_AGENT || env.BOARD_MODEL) {
-      // A Codex call names its thread: when its hooks registered the thread under
-      // the same override, speak for that thread, which the waker can wake; a
-      // session of our own has no thread to wake (astra's project review, F4).
-      const thread = harness === 'codex' ? codexThreadOf(extra) : null;
-      const real = thread ? b.session(thread) : null;
-      if (real && real.harness === 'codex' && b.isLive(real) && (!env.BOARD_AGENT || real.handle === env.BOARD_AGENT.toLowerCase())) {
-        if (dropProvisional(b)) b.settleHandle(real.session_id);
-        if (!b.linkedTo(real, process.pid)) b.linkMcp(real.session_id, process.pid);
-        identity.sessionId = real.session_id;
-        return { board: b, handle: b.session(real.session_id)!.handle };
+      // In Codex, speak for the thread (the call's, or the one found at startup),
+      // which this server registers under BOARD_AGENT and the waker can wake; a
+      // session of our own has no thread to wake (astra's project review, F4;
+      // argon's review of 22a591f..ecb12ce, R1). One registered first under
+      // another handle keeps the override on a session of our own, as before.
+      if (harness === 'codex' && env.BOARD_AGENT) {
+        const thread = codexThreadOf(extra);
+        if (thread) await adoptCodexThread(b, thread);
+        const real = identity.sessionId ? b.session(identity.sessionId) : null;
+        if (real && real.harness === 'codex' && b.isLive(real) && real.handle === env.BOARD_AGENT.toLowerCase()) return { board: b, handle: real.handle };
       }
       const existing = b.session(identity.provisionalId);
       const s =

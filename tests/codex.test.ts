@@ -87,6 +87,14 @@ describe("Codex's board MCP server entry (astra's project review, F7)", () => {
     expect(codexBoardProblem(env)).toBe("Codex's board MCP server is disabled");
     write(board());
     expect(codexBoardProblem(env)).toBe("Codex's board MCP server doesn't set BOARD_HARNESS=codex");
+    // Node running the CLI's mcp command (argon's review of 22a591f..ecb12ce, R3).
+    write([...board([cli, 'hook']), ...envTable]);
+    expect(codexBoardProblem(env)).toBe("Codex's board MCP server doesn't run the board CLI's mcp command");
+    write([...board(), ...envTable].map((l) => (l === 'command = "node"' ? 'command = "python"' : l)));
+    expect(codexBoardProblem(env)).toBe("Codex's board MCP server doesn't run node");
+    const node = join(home, 'gone-node', 'node.exe').replace(/\\/g, '/');
+    write([...board(), ...envTable].map((l) => (l === 'command = "node"' ? `command = ${JSON.stringify(node)}` : l)));
+    expect(codexBoardProblem(env)).toBe(`Codex's board MCP server runs ${node}, which doesn't exist`);
     const moved = join(home, 'moved', 'src', 'cli', 'index.ts').replace(/\\/g, '/');
     write([...board([moved, 'mcp']), ...envTable]);
     expect(codexBoardProblem(env)).toBe(`Codex's board MCP server runs ${moved}, which doesn't exist`);
@@ -1078,6 +1086,19 @@ describe('Codex thread discovery (MCP server startup)', () => {
       const s = registerThread(b, thread('th-new', b.room.root), process.pid);
       expect(s).toMatchObject({ handle: 'astra', harness: 'codex', state: 'idle', mcp_pid: process.pid });
       expect(b.session('th-old')!.state).toBe('offline');
+    } finally {
+      b.close();
+    }
+  });
+
+  it("registers a thread under the board server's BOARD_AGENT, pinned, so it is woken under it (argon's review of 22a591f..ecb12ce, R1)", () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      const s = registerThread(b, thread('th-1', b.room.root), process.pid, null, 'reviewer');
+      expect(s).toMatchObject({ handle: 'reviewer', model: 'gpt-6-astra', pinned: 1 });
+      b.setSessionModel('th-1', 'gpt-6.1-sol'); // the waker following a /model: the handle stays
+      expect(b.session('th-1')!.handle).toBe('reviewer');
     } finally {
       b.close();
     }

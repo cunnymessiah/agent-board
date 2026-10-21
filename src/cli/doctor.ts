@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { assertSafeCodexCommand, codexEnv } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
-import { DSH_BEGIN, DSH_END, type StaleItem, blocksOf, boardHookLaunch, codexBoardProblem, codexHasBoard, dshHome, hookRecord, initFor, staleSetup, staleText, installedHooks, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
+import { DSH_BEGIN, DSH_END, type StaleItem, blocksOf, boardHookLaunch, codexBoardProblem, codexHasBoard, dshHome, hookRecord, initFor, staleSetup, staleText, installedHooks, isBoardPiExtension, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
 
 /**
  * `codex app-server daemon version`, or null when it can't be read. Asynchronous,
@@ -89,7 +89,8 @@ export async function doctorReport(board: Board): Promise<string> {
   } catch {
     piExtensions = null;
   }
-  const piBoard = Array.isArray(piExtensions) ? piExtensions.filter((e): e is string => typeof e === 'string' && /[\\/]pi[\\/]extension\.[jt]s$/.test(e)) : [];
+  // As board init --pi tells them: others' extensions of that name aren't the board's (argon's review of 22a591f..ecb12ce, R2).
+  const piBoard = Array.isArray(piExtensions) ? piExtensions.filter(isBoardPiExtension) : [];
   const piGone = piBoard.filter((e) => !existsSync(e));
   lines.push(
     `Pi:          ${

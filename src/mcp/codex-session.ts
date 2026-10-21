@@ -104,7 +104,7 @@ export async function discoverThread(
  * Registers a Codex thread as a live board session served by this MCP process.
  * `harnessPid` is the Codex process (our parent), recorded as the hooks do.
  */
-export function registerThread(board: Board, thread: CodexThread, mcpPid: number, harnessPid: number | null = null): SessionRow | null {
+export function registerThread(board: Board, thread: CodexThread, mcpPid: number, harnessPid: number | null = null, handle: string | null = null): SessionRow | null {
   const existing = board.session(thread.id);
   if (existing) {
     // Offline, or its board MCP server died: it comes back, and may find its
@@ -121,11 +121,14 @@ export function registerThread(board: Board, thread: CodexThread, mcpPid: number
   }
   if (!thread.model) return null;
   return board.tx(() => {
-    board.supersede(thread.id, 'codex', board.handleMap.handleFor(thread.model!), thread.cwd);
+    board.supersede(thread.id, 'codex', handle ?? board.handleMap.handleFor(thread.model!), thread.cwd);
     return board.registerSession({
       sessionId: thread.id,
       harness: 'codex',
       model: thread.model,
+      // BOARD_AGENT on the board server: the thread is that handle, so it can be
+      // woken under it (argon's review of 22a591f..ecb12ce, R1).
+      handle,
       cwd: thread.cwd,
       harnessPid,
       mcpPid,

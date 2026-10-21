@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { installPi } from '../src/cli/setup.ts';
+import { installPi, isBoardPiExtension } from '../src/cli/setup.ts';
 import { Board, SELF_STARTED, procOf, resolveRoom } from '../src/core/index.ts';
 import { type PiAPI, type PiContext, type PiMessage, type PiToolDefinition, createExtension } from '../src/pi/extension.ts';
 import { SUBAGENT_REFUSAL } from '../src/tools/actions.ts';
@@ -343,6 +343,8 @@ describe('board init --pi', () => {
     writeFileSync(path, JSON.stringify({ extensions: ['~/mine.ts', source, moved, theirs] }));
     installPi(repo, join(repo, 'dist', 'cli', 'index.js'), env);
     expect(JSON.parse(readFileSync(path, 'utf8')).extensions).toEqual(['~/mine.ts', theirs, join(repo, 'dist', 'pi', 'extension.js')]);
+    // Doctor counts them the same way (argon's review of 22a591f..ecb12ce, R2).
+    expect([source, moved, theirs].map(isBoardPiExtension)).toEqual([true, true, false]);
   });
 
   it("writes settings through a symlink to its target, keeping the link and the file's permissions (deepseek's re-verify)", (ctx) => {

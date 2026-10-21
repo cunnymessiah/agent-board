@@ -542,6 +542,19 @@ export function piAgentDir(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 /**
+ * Whether a Pi extension entry is a board's: `pi/extension.ts` or `.js` with the
+ * board CLI beside it, or one that is gone (a moved checkout). Others' extensions
+ * of that name aren't (argon's review of 22a591f..ecb12ce, R2).
+ */
+export function isBoardPiExtension(e: unknown): e is string {
+  return (
+    typeof e === 'string' &&
+    /[\\/]pi[\\/]extension\.[jt]s$/.test(e) &&
+    (!existsSync(e) || ['index.ts', 'index.js'].some((f) => existsSync(join(dirname(e), '..', 'cli', f))))
+  );
+}
+
+/**
  * Loads the board extension into Pi: its path in the user settings'
  * `extensions` list, since one entry serves every repo and the extension finds
  * each session's board itself. Running Pi sessions pick it up with /reload. Pi
@@ -569,12 +582,7 @@ export function installPi(root: string, entry: string = CLI_ENTRY, env: NodeJS.P
   // One board extension: another checkout's, or this one's from source when this
   // is the build, would register the same tools twice; a moved one is gone anyway
   // (astra's project review, F8). Others' extensions stay.
-  const boardExtension = (e: unknown) =>
-    typeof e === 'string' &&
-    e !== extension &&
-    /[\\/]pi[\\/]extension\.[jt]s$/.test(e) &&
-    (!existsSync(e) || ['index.ts', 'index.js'].some((f) => existsSync(join(dirname(e), '..', 'cli', f))));
-  settings.extensions = [...list.filter((e) => !boardExtension(e)), ...(list.includes(extension) ? [] : [extension])];
+  settings.extensions = [...list.filter((e) => e === extension || !isBoardPiExtension(e)), ...(list.includes(extension) ? [] : [extension])];
   writeJson(path, settings);
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
@@ -769,9 +777,15 @@ export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string 
   if (board === null) return 'Codex has no board MCP server';
   if (/^\s*enabled\s*=\s*false\b/m.test(board)) return "Codex's board MCP server is disabled";
   const strings = (s: string) => [...s.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map((m) => (m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : m[2]));
+  // Node running the board CLI's `mcp` command, as `codex mcp add` writes it (argon's review of 22a591f..ecb12ce, R3).
+  const command = strings(/^\s*command\s*=\s*(.*)$/m.exec(board)?.[1] ?? '')[0];
+  if (!isNode(command)) return "Codex's board MCP server doesn't run node";
+  if (/[\\/]/.test(command) && !existsSync(command)) return `Codex's board MCP server runs ${command}, which doesn't exist`;
   const args = /^\s*args\s*=\s*\[([^\]]*)\]/m.exec(board);
-  const cli = args ? strings(args[1]).find((a) => /[\\/]cli[\\/]index\.(?:ts|js)$/i.test(a)) : undefined;
-  if (!cli) return "Codex's board MCP server doesn't run the board CLI";
+  const list = args ? strings(args[1]) : [];
+  const at = list.findIndex((a) => /[\\/]cli[\\/]index\.(?:ts|js)$/i.test(a));
+  const cli = at < 0 ? undefined : list[at];
+  if (!cli || list[at + 1] !== 'mcp') return "Codex's board MCP server doesn't run the board CLI's mcp command";
   if (!existsSync(cli)) return `Codex's board MCP server runs ${cli}, which doesn't exist`;
   const inline = /^\s*env\s*=\s*\{([^}]*)\}/m.exec(board)?.[1] ?? '';
   const envTable = table('mcp_servers.board.env') ?? '';
