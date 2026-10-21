@@ -63,6 +63,8 @@ export class CodexClient extends EventEmitter {
     this.proc.stderr.on('data', (d) => this.emit('stderr', String(d)));
     this.proc.on('exit', () => this.fail(new Error('codex app-server proxy exited')));
     this.proc.on('error', (e) => this.fail(e));
+    // A write after the proxy died (EPIPE) fails the connection rather than crash the process (opus's final review, F12).
+    this.proc.stdin.on('error', (e) => this.fail(e));
     const upgraded = new Promise<void>((resolve, reject) => {
       this.once('upgraded', resolve);
       this.once('closed', reject);
@@ -142,6 +144,7 @@ export class CodexClient extends EventEmitter {
   }
 
   private send(obj: unknown): void {
+    if (this.closed) return;
     this.proc?.stdin.write(encodeFrame(0x1, Buffer.from(JSON.stringify(obj))));
   }
 
@@ -177,7 +180,7 @@ export class CodexClient extends EventEmitter {
       if (this.buf.length < off + len) return;
       const payload = Buffer.from(this.buf.subarray(off, off + len));
       this.buf = this.buf.subarray(off + len);
-      if (opcode === 0x9) this.proc?.stdin.write(encodeFrame(0xa, payload));
+      if (opcode === 0x9 && !this.closed) this.proc?.stdin.write(encodeFrame(0xa, payload));
       else if (opcode === 0x8) this.fail(new Error('codex app-server closed the connection'));
       else if (opcode === 0x1 || opcode === 0x0) {
         this.fragments.push(payload);

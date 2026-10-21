@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
+import { type OpencodeApi, OpencodeService, readServiceInfo } from '../adapters/opencode-client.ts';
 import { Board, BoardError, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexWindows, pidAlive, reconcileRooms, resolveRoom, startupCode } from '../core/index.ts';
 import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 import { samePath } from './codex-session.ts';
@@ -47,8 +47,19 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
 
   const server = new McpServer({ name: 'board', version: VERSION }, { instructions: INSTRUCTIONS });
 
-  async function getBoard(): Promise<Board> {
-    if (board) return board;
+  /**
+   * The board, opened at the first call. One opening, however many calls ask
+   * at once (parallel tool calls, a timer): each opened one before, and all but
+   * the last were never closed (opus's final review, F13).
+   */
+  let opening: Promise<Board> | null = null;
+  function getBoard(): Promise<Board> {
+    if (board) return Promise.resolve(board);
+    opening ??= openBoard().finally(() => (opening = null));
+    return opening;
+  }
+
+  async function openBoard(): Promise<Board> {
     let cwd = process.cwd();
     if (server.server.getClientCapabilities()?.roots) {
       try {
@@ -269,8 +280,12 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   /** The OpenCode service, found through the state file it writes; looked up again until it is up. */
   let opencode: OpencodeService | null = null;
   function opencodeApi(): OpencodeApi | null {
-    // Found again once the one we had exits: a restarted service has a new port and password.
-    if (!opencode || !pidAlive(opencode.pid)) opencode = OpencodeService.discover(env);
+    // Found again once the one we had exits, or the state file names another: a
+    // restarted service has a new port and password, and the old pid may be
+    // another process's by now (sol's final review, F5). A state file that
+    // can't be read just now (half written) leaves a live one in use.
+    const info = readServiceInfo(env);
+    if (!opencode || !pidAlive(opencode.pid) || (info && !opencode.describes(info))) opencode = info ? new OpencodeService(info) : null;
     return opencode;
   }
 
@@ -618,7 +633,11 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     // thread: one that closes before the thread is identified still counts (sol's
     // verification of a99713e). null when they couldn't be listed.
     let windowsAtStart: StartedProc[] | null | undefined;
+    let supervising = false;
     const supervise = async () => {
+      // One at a time: a slow daemon mustn't overlap two discoveries (opus's final review, F13).
+      if (supervising) return;
+      supervising = true;
       try {
         // Before the board, which can wait on the client (listRoots): a window closing
         // meanwhile must still count. A directory with no board pays this one listing
@@ -630,6 +649,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             windowsAtStart = null;
           }
         }
+        // The board only once the client has said which it is (see the OpenCode poll).
+        if (!server.server.getClientCapabilities()) return;
         const b = await getBoard();
         let mine = identity.sessionId ? b.session(identity.sessionId) : null;
         // After /new, /clear or a resume the thread appears only at the first
@@ -668,7 +689,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             // review), but may follow a thread in its window (the user's /new report).
             const joinedLater = discovered?.id !== mine.session_id;
             debug('window', { thread: mine.session_id, pid: recordWindow(b, mine.session_id, startedAt, undefined, { joinedLater, windowsAtStart }) });
-          } else if (mine.state !== 'offline' && checkWindow(b, mine.session_id)) {
+          } else if (mine.state !== 'offline' && (await checkWindow(b, mine.session_id))) {
             b.setSessionState(mine.session_id, 'offline');
             debug('window-closed', { thread: mine.session_id });
           }
@@ -676,6 +697,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         if (b.liveSessions().some((s) => s.harness === 'codex') && ensureWaker(b)) debug('waker-started', {});
       } catch (e) {
         debug('supervise-error', { error: (e as Error).message });
+      } finally {
+        supervising = false;
       }
     };
     server.server.oninitialized = () => {
@@ -724,7 +747,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     let sync: OpencodeSync | null = null;
     let busy = false;
     const tick = async () => {
-      if (busy) return;
+      // Not before the client has said what it is: the room comes from its roots
+      // when it has them, and the first opening is kept (sol's final review, F4).
+      if (busy || !server.server.getClientCapabilities()) return;
       busy = true;
       try {
         const b = await getBoard();
@@ -744,6 +769,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
 
   // Records which sessions' processes are gone though their pids live on in others.
   const reconcile = async () => {
+    if (!server.server.getClientCapabilities()) return; // as the OpenCode poll
     try {
       const gone = await reconcileRooms([await getBoard()]);
       if (gone) debug('procs-gone', { gone });

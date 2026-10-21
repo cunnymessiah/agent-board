@@ -2,9 +2,10 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { type Server, createServer } from 'node:http';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type Delivery, type OpencodeApi, type OpencodeMessage, type OpencodeSession, OpencodeService } from '../src/adapters/opencode-client.ts';
 import { cliCommand, initHarnesses, installClaude, installCodex, installOpencode } from '../src/cli/setup.ts';
@@ -375,6 +376,39 @@ describe('OpenCode sync', () => {
     oc.messages = messages;
     await sync.tick();
     expect(board.lastHumanPostId()).toBeGreaterThanOrEqual(chatter);
+  });
+});
+
+describe("a poll older than a tool call (sol's final review, F7)", () => {
+  it("doesn't retire the session that called meanwhile, nor wake an older one for it", async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_a', 'glm-5.3');
+    oc.session('ses_b', 'glm-5.3');
+    oc.use('ses_b');
+    oc.use('ses_a');
+    await sync.tick();
+    expect(board.session('ses_a')!.handle).toBe('glm');
+    oc.use('ses_a'); // used again since: the next poll would bring it back
+    // The next poll's listing is taken, then answered only after B starts a turn and calls a board tool.
+    let release!: () => void;
+    const listed = new Promise<void>((r) => (release = r));
+    const list = oc.listSessions.bind(oc);
+    oc.listSessions = async () => {
+      const snapshot = structuredClone(await list());
+      await listed;
+      return snapshot;
+    };
+    const polling = sync.tick();
+    await new Promise((r) => setTimeout(r, 20));
+    oc.use('ses_b');
+    oc.running.add('ses_b');
+    expect(await identifyCall(board, oc, 'ses_b')).toEqual({ handle: 'glm', viaSubagent: false });
+    board.post({ author: 'user', body: '@glm over to you' });
+    release();
+    await polling;
+    expect([board.session('ses_b')!.handle, board.session('ses_b')!.state]).toEqual(['glm', 'working']);
+    expect(board.session('ses_a')!.handle).toBe('glm-2'); // used too, so back beside it
+    expect(oc.prompts.map((p) => [p.id, p.delivery])).toEqual([['ses_b', 'steer']]);
   });
 });
 
@@ -800,5 +834,66 @@ describe('OpenCode end to end (real MCP server, fake OpenCode service)', () => {
     } finally {
       board.close();
     }
+  });
+
+  it("opens no board before the client says which, though its poll runs first (sol's final review, F4)", async () => {
+    const [a, b] = [tempDir(), tempDir()];
+    for (const [dir, body] of [[a, 'marker A'], [b, 'marker B']]) {
+      const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+      x.post({ author: 'user', body });
+      x.close();
+    }
+    const env = { ...(process.env as Record<string, string>), BOARD_HARNESS: 'opencode', BOARD_MODEL: 'glm-5.3', XDG_STATE_HOME: tempDir() };
+    delete env.BOARD_ROOM_DIR;
+    delete env.BOARD_NO_WAKER;
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [fileURLToPath(new URL('../src/cli/index.ts', import.meta.url)), 'mcp'],
+      cwd: a,
+      env,
+      stderr: 'pipe',
+    });
+    // initialize goes out only after the server's first poll (every 2 s).
+    const send = transport.send.bind(transport);
+    let first = true;
+    transport.send = async (message, opts) => {
+      if (first) {
+        first = false;
+        await new Promise((r) => setTimeout(r, 2600));
+      }
+      return send(message, opts);
+    };
+    const client = new Client({ name: 'test', version: '0.0.0' }, { capabilities: { roots: {} } });
+    client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: [{ uri: pathToFileURL(b).href }] }));
+    await client.connect(transport);
+    clients.push(client);
+    const r = (await client.callTool({ name: 'board_read', arguments: { unread_only: false } })) as { content: { text: string }[] };
+    expect(r.content[0].text).toMatch(/marker B/);
+    expect(r.content[0].text).not.toMatch(/marker A/);
+  });
+
+  it("follows a restarted service to its new address though the old pid is alive again (sol's final review, F5)", async () => {
+    const dir = tempDir();
+    const state = tempDir();
+    const sessions = [{ id: 'ses_1', model: { id: 'glm-5.3', providerID: 'zai' }, time: { created: 0, updated: 0 }, location: { directory: dir } }];
+    await fakeService(state, sessions);
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [fileURLToPath(new URL('../src/cli/index.ts', import.meta.url)), 'mcp'],
+      env: { ...(process.env as Record<string, string>), BOARD_ROOM_DIR: dir, BOARD_HARNESS: 'opencode', BOARD_NO_WAKER: '1', XDG_STATE_HOME: state },
+      stderr: 'pipe',
+    });
+    const client = new Client({ name: 'test', version: '0.0.0' });
+    await client.connect(transport);
+    clients.push(client);
+    const post = async (body: string) =>
+      (await client.callTool({ name: 'board_post', arguments: { body }, _meta: { 'ai.opencode/sessionID': 'ses_1' } })) as { content: { text: string }[]; isError?: boolean };
+    expect((await post('before the restart')).isError).toBeFalsy();
+    // The service restarts on another port; its recorded pid (ours) is alive, as a reused one would be.
+    await new Promise((r) => servers.shift()!.close(r));
+    await fakeService(state, sessions);
+    const after = await post('after the restart');
+    expect(after.isError).toBeFalsy();
+    expect(after.content[0].text).toMatch(/glm: after the restart/);
   });
 });

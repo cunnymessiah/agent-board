@@ -80,7 +80,16 @@ export class OpencodeService implements OpencodeApi {
   constructor(info: ServiceInfo) {
     this.url = info.url.replace(/\/+$/, '');
     this.pid = info.pid;
-    this.auth = 'Basic ' + Buffer.from(`opencode:${info.password}`).toString('base64');
+    this.auth = OpencodeService.authOf(info);
+  }
+
+  /** Whether `info` (the state file as it is now) still names this service: a restarted one has a new address and password. */
+  describes(info: ServiceInfo): boolean {
+    return info.pid === this.pid && info.url.replace(/\/+$/, '') === this.url && this.auth === OpencodeService.authOf(info);
+  }
+
+  private static authOf(info: ServiceInfo): string {
+    return 'Basic ' + Buffer.from(`opencode:${info.password}`).toString('base64');
   }
 
   /** The running service, or null if OpenCode's service isn't up. */

@@ -135,24 +135,24 @@ export interface StartedProc {
   started: number;
 }
 
-/**
- * Running Codex windows (the TUI client: `codex`, not its `app-server` daemon,
- * proxy or helpers), with their start times. Throws when the process table
- * can't be read.
- */
-export function codexWindows(): StartedProc[] {
+/** The process listing codexWindows reads, by platform. */
+const CODEX_LISTING: [string, string[]] =
+  process.platform === 'win32'
+    ? [
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "Get-CimInstance Win32_Process -Filter \"Name = 'codex.exe'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.CreationDate.ToUniversalTime().ToString('o'))`t$($_.CommandLine)\" }",
+        ],
+      ]
+    : ['ps', ['-eo', 'pid=,etime=,args=']];
+
+/** The Codex windows in a listing (see codexWindows), read at `now`. */
+function codexWindowsIn(out: string, now: number): StartedProc[] {
   const isWindow = (args: string) => !/\bapp-server\b/.test(args);
   if (process.platform === 'win32') {
-    const out = execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        "Get-CimInstance Win32_Process -Filter \"Name = 'codex.exe'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.CreationDate.ToUniversalTime().ToString('o'))`t$($_.CommandLine)\" }",
-      ],
-      { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 },
-    );
     return out
       .split(/\r?\n/)
       .map((line) => line.split('\t'))
@@ -160,8 +160,6 @@ export function codexWindows(): StartedProc[] {
       .map(([pid, at]) => ({ pid: Number(pid), started: Date.parse(at) }));
   }
   // etime ([[dd-]hh:]mm:ss), not etimes: macOS's ps has only etime (sonnet review).
-  const out = execFileSync('ps', ['-eo', 'pid=,etime=,args='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  const now = Date.now();
   const procs: StartedProc[] = [];
   for (const line of out.split('\n')) {
     const m = /^\s*(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(\S+)(.*)$/.exec(line);
@@ -173,6 +171,28 @@ export function codexWindows(): StartedProc[] {
     procs.push({ pid: Number(pid), started: now - secs * 1000 });
   }
   return procs;
+}
+
+/**
+ * Running Codex windows (the TUI client: `codex`, not its `app-server` daemon,
+ * proxy or helpers), with their start times. Throws when the process table
+ * can't be read.
+ */
+export function codexWindows(): StartedProc[] {
+  const [cmd, args] = CODEX_LISTING;
+  const out = execFileSync(cmd, args, { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 });
+  return codexWindowsIn(out, Date.now());
+}
+
+/**
+ * codexWindows without blocking: a board server checks its window every 30 s,
+ * and the PowerShell listing held up its tool calls for a second each time
+ * (opus's final review, F9).
+ */
+export async function codexWindowsAsync(): Promise<StartedProc[]> {
+  const [cmd, args] = CODEX_LISTING;
+  const { stdout } = await promisify(execFile)(cmd, args, { encoding: 'utf8', windowsHide: true, timeout: 15_000, maxBuffer: 16 * 1024 * 1024 });
+  return codexWindowsIn(stdout, Date.now());
 }
 
 /**

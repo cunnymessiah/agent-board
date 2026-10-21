@@ -1,4 +1,4 @@
-import { type Board, type CodexWindow, type SessionRow, type StartedProc, codexWindowKey, codexWindows, pidAlive } from '../core/index.ts';
+import { type Board, type CodexWindow, type SessionRow, type StartedProc, codexWindowKey, codexWindows, codexWindowsAsync, pidAlive } from '../core/index.ts';
 import { samePath } from '../mcp/codex-session.ts';
 
 /**
@@ -108,8 +108,9 @@ function sameDaemon(board: Board, a: SessionRow, b: SessionRow): boolean {
  * Checks that a recorded window's pid is still that window: Windows reuses pids,
  * so a live pid alone doesn't say the window is open (sonnet review). One whose
  * pid now belongs to another process is marked gone. Returns whether it is gone.
+ * Lists the windows without blocking: it runs every 30 s beside tool calls.
  */
-export function checkWindow(board: Board, threadId: string, windows: () => StartedProc[] = codexWindows): boolean {
+export async function checkWindow(board: Board, threadId: string, windows: () => StartedProc[] | Promise<StartedProc[]> = codexWindowsAsync): Promise<boolean> {
   const w = board.codexWindow(threadId);
   if (!w) return false;
   if (w.gone) return true;
@@ -118,7 +119,7 @@ export function checkWindow(board: Board, threadId: string, windows: () => Start
   if (w.started === null) return false;
   let list: StartedProc[];
   try {
-    list = windows();
+    list = await windows();
   } catch {
     return false; // can't tell: keep it
   }
@@ -139,11 +140,6 @@ function gone(board: Board, threadId: string, w: CodexWindow): boolean {
 /** Whether a process is the recorded window: same pid and, when recorded, the same start. */
 function isWindow(p: StartedProc, w: CodexWindow): boolean {
   return p.pid === w.pid && (w.started === null || Math.abs(p.started - w.started) <= SAME_START_MS);
-}
-
-/** The recorded window of a thread, if any. */
-export function windowOf(board: Board, threadId: string): number | null {
-  return board.codexWindow(threadId)?.pid ?? null;
 }
 
 /** Whether the thread's recorded window has exited. */

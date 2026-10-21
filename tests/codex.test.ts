@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { CodexClient, type CodexThread, type CodexTurn, assertSafeCodexCommand } from '../src/adapters/codex-client.ts';
-import { checkWindow, forgetWindow, recordWindow, windowClosed, windowOf } from '../src/adapters/codex-window.ts';
+import { checkWindow, forgetWindow, recordWindow, windowClosed } from '../src/adapters/codex-window.ts';
 import { INSTRUCTION_BLOCK, codexBoardProblem, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
 import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
@@ -132,10 +132,10 @@ describe("a thread's Codex window", () => {
     const at = Date.parse('2026-10-19T12:01:07.300Z');
     const win = (pid: number, ms: number) => ({ pid, started: at + ms });
     expect(recordWindow(b, 'th-1', at, () => [win(27088, -700), win(5956, -3_600_000)])).toBe(27088);
-    expect(windowOf(b, 'th-1')).toBe(27088);
+    expect((b.codexWindow('th-1')?.pid ?? null)).toBe(27088);
     // Two windows opened together, or none near (a thread begun with /new): nothing recorded.
     expect(recordWindow(b, 'th-1', at, () => [win(1, -700), win(2, -5000)])).toBeNull();
-    expect(windowOf(b, 'th-1')).toBeNull();
+    expect((b.codexWindow('th-1')?.pid ?? null)).toBeNull();
     expect(recordWindow(b, 'th-2', at, () => [win(1, -60_000)])).toBeNull();
     expect(recordWindow(b, 'th-3', at, () => {
       throw new Error('no process table');
@@ -156,11 +156,11 @@ describe("a thread's Codex window", () => {
     // A wake turn's prompt isn't the user: the record stays.
     promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: wakeMarker() }, env);
     const mid = open();
-    expect(windowOf(mid, 'th-1')).toBe(DEAD);
+    expect((mid.codexWindow('th-1')?.pid ?? null)).toBe(DEAD);
     mid.close();
     promptSubmit({ session_id: 'th-1', cwd: dir, model: 'gpt-6-astra', prompt: 'carry on' }, env);
     const after = open();
-    expect(windowOf(after, 'th-1')).toBeNull();
+    expect((after.codexWindow('th-1')?.pid ?? null)).toBeNull();
     expect(after.session('th-1')!.state).toBe('working');
     after.close();
   });
@@ -177,7 +177,7 @@ describe("a thread begun with /new takes the window of the thread it follows (th
     return { b, at, thread };
   }
 
-  it('follows the open window of the thread before it, so closing that window takes both offline', () => {
+  it('follows the open window of the thread before it, so closing that window takes both offline', async () => {
     const { b, at, thread } = threads();
     const window = { pid: process.pid, started: at - 3600_000 }; // opened an hour ago
     thread('th-1');
@@ -189,7 +189,7 @@ describe("a thread begun with /new takes the window of the thread it follows (th
     thread('th-3');
     expect(recordWindow(b, 'th-3', at + 60_000, () => [window], { joinedLater: true })).toBe(process.pid);
     // The window closes.
-    for (const id of ['th-1', 'th-2', 'th-3']) expect(checkWindow(b, id, () => [])).toBe(true);
+    for (const id of ['th-1', 'th-2', 'th-3']) expect(await checkWindow(b, id, () => [])).toBe(true);
     b.close();
   });
 
@@ -250,7 +250,7 @@ describe("a thread begun with /new takes the window of the thread it follows (th
     b.close();
   });
 
-  it("follows a window launched just before the /new, and one that closed before the thread was identified, so the thread goes offline with it (argon's review of 8adac31, R1, R2)", () => {
+  it("follows a window launched just before the /new, and one that closed before the thread was identified, so the thread goes offline with it (argon's review of 8adac31, R1, R2)", async () => {
     const { b, at, thread } = threads();
     const w = { pid: process.pid, started: at - 5000 }; // launched 5 s before the /new
     thread('th-1');
@@ -258,7 +258,7 @@ describe("a thread begun with /new takes the window of the thread it follows (th
     thread('th-new');
     expect(recordWindow(b, 'th-new', at, () => [w], { joinedLater: true, windowsAtStart: [w] })).toBe(process.pid);
     // The window closes after the /new thread's first prompt, before its server links it.
-    expect(checkWindow(b, 'th-1', () => [])).toBe(true);
+    expect(await checkWindow(b, 'th-1', () => [])).toBe(true);
     thread('th-late');
     expect(recordWindow(b, 'th-late', at + 20_000, () => [], { joinedLater: true, windowsAtStart: [w] })).toBe(process.pid);
     // Recorded closed at once, though its pid is live (another process could hold it by now; argon's verification of ef838d2, F1a).
@@ -303,11 +303,11 @@ describe("a thread's Codex window, kept and checked (sonnet review)", () => {
     recordWindow(b, 'th-1', at, () => [{ pid: process.pid, started: at - 700 }]);
     // An hour later a new server for the thread finds no window near its own start.
     expect(recordWindow(b, 'th-1', at + 3600_000, () => [{ pid: process.pid, started: at - 700 }])).toBe(process.pid);
-    expect(windowOf(b, 'th-1')).toBe(process.pid);
+    expect((b.codexWindow('th-1')?.pid ?? null)).toBe(process.pid);
     b.close();
   });
 
-  it("a kept window whose pid another process now holds gives way to the resume's window (sol's review, R2)", () => {
+  it("a kept window whose pid another process now holds gives way to the resume's window (sol's review, R2)", async () => {
     const { open } = setup();
     const b = open();
     const at = Date.now();
@@ -315,25 +315,25 @@ describe("a thread's Codex window, kept and checked (sonnet review)", () => {
     b.setMeta('codex-window:th-1', JSON.stringify({ pid: process.pid, started: at - 3600_000 }));
     const windows = () => [{ pid: process.pid, started: at - 60_000 }, { pid: process.ppid, started: at - 500 }];
     expect(recordWindow(b, 'th-1', at, windows)).toBe(process.ppid);
-    expect(checkWindow(b, 'th-1', windows)).toBe(false);
+    expect(await checkWindow(b, 'th-1', windows)).toBe(false);
     // When the windows can't be listed, a record that may still be open is kept.
     expect(recordWindow(b, 'th-1', at, () => { throw new Error('no CIM'); })).toBe(process.ppid);
     b.close();
   });
 
-  it('a pid now held by another process counts as the window gone', () => {
+  it('a pid now held by another process counts as the window gone', async () => {
     const { open } = setup();
     const b = open();
     const at = Date.now();
     recordWindow(b, 'th-1', at, () => [{ pid: process.pid, started: at - 700 }]);
-    expect(checkWindow(b, 'th-1', () => [{ pid: process.pid, started: at - 700 }])).toBe(false);
-    expect(checkWindow(b, 'th-1', () => [])).toBe(true); // our pid, but no longer that Codex window
+    expect(await checkWindow(b, 'th-1', () => [{ pid: process.pid, started: at - 700 }])).toBe(false);
+    expect(await checkWindow(b, 'th-1', () => [])).toBe(true); // our pid, but no longer that Codex window
     expect(windowClosed(b, 'th-1')).toBe(true);
     expect(b.isLive({ ...b.session('th-1')!, harness: 'codex' } as never)).toBe(false);
     b.close();
   });
 
-  it("a window another connection records while the check lists windows stands: the check neither overwrites it nor reports it gone (sol's verification of ee4e145, W2b)", () => {
+  it("a window another connection records while the check lists windows stands: the check neither overwrites it nor reports it gone (sol's verification of ee4e145, W2b)", async () => {
     const { open } = setup();
     const b = open();
     const other = open();
@@ -345,7 +345,7 @@ describe("a thread's Codex window, kept and checked (sonnet review)", () => {
       other.setMeta('codex-window:th-1', JSON.stringify(fresh));
       return [fresh];
     };
-    expect(checkWindow(b, 'th-1', windows)).toBe(false);
+    expect(await checkWindow(b, 'th-1', windows)).toBe(false);
     expect(b.codexWindow('th-1')).toEqual({ ...fresh, gone: false });
     other.close();
     b.close();
@@ -374,7 +374,7 @@ describe("a thread's Codex window, kept and checked (sonnet review)", () => {
     start('th-1');
     const b = open();
     b.setMeta('codex-window:th-1', 'garbage');
-    expect(windowOf(b, 'th-1')).toBeNull();
+    expect((b.codexWindow('th-1')?.pid ?? null)).toBeNull();
     expect(b.isLive(b.session('th-1')!)).toBe(true);
     b.close();
   });

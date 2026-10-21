@@ -118,6 +118,14 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
 }
 
 /**
+ * When a tool call last registered each session, in this server. A poll whose
+ * listing was asked for before then knows less than the call did: it would
+ * mark the calling session idle or gone and give its handle and mentions to an
+ * older one (sol's final review, F7).
+ */
+const lastCalls = new Map<string, number>();
+
+/**
  * The board identity behind a tool call's session: its handle, or `viaSubagent`
  * for a subagent's session, whose calls are refused. The caller is mid-turn, so
  * it is the most recently active; only a peer that is running too keeps its handle.
@@ -135,6 +143,7 @@ export async function identifyCall(
   // claims (astra's project review).
   if (s.parentID) return { handle: '', viaSubagent: true };
   const running = await api.activeSessions();
+  lastCalls.set(sessionId, Date.now());
   const row = registerOpencodeSession(board, s, { servicePid: api.pid, mcpPid, state: 'working', keep: (id) => running.has(id) });
   return row ? { handle: row.handle, viaSubagent: false } : null;
 }
@@ -300,7 +309,13 @@ export class OpencodeSync {
   async tick(): Promise<void> {
     if (!(await this.checkWindows())) return;
     this.retireOtherService();
+    const polled = Date.now();
     const [all, active] = await Promise.all([this.api.listSessions(), this.api.activeSessions()]);
+    // A session a tool call registered since the listing was asked for is
+    // running and there, whatever the listing says (see lastCalls).
+    const called = [...lastCalls].filter(([, at]) => at >= polled).map(([id]) => id);
+    for (const id of called) active.add(id);
+    for (const [id, at] of lastCalls) if (at < polled - 60_000) lastCalls.delete(id);
     const here = all.filter((s) => !s.parentID && s.location && samePath(s.location.directory, this.directory));
     // Oldest activity first, so the most recently used session takes a contested
     // handle whatever order the API lists them in.
@@ -318,7 +333,7 @@ export class OpencodeSync {
         this.log(`opencode: following ${s.id} failed: ${(e as Error).message}`);
       }
     }
-    this.markGone(new Set(byId.keys()));
+    this.markGone(new Set([...byId.keys(), ...called]));
     await this.deliver(active);
   }
 
