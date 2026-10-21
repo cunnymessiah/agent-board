@@ -97,7 +97,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const live = b.liveSessions().filter((s) => s.harness === harness);
     // The one it linked on an earlier call is ours now, whatever else turned up
     // since (fable's verification of d7d141b).
-    const mine = live.find((s) => b.linkedTo(s, process.pid));
+    // Never the server's own session, which stands in until a real one turns up (argon's review of b8c7daf, R1).
+    const mine = live.find((s) => s.session_id !== identity.provisionalId && b.linkedTo(s, process.pid));
     if (mine) return mine;
     const cwd = process.cwd();
     const found = live.filter((s) => !!s.cwd && samePath(s.cwd, cwd) && !b.mcpAlive(s));
@@ -655,6 +656,24 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       setTimeout(() => void supervise(), 5000).unref();
     };
     setInterval(supervise, 30_000).unref();
+  }
+
+  // Claude Code under an override: a tool call before the hooks register the
+  // session (a fresh one registers at its first Stop) left the override on a
+  // session of our own, which nothing wakes. The real one takes it as soon as
+  // it turns up, not at the next tool call, so an idle agent can be woken under
+  // it (argon's review of b8c7daf, R2).
+  if (harness !== 'codex' && harness !== 'opencode' && (env.BOARD_AGENT || env.BOARD_MODEL)) {
+    setInterval(() => {
+      try {
+        if (!board || !board.session(identity.provisionalId) || identity.sessionId !== identity.provisionalId) return;
+        if (!linkHookSession(board) || identity.sessionId === identity.provisionalId) return;
+        if (env.BOARD_AGENT) board.takeHandle(identity.sessionId!, env.BOARD_AGENT);
+        debug('linked-override', { session: identity.sessionId });
+      } catch {
+        // A busy board: the next tick tries again.
+      }
+    }, 2000).unref();
   }
 
   // For OpenCode this server polls the OpenCode service: it registers the

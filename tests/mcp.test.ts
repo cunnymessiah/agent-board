@@ -334,6 +334,29 @@ describe('MCP server', () => {
     b.close();
   });
 
+  it("a session the hooks register after a tool call under BOARD_AGENT takes the override without another call, by pid or by the cwd fallback (argon's review of b8c7daf, R1, R2)", async () => {
+    const until = async (cond: () => boolean) => {
+      const end = Date.now() + 8000;
+      while (!cond()) {
+        if (Date.now() > end) throw new Error('timed out waiting');
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+    for (const byPid of [true, false]) {
+      const dir = tempDir();
+      const env = { ...process.env, BOARD_ROOM_DIR: dir, CLAUDE_PID: String(process.pid) };
+      const c = await connect(dir, { BOARD_HARNESS: 'claude-code', BOARD_AGENT: 'reviewer' }, dir);
+      // A fresh session's first turn: a tool call before its Stop hook registers it.
+      expect((await call(c, 'board_post', { body: 'early' })).text).toMatch(/reviewer: early/);
+      const b = Board.open(resolveRoom(dir, env));
+      if (byPid) claudeHooks.sessionStart({ session_id: 'real', cwd: dir, model: 'claude-opus-5-5', source: 'startup' }, env);
+      else b.registerSession({ sessionId: 'real', harness: 'claude-code', model: 'claude-opus-5-5', cwd: dir, state: 'idle' });
+      await until(() => b.session('real')?.handle === 'reviewer');
+      expect(b.liveSessions().map((s) => s.session_id)).toEqual(['real']);
+      b.close();
+    }
+  });
+
   it("links the one unlinked session of its harness in its directory when the harness pid can't be matched, never one of two (fable's project review, F2)", async () => {
     const dir = tempDir();
     const b = Board.open(resolveRoom(dir, { ...process.env, BOARD_ROOM_DIR: dir }));
