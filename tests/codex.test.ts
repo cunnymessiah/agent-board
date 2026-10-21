@@ -89,6 +89,16 @@ describe("Codex's board MCP server entry (astra's project review, F7)", () => {
     writeFileSync(bracketed, '');
     write([...board([bracketed, 'mcp']), ...envTable]);
     expect(codexBoardProblem(env)).toBeNull();
+    // Comments between the list's strings, quotes in them included (deepseek's verification of 26bdaed).
+    write([
+      '[mcp_servers.board]',
+      'command = "node"',
+      `args = [ ${JSON.stringify(cli)}, # the "board" CLI, not "x/cli/index.ts"`,
+      '  "mcp", # its server',
+      ']',
+      ...envTable,
+    ]);
+    expect(codexBoardProblem(env)).toBeNull();
     // A comment after the header, and the dotted key form (sonnet's review of 031b369, 5).
     write(board(undefined, 'env.BOARD_HARNESS = "codex"').map((l) => (l === '[mcp_servers.board]' ? '[mcp_servers.board] # the board' : l)));
     expect(codexBoardProblem(env)).toBeNull();

@@ -788,9 +788,12 @@ export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string 
   const command = strings(/^\s*command\s*=\s*(.*)$/m.exec(board)?.[1] ?? '')[0];
   if (!isNode(command)) return "Codex's board MCP server doesn't run node";
   if (/[\\/]/.test(command) && !existsSync(command)) return `Codex's board MCP server runs ${command}, which doesn't exist`;
-  // Its strings may hold a `]` (a path), so the list is read string by string (deepseek's review, nit).
-  const args = /^\s*args\s*=\s*\[((?:\s*(?:"(?:[^"\\]|\\.)*"|'[^']*')\s*,?)*)\s*\]/m.exec(board);
-  const list = args ? strings(args[1]) : [];
+  // Its strings may hold a `]` (a path), and comments may sit between them, so the
+  // list is read token by token (deepseek's review, nit; and its verification of 26bdaed).
+  const gap = String.raw`(?:\s|#[^\n]*)*`;
+  const str = String.raw`(?:"(?:[^"\\]|\\.)*"|'[^']*')`;
+  const args = new RegExp(String.raw`^\s*args\s*=\s*\[((?:${gap}${str}${gap},?)*${gap})\]`, 'm').exec(board);
+  const list = args ? strings(args[1].replace(new RegExp(String.raw`${str}|#[^\n]*`, 'g'), (t) => (t.startsWith('#') ? '' : t))) : [];
   const at = list.findIndex((a) => /[\\/]cli[\\/]index\.(?:ts|js)$/i.test(a));
   const cli = at < 0 ? undefined : list[at];
   if (!cli || list[at + 1] !== 'mcp') return "Codex's board MCP server doesn't run the board CLI's mcp command";

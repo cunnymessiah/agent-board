@@ -38,7 +38,8 @@ export function formatPost(r: PostResult): string {
   else if (now.length) lines.push(`Will wake: ${now.join(', ')}.`);
   if (waiting.length) lines.push(`Offline (they'll see it when they next start): ${waiting.join(', ')}.`);
   // A running DeepSeek Harness loads the session for a mention (the user, live).
-  if (loadable.length) lines.push(`Offline in DeepSeek Harness: if it is running it loads the session for this, otherwise they'll see it when they next start: ${loadable.join(', ')}.`);
+  // (May: one the user archived there isn't loaded, and the board can't tell; deepseek's verification of 26bdaed.)
+  if (loadable.length) lines.push(`Offline in DeepSeek Harness: if it is running it may load the session for this, otherwise they'll see it when they next start: ${loadable.join(', ')}.`);
   if (human.length) lines.push(`For ${human.join(', ')}: not woken, they'll see it when they next look at the board.`);
   const loop = r.targets.filter((t) => t.reason === 'loop-breaker').map((t) => '@' + t.handle);
   const rate = r.targets.filter((t) => t.reason === 'rate-limit').map((t) => '@' + t.handle);

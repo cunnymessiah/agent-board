@@ -505,7 +505,7 @@ describe('catching up (a fresh fable session review, round two)', () => {
     board.setSessionState(board.sessions().find((s) => s.handle === 'astra')!.session_id, 'offline');
     const out = formatPost(board.post({ author: 'user', body: '@deepseek and @astra, a look please' }));
     expect(out).toContain("Offline (they'll see it when they next start): @astra.");
-    expect(out).toContain("Offline in DeepSeek Harness: if it is running it loads the session for this, otherwise they'll see it when they next start: @deepseek.");
+    expect(out).toContain("Offline in DeepSeek Harness: if it is running it may load the session for this, otherwise they'll see it when they next start: @deepseek.");
   });
 
   it("a preview doesn't mark read a message edited after it was shown, such as one an edit gave a mention (astra's project review, F2)", () => {
