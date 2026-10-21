@@ -542,8 +542,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
           if (!windowLooked) {
             windowLooked = true;
             // Only a thread found as this server started (a launch or a resume) has
-            // its window just before us; one joined later (after /new) doesn't (sonnet review).
-            if (discovered?.id === mine.session_id) debug('window', { thread: mine.session_id, pid: recordWindow(b, mine.session_id, startedAt) });
+            // its window just before us; one joined later (after /new) doesn't (sonnet
+            // review), but may follow a thread in its window (the user's /new report).
+            const joinedLater = discovered?.id !== mine.session_id;
+            debug('window', { thread: mine.session_id, pid: recordWindow(b, mine.session_id, startedAt, undefined, { joinedLater }) });
           } else if (mine.state !== 'offline' && checkWindow(b, mine.session_id)) {
             b.setSessionState(mine.session_id, 'offline');
             debug('window-closed', { thread: mine.session_id });

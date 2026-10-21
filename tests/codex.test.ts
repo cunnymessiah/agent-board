@@ -111,6 +111,58 @@ describe("a thread's Codex window", () => {
   });
 });
 
+describe("a thread begun with /new takes the window of the thread it follows (the user's /new report)", () => {
+  const DAEMON = 6364;
+  function threads() {
+    const { dir, open } = setup();
+    const b = open();
+    const at = Date.now();
+    const thread = (id: string, model = 'gpt-6.1-sol', daemon = DAEMON) =>
+      b.registerSession({ sessionId: id, harness: 'codex', model, cwd: dir, harnessPid: daemon, state: 'idle' });
+    return { b, at, thread };
+  }
+
+  it('follows the open window of the thread before it, so closing that window takes both offline', () => {
+    const { b, at, thread } = threads();
+    const window = { pid: process.pid, started: at - 3600_000 }; // opened an hour ago
+    thread('th-1');
+    expect(recordWindow(b, 'th-1', window.started + 700, () => [window])).toBe(process.pid);
+    thread('th-2'); // /new in that window: no window starts with its server
+    expect(recordWindow(b, 'th-2', at, () => [window])).toBe(process.pid);
+    expect(b.codexWindow('th-2')).toEqual({ ...window, gone: false });
+    // And a /new after that one, in the same window.
+    thread('th-3');
+    expect(recordWindow(b, 'th-3', at + 60_000, () => [window], { joinedLater: true })).toBe(process.pid);
+    // The window closes.
+    for (const id of ['th-1', 'th-2', 'th-3']) expect(checkWindow(b, id, () => [])).toBe(true);
+    b.close();
+  });
+
+  it("records nothing, as before, when it can't tell which window: two of one model open, another model or daemon, a window gone, or one opened as a later thread joined", () => {
+    const { b, at, thread } = threads();
+    const a = { pid: process.pid, started: at - 3600_000 };
+    const other = { pid: process.ppid, started: at - 1800_000 };
+    thread('th-a');
+    thread('th-b');
+    recordWindow(b, 'th-a', a.started + 700, () => [a, other]);
+    recordWindow(b, 'th-b', other.started + 700, () => [a, other]);
+    thread('th-new');
+    expect(recordWindow(b, 'th-new', at, () => [a, other])).toBeNull(); // two sol windows open
+    expect(b.codexWindow('th-new')).toBeNull();
+    // Only th-a's window still open, but the newcomer is another model, or under another daemon.
+    thread('th-astra', 'gpt-6-astra');
+    expect(recordWindow(b, 'th-astra', at, () => [a])).toBeNull();
+    thread('th-elsewhere', 'gpt-6.1-sol', DAEMON + 1);
+    expect(recordWindow(b, 'th-elsewhere', at, () => [a])).toBeNull();
+    // th-b's window is gone; th-a's isn't listed any more either (it closed): nothing to follow.
+    expect(recordWindow(b, 'th-new', at, () => [])).toBeNull();
+    // A window started as a thread joined at its first prompt isn't taken, nor is the old one followed.
+    thread('th-late');
+    expect(recordWindow(b, 'th-late', at, () => [a, { pid: 4242, started: at - 500 }], { joinedLater: true })).toBeNull();
+    b.close();
+  });
+});
+
 describe("a thread's Codex window, kept and checked (sonnet review)", () => {
   it('a replaced board server keeps a recorded window that is still open', () => {
     const { open } = setup();
