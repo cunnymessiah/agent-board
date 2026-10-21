@@ -28,6 +28,8 @@ export interface Limits {
   loopLimit: number;
   /** Pings per handle per rolling hour. */
   rateLimit: number;
+  /** How long a wake whose sending failed waits before it is tried again, per attempt so far. */
+  retryAfterMs: number;
 }
 
 export function limitsFromEnv(env: NodeJS.ProcessEnv = process.env): Limits {
@@ -39,6 +41,7 @@ export function limitsFromEnv(env: NodeJS.ProcessEnv = process.env): Limits {
     // round trips between two agents); still stops a runaway loop.
     loopLimit: int(env.BOARD_LOOP_LIMIT, 24),
     rateLimit: int(env.BOARD_RATE_LIMIT, 30),
+    retryAfterMs: int(env.BOARD_RETRY_MS, 30_000),
   };
 }
 
@@ -260,6 +263,16 @@ export function procOf(pid: number | null | undefined, started?: number | null):
   if (!pid) return null;
   const at = started ?? (pid === process.pid ? SELF_STARTED : null);
   return at === null ? null : `${pid}@${Math.round(at)}`;
+}
+
+/**
+ * The deliveries claimWakes takes (columns prefixed with `p`; parameters: now,
+ * then the resend cutoff): waiting ones, one whose sending failed again only
+ * after `retryMs` per attempt, so a short outage doesn't spend all three in
+ * seconds (opus's final review, F1); and a sent one never read, once, after the resend wait.
+ */
+function claimable(p: string, retryMs: number): string {
+  return `((${p}status = 'pending' AND ${p}updated <= ? - ${Math.floor(retryMs)} * ${p}attempts) OR (${p}status = 'sent' AND ${p}updated < ? AND ${p}attempts < 2))`;
 }
 
 /**
@@ -1100,7 +1113,7 @@ export class Board {
    * mention even behind the cursor, so taking the newer cursor strands nothing.
    */
   private moveInbox(from: string, to: string): void {
-    const unread = "status IN ('pending', 'sent', 'suppressed')";
+    const unread = "status IN ('pending', 'sent', 'suppressed', 'failed')";
     const moving = `SELECT message_id FROM deliveries WHERE handle = $from AND ${unread}`;
     // Which mentions each wake stands for travels with it, so an edit that drops
     // one cancels the wake only once none is left (astra's edit review R2). Make
@@ -1378,8 +1391,8 @@ export class Board {
         this.db.prepare('DELETE FROM receipts WHERE handle = ?').run(h);
         this.db.prepare('DELETE FROM channel_members WHERE handle = ?').run(h);
         // Mentions still waiting would wake nobody; delivered ones stay as history.
-        this.db.prepare("DELETE FROM delivery_origins WHERE handle = ? AND message_id IN (SELECT message_id FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed'))").run(h, h);
-        this.db.prepare("DELETE FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')").run(h);
+        this.db.prepare("DELETE FROM delivery_origins WHERE handle = ? AND message_id IN (SELECT message_id FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed', 'failed'))").run(h, h);
+        this.db.prepare("DELETE FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed', 'failed')").run(h);
         this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(h);
         this.db.prepare('DELETE FROM claims WHERE handle = ?').run(h);
       }
@@ -1900,7 +1913,7 @@ export class Board {
         return rows.length ? rows.map((r) => r.mentioned) : [before.includes(handle) ? handle : '*'];
       };
       const stillMentioned = (o: string) => (o === '*' ? before.some((h) => targets.includes(h)) : targets.includes(o));
-      const unread = this.db.prepare("SELECT handle FROM deliveries WHERE message_id = ? AND status IN ('pending', 'sent', 'suppressed')").all(id) as { handle: string }[];
+      const unread = this.db.prepare("SELECT handle FROM deliveries WHERE message_id = ? AND status IN ('pending', 'sent', 'suppressed', 'failed')").all(id) as { handle: string }[];
       for (const { handle } of unread) {
         const origins = originsOf(handle);
         if (!origins.some(stillMentioned)) {
@@ -1957,7 +1970,7 @@ export class Board {
     return this.tx(() => {
       const m = this.message(id);
       if (!m || m.deleted) throw new BoardError(`No message #${id}.`);
-      this.db.prepare("DELETE FROM deliveries WHERE message_id = ? AND status IN ('pending', 'sent', 'suppressed')").run(id);
+      this.db.prepare("DELETE FROM deliveries WHERE message_id = ? AND status IN ('pending', 'sent', 'suppressed', 'failed')").run(id);
       this.db.prepare('DELETE FROM delivery_origins WHERE message_id = ?').run(id);
       this.db.prepare("UPDATE messages SET deleted = 1, body = '', rev = ? WHERE id = ?").run(this.nextRev(), id);
       return this.message(id)!;
@@ -1975,7 +1988,7 @@ export class Board {
    */
   private unreadWhere(channel?: string): string {
     const undelivered = `EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.handle = $me
-      AND d.status IN ('pending', 'sent', 'suppressed'))`;
+      AND d.status IN ('pending', 'sent', 'suppressed', 'failed'))`;
     // A message already shown (a mention read ahead of the backlog) isn't unread again once the cursor reaches it.
     const afterCursor = 'm.id > COALESCE(k.last_read_id, 0) AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.message_id = m.id AND r.handle = $me)';
     const member = `(m.channel = 'general' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel = m.channel AND cm.handle = $me))`;
@@ -2013,7 +2026,7 @@ export class Board {
         if (!cur || cur.deleted || (cur.rev ?? 0) !== (m.rev ?? 0)) return false;
       }
       const delivered = this.db.prepare(
-        "UPDATE deliveries SET status = 'delivered', via = COALESCE(via, 'peek'), updated = ? WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent', 'suppressed')",
+        "UPDATE deliveries SET status = 'delivered', via = COALESCE(via, 'peek'), updated = ? WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent', 'suppressed', 'failed')",
       );
       for (const m of messages) delivered.run(this.now(), m.id, handle);
       this.noteReceipts(handle, messages);
@@ -2096,7 +2109,7 @@ export class Board {
   /** Mentions of `handle` it hasn't read yet, whether or not a wake was sent. */
   mentionsPending(handle: string): number {
     const row = this.db
-      .prepare("SELECT COUNT(*) AS n FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed')")
+      .prepare("SELECT COUNT(*) AS n FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed', 'failed')")
       .get(handle) as { n: number };
     return row.n;
   }
@@ -2106,7 +2119,7 @@ export class Board {
     return this.db
       .prepare(
         `SELECT m.* FROM deliveries d JOIN messages m ON m.id = d.message_id
-         WHERE d.handle = ? AND d.status IN ('pending', 'sent', 'suppressed') ORDER BY m.id`,
+         WHERE d.handle = ? AND d.status IN ('pending', 'sent', 'suppressed', 'failed') ORDER BY m.id`,
       )
       .all(handle) as unknown as MessageRow[];
   }
@@ -2125,10 +2138,10 @@ export class Board {
       const rows = this.db
         .prepare(
           `SELECT d.message_id, d.attempts FROM deliveries d
-           WHERE d.handle = ? AND (d.status = 'pending' OR (d.status = 'sent' AND d.updated < ? AND d.attempts < 2))
+           WHERE d.handle = ? AND ${claimable('d.', this.limits.retryAfterMs)}
            ORDER BY d.message_id`,
         )
-        .all(handle, resendBefore) as { message_id: number; attempts: number }[];
+        .all(handle, this.now(), resendBefore) as { message_id: number; attempts: number }[];
       const claim = this.db.prepare(
         `UPDATE deliveries SET status = 'sent', via = ?, attempts = attempts + 1, claim = ?, updated = ?
          WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent')`,
@@ -2151,9 +2164,9 @@ export class Board {
     const row = this.db
       .prepare(
         `SELECT COUNT(*) AS n FROM deliveries
-         WHERE handle = ? AND (status = 'pending' OR (status = 'sent' AND updated < ? AND attempts < 2))`,
+         WHERE handle = ? AND ${claimable('', this.limits.retryAfterMs)}`,
       )
-      .get(handle, this.now() - (opts.resendAfterMs ?? 120_000)) as { n: number };
+      .get(handle, this.now(), this.now() - (opts.resendAfterMs ?? 120_000)) as { n: number };
     return row.n;
   }
 
@@ -2185,12 +2198,18 @@ export class Board {
    * Returns claimed wakes to `pending` (or `failed` after 3 attempts) when sending
    * them failed. Each is found by its claim, wherever a model switch or rename has
    * moved it since, and only while no later claim has taken it (sol's project
-   * review #2). An item without a claim is found under `handle`.
+   * review #2). An item without a claim is found under `handle`. Given back
+   * unsent but not failed (`failed: false`, as when the user stopped the run it
+   * was queued behind), the attempt doesn't count: nothing waits for a retry.
    */
-  releaseWakes(handle: string, items: WakeItem[]): void {
+  releaseWakes(handle: string, items: WakeItem[], opts: { failed?: boolean } = {}): void {
+    const failed = opts.failed ?? true;
     const stmt = this.db.prepare(
-      `UPDATE deliveries SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END, updated = $now
-       WHERE message_id = $id AND status = 'sent' AND (claim = $claim OR ($claim IS NULL AND handle = $handle))`,
+      failed
+        ? `UPDATE deliveries SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END, updated = $now
+           WHERE message_id = $id AND status = 'sent' AND (claim = $claim OR ($claim IS NULL AND handle = $handle))`
+        : `UPDATE deliveries SET status = 'pending', attempts = MAX(attempts - 1, 0), updated = $now
+           WHERE message_id = $id AND status = 'sent' AND (claim = $claim OR ($claim IS NULL AND handle = $handle))`,
     );
     this.tx(() => {
       for (const i of items) stmt.run({ $now: this.now(), $id: i.message.id, $claim: i.claim ?? null, $handle: handle });
@@ -2224,7 +2243,7 @@ export class Board {
       const params: Record<string, string | number> = { $me: handle };
       if (channel) params.$channel = channel;
       const where = this.unreadWhere(channel);
-      const mention = `EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.handle = $me AND d.status IN ('pending', 'sent', 'suppressed'))`;
+      const mention = `EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.handle = $me AND d.status IN ('pending', 'sent', 'suppressed', 'failed'))`;
       // Mentions first, wherever they are: a woken agent sees what woke it
       // rather than the oldest of a backlog (a fresh fable session's review).
       const mentions = this.db.prepare(`SELECT m.* ${where} AND ${mention} ORDER BY m.id LIMIT $limit`).all({ ...params, $limit: limit }) as unknown as MessageRow[];
@@ -2249,7 +2268,7 @@ export class Board {
         : [];
 
       const markDelivered = this.db.prepare(
-        "UPDATE deliveries SET status = 'delivered', via = COALESCE(via, 'read'), updated = ? WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent', 'suppressed')",
+        "UPDATE deliveries SET status = 'delivered', via = COALESCE(via, 'read'), updated = ? WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent', 'suppressed', 'failed')",
       );
       for (const m of messages) markDelivered.run(this.now(), m.id, handle);
       this.noteReceipts(handle, messages);

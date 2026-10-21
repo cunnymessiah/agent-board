@@ -168,7 +168,7 @@ export function createExtension(config: Config = {}) {
       const lost = unadmitted;
       unadmitted = [];
       guard('closing the board', () => {
-        for (const u of lost) b.releaseWakes(u.handle, u.items);
+        for (const u of lost) b.releaseWakes(u.handle, u.items, { failed: false });
         b.unregisterProcess();
         b.releaseLock(RECONCILE_LOCK, String(process.pid));
         b.close();
@@ -301,7 +301,7 @@ export function createExtension(config: Config = {}) {
         if (event.aborted) {
           // Stopping cleared any wake still queued: give it back quietly, for the next run.
           stoppedAt = Date.now();
-          for (const u of unadmitted) b.releaseWakes(u.handle, u.items);
+          for (const u of unadmitted) b.releaseWakes(u.handle, u.items, { failed: false });
           unadmitted = [];
         }
         if (b.session(id)) b.setSessionState(id, 'idle');

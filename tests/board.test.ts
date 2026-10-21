@@ -781,6 +781,48 @@ describe('kimi review fixes', () => {
   });
 });
 
+describe("wakes whose sending failed (opus's final review, F1)", () => {
+  it('waits longer before each retry, and a give-back that was no failure costs no attempt', () => {
+    const { board, clock } = tempBoard({ limits: { retryAfterMs: 30_000 } });
+    join_(board, 'gpt-6-astra', 'codex');
+    board.post({ author: 'user', body: '@astra please check the parser' });
+    board.releaseWakes('astra', board.claimWakes('astra', 'waker'), { failed: false });
+    expect(board.claimableCount('astra')).toBe(1);
+    board.releaseWakes('astra', board.claimWakes('astra', 'waker'));
+    expect(board.claimableCount('astra')).toBe(0);
+    clock.t += 30_000;
+    board.releaseWakes('astra', board.claimWakes('astra', 'waker'));
+    clock.t += 30_000;
+    expect(board.claimableCount('astra')).toBe(0);
+    clock.t += 30_000;
+    board.releaseWakes('astra', board.claimWakes('astra', 'waker'));
+    expect(board.failedDeliveries()).toHaveLength(1);
+  });
+
+  it('still counts as an unread mention, is read first, and reading it marks it delivered', () => {
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra', 'codex');
+    board.post({ author: 'user', body: '@astra please check the parser' });
+    for (let i = 0; i < 3; i++) board.releaseWakes('astra', board.claimWakes('astra', 'waker'));
+    expect(board.failedDeliveries()).toHaveLength(1);
+    expect(board.mentionsPending('astra')).toBe(1);
+    expect(board.unreadMentions('astra')).toHaveLength(1);
+    for (let i = 0; i < 60; i++) board.post({ author: 'user', body: `chatter ${i}` });
+    expect(board.read('astra').messages.map((m) => m.body)).toContain('@astra please check the parser');
+    expect(board.failedDeliveries()).toEqual([]);
+    expect(board.mentionsPending('astra')).toBe(0);
+  });
+
+  it('goes with the message when it is deleted', () => {
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra', 'codex');
+    const { message } = board.post({ author: 'user', body: '@astra please check the parser' });
+    for (let i = 0; i < 3; i++) board.releaseWakes('astra', board.claimWakes('astra', 'waker'));
+    board.deleteMessage(message.id, 'user');
+    expect(board.failedDeliveries()).toEqual([]);
+  });
+});
+
 describe('numbered handles stay valid and nobody else\'s (sol\'s final review, F1 and F2)', () => {
   it('numbers a 32-character handle within 32 characters, and a mention of it wakes that session only', () => {
     const { board } = tempBoard();
