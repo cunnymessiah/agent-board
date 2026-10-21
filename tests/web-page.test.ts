@@ -49,6 +49,10 @@ class El {
   focus() {
     El.active = this;
   }
+  scrolledTo = false;
+  scrollIntoView() {
+    this.scrolledTo = true;
+  }
   /** Only the selectors the page uses: `.class` and `[data-id="n"]`. */
   querySelector(sel: string): El | null {
     const id = /^\[data-id="(.+)"\]$/.exec(sel);
@@ -389,6 +393,15 @@ describe('web page messages', () => {
     const row = byId.get('log')!.querySelector('[data-id="2"]')!;
     expect(row.querySelector('.reply')!.textContent).toBe('↪ #1 user: which channel should this go in?');
     expect(byId.get('log')!.querySelector('[data-id="1"]')!.querySelector('.reply')).toBeNull();
+    // A click goes to it and flashes it, so the eye finds it; a second click flashes it again.
+    const asked = byId.get('log')!.querySelector('[data-id="1"]')!;
+    row.querySelector('.reply')!.fire('click');
+    for (let i = 0; i < 3; i++) await flush();
+    expect(asked.scrolledTo).toBe(true);
+    expect(asked.className.split(' ')).toContain('flash');
+    row.querySelector('.reply')!.fire('click');
+    for (let i = 0; i < 3; i++) await flush();
+    expect(asked.className.split(' ').filter((c) => c === 'flash')).toHaveLength(1);
   });
 
   it("shows a reply to a message not loaded (another channel, or older than the history) from what the server sends, and a click goes there or opens it (sol's review of 02acc1b)", async () => {

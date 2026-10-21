@@ -233,6 +233,8 @@ export const PAGE = /* html */ `<!doctype html>
   .reply { font-size: 12px; color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .reply:hover { color: var(--strong); }
   .reply.open { white-space: pre-wrap; cursor: default; }
+  .msg.flash { animation: flash 1.6s ease-out; }
+  @keyframes flash { 0%, 35% { background: var(--mention); } }
   #outdated, #setup-stale { display: none; background: var(--accent); color: #fff; padding: 6px 16px; font-size: 13px; font-weight: 500; }
   #outdated code, #setup-stale code { font-family: var(--mono); background: rgba(255,255,255,.18); border-radius: 3px; padding: 0 4px; }
 
@@ -934,7 +936,7 @@ ${SPRITE}
       if (line.className === 'reply open') return;
       const row = find();
       if (row) {
-        row.scrollIntoView({ block: 'center' });
+        flash(row);
         return;
       }
       // Not shown here (another channel, or older than the history loaded): the
@@ -961,12 +963,22 @@ ${SPRITE}
           e.stopPropagation();
           await loadChannel(t.channel);
           const r = find();
-          if (r) r.scrollIntoView({ block: 'center' });
+          if (r) flash(r);
         });
         line.append(' ', go);
       }
     });
     return [line];
+  }
+
+  // Scrolls to a message a reply line points at and flashes it, so the eye finds it.
+  function flash(row) {
+    row.scrollIntoView({ block: 'center' });
+    row.className = row.className.replace(/ flash$/, '');
+    void row.offsetWidth; // restart the animation on a second click
+    row.className += ' flash';
+    clearTimeout(row.flashing);
+    row.flashing = setTimeout(() => (row.className = row.className.replace(/ flash$/, '')), 1600);
   }
 
   function atBottom() {
