@@ -689,7 +689,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   if (harness !== 'codex' && harness !== 'opencode' && (env.BOARD_AGENT || env.BOARD_MODEL)) {
     let busy = false;
     setInterval(async () => {
-      if (busy) return;
+      // Not before the client has said what it is: the room comes from its roots
+      // when it has them, and the first opening is kept (deepseek's verification of 4eba96c, N2).
+      if (busy || !server.server.getClientCapabilities()) return;
       busy = true;
       try {
         const b = board ?? (await getBoard());

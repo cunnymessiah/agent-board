@@ -1,0 +1,7 @@
+* text=auto
+*.ts text
+*.mjs text
+*.js text
+*.json text
+*.md text
+*.yml text
