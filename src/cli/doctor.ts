@@ -73,7 +73,7 @@ export async function doctorReport(board: Board): Promise<string> {
       lines.push('             FIX: versions differ; run `codex app-server daemon restart` so wakes use the same protocol as your CLI.');
     }
   }
-  lines.push(`Waker:       ${wakerPid && pidAlive(Number(wakerPid)) ? `running (pid ${wakerPid}); log in .board/waker.log` : codexSessions.length ? 'not running; a Codex board MCP server starts it within 30 s (restart Codex if none runs), or run `board waker`' : 'not running (no Codex sessions yet)'}`);
+  lines.push(`Waker:       ${board.lockedByOther('waker', null) ? `running (pid ${wakerPid}); log in .board/waker.log` : codexSessions.length ? 'not running; a Codex board MCP server starts it within 30 s (restart Codex if none runs), or run `board waker`' : 'not running (no Codex sessions yet)'}`);
   // Only the service's pid and address: never its password.
   const oc = readServiceInfo();
   lines.push(`OpenCode:    ${opencodeCheck(tree)}`);

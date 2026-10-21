@@ -349,8 +349,14 @@ export function stripJsonc(text: string): string {
  * Only when it is Node running a board CLI: anything else (`echo`, say) stays
  * whole, so it never matches what init writes (argon's review of 975fc4f..b7b162b, R1).
  */
-function launchShape(e: unknown): string {
-  if (!isObject(e)) return canonical(e);
+function launchShape(entry: unknown): string {
+  if (!isObject(entry)) return canonical(entry);
+  // Of its environment only BOARD_HARNESS: the rest (a BOARD_AGENT override, say)
+  // is the user's, and init keeps it (opus's final review, F3).
+  const e: Record<string, any> = { ...entry };
+  for (const key of ['env', 'environment']) {
+    if (isObject(e[key])) e[key] = { BOARD_HARNESS: e[key].BOARD_HARNESS };
+  }
   const cli = (s: unknown) => typeof s === 'string' && /[\\/]cli[\\/]index\.[jt]s$/.test(s);
   if (Array.isArray(e.command) && isNode(e.command[0]) && cli(e.command[1])) return canonical({ ...e, command: e.command.slice(2) });
   if (isNode(e.command) && Array.isArray(e.args) && cli(e.args[0])) {
@@ -374,8 +380,8 @@ function opencodeConfig(root: string, entry?: string): { path: string; config: R
   const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
   const plain = stripJsonc(text);
   const config = readJson(path, plain);
-  const board = opencodeMcp(cli);
   const servers = section(section(config, 'mcp', path), 'servers', path);
+  const board = keepingEnv(servers.board, opencodeMcp(cli), 'environment');
   // Every comment starts with a / that stripping blanked; a trailing comma is no
   // loss. By UTF-16 index, as stripping keeps them: an emoji before a URL mustn't
   // shift them (sol's review of 107180e, J2).
@@ -491,6 +497,16 @@ export function codexHooks(cli: Cli): Record<string, HookGroup> {
   };
 }
 
+/**
+ * `entry` with the environment of the board's existing entry kept under ours
+ * (`env` or `environment`): a BOARD_AGENT or BOARD_ROOM_DIR the user added
+ * survives init (opus's final review, F3).
+ */
+function keepingEnv(existing: unknown, entry: Record<string, unknown>, key: 'env' | 'environment'): Record<string, unknown> {
+  const before = isObject(existing) && isObject(existing[key]) ? existing[key] : {};
+  return { ...entry, [key]: { ...before, ...(entry[key] as Record<string, unknown>) } };
+}
+
 /** The board's entry in Claude Code's `.mcp.json`. */
 function claudeMcp(cli: Cli): Record<string, unknown> {
   return { command: cli.node, args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'claude-code' } };
@@ -517,7 +533,8 @@ export function installClaude(root: string, entry?: string, gitCommonDir: string
   // Both files are read and checked before either is written.
   const settings = readJson(settingsPath);
   const hooks = section(settings, 'hooks', settingsPath);
-  section(mcp, 'mcpServers', mcpPath).board = claudeMcp(cli);
+  const servers = section(mcp, 'mcpServers', mcpPath);
+  servers.board = keepingEnv(servers.board, claudeMcp(cli), 'env');
   const ours = claudeHooks(cli);
   settings.hooks = mergeHooks(hooks, ours, settingsPath, cli.args[0], installedHooks(record));
 
@@ -752,7 +769,8 @@ export function initFor(items: StaleItem[]): HarnessName[] {
 export function codexHasBoard(env: NodeJS.ProcessEnv = process.env): boolean {
   const config = join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml');
   try {
-    return /^\[mcp_servers\.board\]/m.test(readFileSync(config, 'utf8'));
+    // Indented, or with a comment after it, as codexBoardProblem reads it (opus's final review, F15).
+    return /^\s*\[mcp_servers\.board\]\s*(?:#.*)?$/m.test(readFileSync(config, 'utf8'));
   } catch {
     return false;
   }

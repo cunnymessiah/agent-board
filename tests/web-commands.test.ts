@@ -392,6 +392,26 @@ describe('the setup check: what board init would update', () => {
     expect(setupLine([])).toBe('matches what board init writes');
   });
 
+  it("leaves a BOARD_AGENT or BOARD_ROOM_DIR the user added to the MCP entry alone, and init keeps it (opus's final review, F3)", () => {
+    const { board } = tempBoard();
+    const root = board.room.root;
+    const env = { DSH_HOME: root, PI_CODING_AGENT_DIR: root };
+    installClaude(root, CLI_ENTRY, null, hookRecord(board.room));
+    installOpencode(root, CLI_ENTRY);
+    const edit = (file: string, fn: (j: any) => void) => {
+      const j = JSON.parse(readFileSync(join(root, file), 'utf8'));
+      fn(j);
+      writeFileSync(join(root, file), JSON.stringify(j));
+    };
+    edit('.mcp.json', (j) => (j.mcpServers.board.env.BOARD_AGENT = 'reviewer'));
+    edit('opencode.json', (j) => (j.mcp.servers.board.environment.BOARD_ROOM_DIR = root));
+    expect(staleSetup(board.room, root, CLI_ENTRY, env)).toEqual([]);
+    installClaude(root, CLI_ENTRY, null, hookRecord(board.room));
+    installOpencode(root, CLI_ENTRY);
+    expect(JSON.parse(readFileSync(join(root, '.mcp.json'), 'utf8')).mcpServers.board.env).toEqual({ BOARD_AGENT: 'reviewer', BOARD_HARNESS: 'claude-code' });
+    expect(JSON.parse(readFileSync(join(root, 'opencode.json'), 'utf8')).mcp.servers.board.environment).toEqual({ BOARD_ROOM_DIR: root, BOARD_HARNESS: 'opencode' });
+  });
+
   it("counts async, and each copy of a hook (sol's review of 6050301, S1, S2)", () => {
     const { board } = tempBoard();
     const root = board.room.root;
