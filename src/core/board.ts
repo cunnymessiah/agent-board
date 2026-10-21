@@ -2240,7 +2240,10 @@ export class Board {
   /** The roster. A numbered handle (astra-2) shows only while a session is live on it. */
   who(): WhoRow[] {
     const sessions = this.sessions();
-    const visible = (h: HandleRow) => h.kind !== 'agent' || !this.isNumberedHandle(h.handle) || sessions.some((s) => s.handle === h.handle && this.isLive(s));
+    // handles.json once per call, not once per handle (fable's project review, F6).
+    const mapped = new Set(Object.values(this.handleMap.read()));
+    const numbered = (h: string) => /-\d+$/.test(h) && !mapped.has(h);
+    const visible = (h: HandleRow) => h.kind !== 'agent' || !numbered(h.handle) || sessions.some((s) => s.handle === h.handle && this.isLive(s));
     return this.handles().filter(visible).map((h) => ({
       handle: h.handle,
       kind: h.kind,

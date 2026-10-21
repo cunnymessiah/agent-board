@@ -5,8 +5,9 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
-import { Board, BoardError, RECONCILE_LOCK, type StartedProc, ancestors, checkModelId, codexWindows, pidAlive, reconcileRooms, resolveRoom, startupCode } from '../core/index.ts';
+import { Board, BoardError, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexWindows, pidAlive, reconcileRooms, resolveRoom, startupCode } from '../core/index.ts';
 import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, whoAction } from '../tools/actions.ts';
+import { samePath } from './codex-session.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const VERSION = '0.1.0';
@@ -60,20 +61,22 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     }
     board = Board.open(resolveRoom(cwd, env, { create: 'never' }));
     board.registerProcess('mcp');
-    debug('startup', {
+    // Lazily: the process table is listed only when debugging (fable's project review, F5).
+    debug('startup', () => ({
       ppid: process.ppid,
       cwd: process.cwd(),
       ancestors: ancestors().map((a) => `${a.pid}:${a.name}`),
       env: Object.keys(env).filter((k) => /CODEX|OPENCODE|THREAD|SESSION|CLAUDE_PID/i.test(k)),
-    });
+    }));
     return board;
   }
 
   /** While developing, `.board/debug` makes the server log how it was started and called. */
-  function debug(event: string, data: Record<string, unknown>): void {
+  function debug(event: string, data: Record<string, unknown> | (() => Record<string, unknown>)): void {
     if (!board || !existsSync(join(board.room.dir, 'debug'))) return;
     try {
-      appendFileSync(join(board.room.dir, 'debug.log'), JSON.stringify({ at: new Date().toISOString(), mcp: event, pid: process.pid, harness, ...data }) + '\n');
+      const fields = typeof data === 'function' ? data() : data;
+      appendFileSync(join(board.room.dir, 'debug.log'), JSON.stringify({ at: new Date().toISOString(), mcp: event, pid: process.pid, harness, ...fields }) + '\n');
     } catch {
       // Best effort.
     }
@@ -83,11 +86,25 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     debug('call', { tool, meta: extra?._meta ?? null, transportSession: extra?.sessionId ?? null, session: identity.sessionId });
   }
 
+  /**
+   * The spec's fallback when the harness pid can't be matched (no CLAUDE_PID, a
+   * process table that can't be read): the one live session of this harness in
+   * this directory with no board server of its own. Only when it is the only
+   * one, so two sessions in one directory are never crossed (fable's project
+   * review, F2).
+   */
+  function unlinkedHere(b: Board): SessionRow | null {
+    const cwd = process.cwd();
+    const found = b.liveSessions().filter((s) => s.harness === harness && !!s.cwd && samePath(s.cwd, cwd) && !b.mcpAlive(s));
+    return found.length === 1 ? found[0] : null;
+  }
+
   /** Finds the hook-registered session of our harness process and links it to this server. */
   function linkHookSession(b: Board): string | null {
     const s =
       b.sessionForHarnessPids(harness, identity.candidatePids(false)) ??
-      b.sessionForHarnessPids(harness, identity.candidatePids(true));
+      b.sessionForHarnessPids(harness, identity.candidatePids(true)) ??
+      unlinkedHere(b);
     if (!s) return null;
     if (!b.linkedTo(s, process.pid)) b.linkMcp(s.session_id, process.pid);
     identity.sessionId = s.session_id;
@@ -272,6 +289,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       // 22a591f..ecb12ce, R1; sonnet's of 031b369, 2); with BOARD_MODEL alone the
       // thread's own model stands. A daemon that can't answer leaves the session
       // of our own, as before (6).
+      // So in every harness: the session the hooks (or OpenCode) registered is the
+      // one its wakes reach, so it takes the override (fable's project review, F1).
+      let realId: string | null = null;
       if (harness === 'codex') {
         const thread = codexThreadOf(extra);
         if (thread) {
@@ -280,15 +300,23 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             return null;
           });
         }
-        const real = identity.sessionId ? b.session(identity.sessionId) : null;
-        if (real && real.session_id !== identity.provisionalId && real.harness === 'codex' && b.isLive(real)) {
-          if (!env.BOARD_AGENT) return { board: b, handle: real.handle };
-          // Held by another live thread, it keeps its own handle: a session of our
-          // own under the override would share that thread's inbox (deepseek's
-          // review of 5d7e719..867968d, F1).
-          b.takeHandle(real.session_id, env.BOARD_AGENT);
-          return { board: b, handle: b.session(real.session_id)!.handle };
-        }
+        realId = identity.sessionId;
+      } else if (harness === 'opencode') {
+        const who = await opencodeCaller(b, extra);
+        if (who?.viaSubagent) throw new SubagentCall();
+        if (who) realId = opencodeSessionOf(extra);
+      } else if (linkHookSession(b)) {
+        realId = identity.sessionId;
+      }
+      const real = realId ? b.session(realId) : null;
+      if (real && real.session_id !== identity.provisionalId && real.harness === harness && b.isLive(real)) {
+        identity.sessionId = real.session_id;
+        if (!env.BOARD_AGENT) return { board: b, handle: real.handle };
+        // Held by another live session, it keeps its own handle: a session of our
+        // own under the override would share that inbox (deepseek's review of
+        // 5d7e719..867968d, F1).
+        b.takeHandle(real.session_id, env.BOARD_AGENT);
+        return { board: b, handle: b.session(real.session_id)!.handle };
       }
       const existing = b.session(identity.provisionalId);
       const s =
@@ -560,6 +588,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     let windowsAtStart: StartedProc[] | null | undefined;
     const supervise = async () => {
       try {
+        // Once there is a board: a directory without one pays no window listing (fable's project review, F5).
+        const b = await getBoard();
         if (windowsAtStart === undefined) {
           try {
             windowsAtStart = codexWindows();
@@ -567,7 +597,6 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             windowsAtStart = null;
           }
         }
-        const b = await getBoard();
         let mine = identity.sessionId ? b.session(identity.sessionId) : null;
         // After /new, /clear or a resume the thread appears only at the first
         // prompt, whose hook registers it: link to it once it is provably ours.

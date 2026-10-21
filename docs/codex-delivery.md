@@ -48,7 +48,7 @@ Useful notifications: `thread/status/changed` (`idle` / `active` / `systemError`
 
 ## Identity and presence
 
-- **Model:** `thread.model` is the current configured model (`gpt-6-astra`). This gives the Codex handle directly; no hooks are needed for identity. Still to check: whether a mid-session `/model` switch updates it immediately (expected, since it reports "current configured model when loaded").
+- **Model:** `thread.model` is the current configured model (`gpt-6-astra`). This gives the Codex handle directly. A mid-session `/model` switch changes it with no hook, so the waker reads `thread.model` every few seconds and moves the session to the new handle (`src/waker/index.ts`). The hooks still matter for identity: SessionStart and the prompt hook register threads begun after `/new` or a resume.
 - **Presence:** `thread.status.type` is authoritative for idle/active. The waker should check it right before `turn/start` and only wake when `idle`. Hooks remain useful for the Stop backstop, not for presence.
 
 ## Gotchas found

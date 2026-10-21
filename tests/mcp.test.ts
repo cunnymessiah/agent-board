@@ -15,10 +15,11 @@ afterEach(async () => {
   while (clients.length) await clients.pop()!.close();
 });
 
-async function connect(dir: string, env: Record<string, string>): Promise<Client> {
+async function connect(dir: string, env: Record<string, string>, cwd?: string): Promise<Client> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [cli, 'mcp'],
+    cwd,
     env: { ...(process.env as Record<string, string>), BOARD_ROOM_DIR: dir, BOARD_NO_WAKER: '1', ...env },
     stderr: 'pipe',
   });
@@ -317,6 +318,39 @@ describe('MCP server', () => {
     expect((await call(c, 'board_read')).text).toMatch(/please look/);
     expect(b.session('real-session')!.handle).toBe('opus');
     b.close();
+  });
+
+  it("BOARD_AGENT on a Claude Code board server goes to the session the hooks registered, which its wakes reach (fable's project review, F1)", async () => {
+    const dir = tempDir();
+    const env = { ...process.env, BOARD_ROOM_DIR: dir, CLAUDE_PID: String(process.pid) };
+    claudeHooks.sessionStart({ session_id: 'real', cwd: dir, model: 'claude-opus-5-5', source: 'startup' }, env);
+    const c = await connect(dir, { BOARD_HARNESS: 'claude-code', CLAUDE_PID: String(process.pid), BOARD_AGENT: 'reviewer' });
+    expect((await call(c, 'board_post', { body: 'here' })).text).toMatch(/reviewer: here/);
+    const b = Board.open(resolveRoom(dir, env));
+    expect(b.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['real', 'reviewer']]);
+    b.post({ author: 'user', body: '@reviewer a task' });
+    // The Stop hook delivers it to that session.
+    expect(claudeHooks.stop({ session_id: 'real', cwd: dir }, env).stdout).toMatch(/a task|@reviewer/);
+    b.close();
+  });
+
+  it("links the one unlinked session of its harness in its directory when the harness pid can't be matched, never one of two (fable's project review, F2)", async () => {
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { ...process.env, BOARD_ROOM_DIR: dir }));
+    // Registered by the hooks without a harness pid (no CLAUDE_PID, process table unreadable).
+    b.registerSession({ sessionId: 'real', harness: 'claude-code', model: 'claude-opus-5-5', cwd: dir, state: 'idle' });
+    const c = await connect(dir, { BOARD_HARNESS: 'claude-code' }, dir);
+    expect((await call(c, 'board_post', { body: 'found myself' })).text).toMatch(/opus: found myself/);
+    expect(b.session('real')!.mcp_pid).not.toBeNull();
+    // With two such sessions it doesn't guess.
+    const dir2 = tempDir();
+    const b2 = Board.open(resolveRoom(dir2, { ...process.env, BOARD_ROOM_DIR: dir2 }));
+    b2.registerSession({ sessionId: 'one', harness: 'claude-code', model: 'claude-opus-5-5', cwd: dir2, state: 'idle' });
+    b2.registerSession({ sessionId: 'two', harness: 'claude-code', model: 'claude-fable-5-1', cwd: dir2, state: 'idle' });
+    const c2 = await connect(dir2, { BOARD_HARNESS: 'claude-code' }, dir2);
+    expect(await call(c2, 'board_post', { body: 'who am i' })).toMatchObject({ isError: true });
+    b.close();
+    b2.close();
   });
 
   it("board_join doesn't override a BOARD_MODEL or BOARD_AGENT identity (argon's review #7)", async () => {
