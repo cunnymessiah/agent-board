@@ -700,7 +700,7 @@ describe('waker', () => {
       codex.thread('th-1', 'idle', 'gpt-6.1-sol');
       await until(() => board.session('th-1')!.handle === 'sol');
       expect(log.some((l) => l.includes('@astra is now @sol'))).toBe(true);
-      expect(board.recent(1)[0].body).toMatch(/astra is now sol/);
+      expect(board.recent(1)[0].body).toMatch(/sol took over astra's Codex CLI session/);
       board.post({ author: 'user', body: '@sol over to you' });
       await until(() => codex.started.length === 2);
       expect(codex.started[1].threadId).toBe('th-1');

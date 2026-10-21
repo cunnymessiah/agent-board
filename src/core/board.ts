@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { BoardError } from './errors.ts';
 import { HANDLE_RE, HandleMap, RESERVED, normalizeModel } from './handles.ts';
 import { parseMentions } from './mentions.ts';
+import { harnessName } from './profile.ts';
 import type { MessageRow } from './render.ts';
 import { type Room, boardExcludePattern, excludeFromGit } from './room.ts';
 import { codeStamp, startupCode } from './code.ts';
@@ -908,7 +909,8 @@ export class Board {
         if (shared) this.startInbox(base);
         this.db.prepare('UPDATE sessions SET handle = ?, updated = ? WHERE session_id = ?').run(base, this.now(), sessionId);
         if (!shared) this.moveInbox(s.handle, base);
-        if (used) this.announce(sessionId, `${s.handle} is now ${base} in this session.`);
+        // Who took over which conversation: the old handle is free for a new session (the user's wording).
+        if (used) this.announce(sessionId, `${base} took over ${s.handle}'s ${harnessName(s.harness)} session (the handle was free again).`);
         return base;
       }
       if (!shared) {
@@ -1247,9 +1249,14 @@ export class Board {
       if (next !== s.handle && !moving) this.startInbox(next);
       this.db.prepare('UPDATE sessions SET model = ?, handle = ?, updated = ? WHERE session_id = ?').run(id, next, this.now(), sessionId);
       if (next === s.handle) return { handle: next, previous: null };
-      const used = !!s.known || (moving && this.mentionsPending(s.handle) > 0) || this.usedSince(s.handle, s.joined ?? s.started);
+      const carried = moving && this.mentionsPending(s.handle) > 0;
+      const used = !!s.known || carried || this.usedSince(s.handle, s.joined ?? s.started);
       if (moving) this.moveInbox(s.handle, next);
-      if (used) this.announce(sessionId, `${s.handle} is now ${next} in this session (model ${id}).`);
+      // The session changed model, not the handle: @old is free for a new session,
+      // and says whether what waited for it went along (the user's wording). "Was
+      // switched", not by whom: Claude Code can fall back to another model itself.
+      const went = carried ? `; ${s.handle}'s unread mentions went with it` : '';
+      if (used) this.announce(sessionId, `${next} took over ${s.handle}'s ${harnessName(s.harness)} session (its model was switched to ${id})${went}.`);
       return { handle: next, previous: s.handle };
     });
   }

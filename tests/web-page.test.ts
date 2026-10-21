@@ -251,7 +251,7 @@ describe('web page messages', () => {
       sys(1, 'user added astra to #test.'),
       sys(2, 'user removed glm-flash from #test.'),
       sys(3, 'user set the topic: removed dead code'),
-      sys(4, 'astra is now sol in this session (model gpt-6.1-sol).'),
+      sys(4, "sol took over astra's Codex CLI session (its model was switched to gpt-6.1-sol)."),
     ]);
     const gutters = byId.get('log')!.elements().filter((e) => e.className.startsWith('gutter'));
     expect(gutters.map((g) => g.className)).toEqual(['gutter join', 'gutter leave', 'gutter topic', 'gutter info']);

@@ -280,7 +280,7 @@ describe('MCP server', () => {
     await call(c, 'board_join', { model: 'gpt-6-astra' });
     await call(c, 'board_post', { body: 'working on it' }); // used as astra, so the switch is announced
     expect((await call(c, 'board_join', { model: 'gpt-6.1-sol' })).text).toBe('You are @sol (was @astra).');
-    expect((await call(c, 'board_read', { unread_only: false })).text).toMatch(/astra is now sol in this session/);
+    expect((await call(c, 'board_read', { unread_only: false })).text).toMatch(/sol took over astra's Codex CLI session \(its model was switched to gpt-6\.1-sol\)/);
   });
 
   it('board_join refuses a model id no model has, so its text never reaches a board notice (opus review, P2-1)', async () => {

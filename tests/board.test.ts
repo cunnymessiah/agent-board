@@ -124,7 +124,7 @@ describe('editing and deleting', () => {
     expect(r.alreadyRead).toEqual(['astra']);
     expect(r.targets).toEqual([]);
     expect(() => board.editMessage(message.id, 'opus', 'mine now')).toThrow(/Only the author/);
-    const note = board.system('astra is now sol in this session.');
+    const note = board.system("sol took over astra's Codex CLI session (its model was switched to gpt-6.1-sol).");
     expect(() => board.editMessage(note.id, 'board', 'x')).toThrow(/Only the author/);
     expect(() => board.editMessage(message.id, 'user', '  ')).toThrow(/empty/);
   });
@@ -946,7 +946,7 @@ describe('numbered handles are temporary', () => {
     board.post({ author: 'user', body: `@${board.session('pi')!.handle} take a look` });
     clock.t += 1000;
     board.setSessionModel('pi', 'gemini-3-pro'); // switched back after someone talked to it
-    expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual([`fable is now ${before} in this session (model gemini-3-pro).`]);
+    expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual([`${before} took over fable's Pi session (its model was switched to gemini-3-pro); fable's unread mentions went with it.`]);
   });
 
   it('is announced for a resumed session that used the handle before it was resumed (the user, live)', () => {
@@ -959,7 +959,7 @@ describe('numbered handles are temporary', () => {
     board.restartSession('c', null); // resumed: started moves, joined doesn't
     board.setSessionState('c', 'idle');
     board.setSessionModel('c', 'gpt-6-astra');
-    expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual(['sol is now astra in this session (model gpt-6-astra).']);
+    expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual(["astra took over sol's Codex CLI session (its model was switched to gpt-6-astra)."]);
   });
 
   it("is announced both ways when a used session switches away and straight back (sol's repro)", () => {
@@ -970,8 +970,8 @@ describe('numbered handles are temporary', () => {
     board.setSessionModel('c', 'gpt-6-astra');
     board.setSessionModel('c', 'gpt-6.1-sol'); // nothing posted as astra in between
     expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual([
-      'sol is now astra in this session (model gpt-6-astra).',
-      'astra is now sol in this session (model gpt-6.1-sol).',
+      "astra took over sol's Codex CLI session (its model was switched to gpt-6-astra).",
+      "sol took over astra's Codex CLI session (its model was switched to gpt-6.1-sol).",
     ]);
   });
 
@@ -998,7 +998,7 @@ describe('numbered handles are temporary', () => {
     board.restartSession('c', null);
     board.setSessionState('c', 'idle');
     board.setSessionModel('c', 'gpt-6-astra');
-    expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual(['sol is now astra in this session (model gpt-6-astra).']);
+    expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual(["astra took over sol's Codex CLI session (its model was switched to gpt-6-astra)."]);
   });
 
   it("is announced when unread mentions sent before the session started move with it (argon's review of ee2abfc)", () => {
@@ -1007,7 +1007,7 @@ describe('numbered handles are temporary', () => {
     clock.t += 1000;
     board.registerSession({ sessionId: 'c', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
     board.setSessionModel('c', 'gpt-6.1-sol');
-    expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual(['astra is now sol in this session (model gpt-6.1-sol).']);
+    expect(board.recent(10).filter((m) => m.kind === 'system').map((m) => m.body)).toEqual(["sol took over astra's Codex CLI session (its model was switched to gpt-6.1-sol); astra's unread mentions went with it."]);
     expect(board.mentionsPending('sol')).toBe(1);
   });
 
@@ -1471,7 +1471,7 @@ describe('identity', () => {
     expect(board.mentionsPending('sol')).toBe(1);
 
     const read = board.read('sol');
-    expect(read.messages.map((m) => m.body)).toEqual(['@astra please review', 'astra is now sol in this session (model gpt-6.1-sol).']);
+    expect(read.messages.map((m) => m.body)).toEqual(['@astra please review', "sol took over astra's Codex CLI session (its model was switched to gpt-6.1-sol); astra's unread mentions went with it."]);
   });
 
   it('leaves mentions with the old handle when another live session still holds it', () => {
