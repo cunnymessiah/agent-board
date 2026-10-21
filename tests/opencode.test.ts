@@ -410,6 +410,66 @@ describe("a poll older than a tool call (sol's final review, F7)", () => {
     expect(board.session('ses_a')!.handle).toBe('glm-2'); // used too, so back beside it
     expect(oc.prompts.map((p) => [p.id, p.delivery])).toEqual([['ses_b', 'steer']]);
   });
+
+  it("nor when the call comes later in the poll, while it reads another session's messages (sol's verification of the fixes, R3)", async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_a', 'glm-5.3');
+    oc.session('ses_b', 'glm-5.3');
+    oc.session('ses_c', 'kimi-k3');
+    oc.use('ses_a');
+    await sync.tick();
+    expect(board.session('ses_a')!.handle).toBe('glm');
+    // Used before the poll lists them: C, then B, newer than A in the listing.
+    oc.use('ses_c', 'hi');
+    oc.use('ses_b');
+    let release!: () => void;
+    const read = new Promise<void>((r) => (release = r));
+    const messages = oc.messages.bind(oc);
+    oc.messages = async (id: string, limit: number) => {
+      if (id === 'ses_c') await read;
+      return messages(id, limit);
+    };
+    const polling = sync.tick();
+    await new Promise((r) => setTimeout(r, 20));
+    // A starts a turn and calls a board tool while the poll reads C's messages.
+    oc.use('ses_a');
+    oc.running.add('ses_a');
+    expect(await identifyCall(board, oc, 'ses_a')).toEqual({ handle: 'glm', viaSubagent: false });
+    board.post({ author: 'user', body: '@glm over to you' });
+    release();
+    await polling;
+    expect([board.session('ses_a')!.handle, board.session('ses_a')!.state]).toEqual(['glm', 'working']);
+    expect(board.session('ses_b')!.handle).toBe('glm-2');
+    expect(oc.prompts.map((p) => [p.id, p.delivery])).toEqual([['ses_a', 'steer']]);
+  });
+
+  it("doesn't put back the model a call has since switched from (sol's verification of the fixes, R3)", async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_1', 'gpt-6-astra');
+    oc.use('ses_1');
+    await sync.tick();
+    expect(board.session('ses_1')!.handle).toBe('astra');
+    let release!: () => void;
+    const listed = new Promise<void>((r) => (release = r));
+    const list = oc.listSessions.bind(oc);
+    oc.listSessions = async () => {
+      const snapshot = structuredClone(await list());
+      await listed;
+      return snapshot;
+    };
+    const polling = sync.tick();
+    await new Promise((r) => setTimeout(r, 20));
+    // /model gpt-6.1-sol, then a prompt whose turn calls a board tool.
+    oc.switchModel('ses_1', 'gpt-6.1-sol');
+    oc.running.add('ses_1');
+    expect(await identifyCall(board, oc, 'ses_1')).toEqual({ handle: 'sol', viaSubagent: false });
+    board.post({ author: 'user', body: '@sol over to you' });
+    release();
+    await polling;
+    expect(board.session('ses_1')).toMatchObject({ model: 'gpt-6.1-sol', handle: 'sol', state: 'working' });
+    expect(oc.prompts.map((p) => [p.id, p.delivery])).toEqual([['ses_1', 'steer']]);
+    expect(oc.prompts[0].text).toContain('@sol');
+  });
 });
 
 describe('OpenCode windows (the user, live)', () => {

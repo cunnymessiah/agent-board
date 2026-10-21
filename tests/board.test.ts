@@ -892,6 +892,16 @@ describe('numbered handles stay valid and nobody else\'s (sol\'s final review, F
     expect(second.handle).toBe('astra-4');
     expect(board.mentionsPending('astra-2')).toBe(1);
   });
+
+  it("skips them for a BOARD_AGENT session without a model too (sol's verification of the fixes, R1)", () => {
+    const { board } = tempBoard();
+    board.renameModelHandle('other-model', 'reviewer-2');
+    board.post({ author: 'user', body: '@reviewer-2 private backlog for other-model' });
+    board.registerSession({ sessionId: 'r1', harness: 'claude-code', handle: 'reviewer', mcpPid: process.pid, state: 'idle' });
+    const r2 = board.registerSession({ sessionId: 'r2', harness: 'claude-code', handle: 'reviewer', mcpPid: process.pid, state: 'idle' });
+    expect(r2).toMatchObject({ handle: 'reviewer-3', pinned: 1 });
+    expect(board.mentionsPending('reviewer-2')).toBe(1);
+  });
 });
 
 describe("one BOARD_AGENT in two windows (sol's and opus's final reviews, F3 and F4)", () => {
@@ -917,6 +927,19 @@ describe("one BOARD_AGENT in two windows (sol's and opus's final reviews, F3 and
     expect(back.handle).toBe('opus');
     expect(board.session('new')!.handle).toBe('reviewer');
     expect(board.mentionsPending('reviewer')).toBe(1);
+  });
+
+  it("so does one resumed through restartSession, as Codex's hooks resume a thread (sol's verification of the fixes, R2)", () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'old', harness: 'codex', handle: 'analyst', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.setSessionState('old', 'offline');
+    board.registerSession({ sessionId: 'new', harness: 'codex', handle: 'analyst', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.post({ author: 'user', body: '@analyst for the new window' });
+    board.restartSession('old', process.pid);
+    board.setSessionState('old', 'idle');
+    board.settleHandle('old');
+    expect(board.liveSessions().map((r) => [r.session_id, r.handle]).sort()).toEqual([['new', 'analyst'], ['old', 'astra']]);
+    expect(board.mentionsPending('analyst')).toBe(1);
   });
 });
 

@@ -8,7 +8,7 @@ import { checkWindow, forgetWindow, recordWindow, windowClosed } from '../src/ad
 import { INSTRUCTION_BLOCK, codexBoardProblem, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
 import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
-import { claimedElsewhere, discoverThread, registerThread, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
+import { claimedElsewhere, discover, discoverThread, registerThread, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
 import { type CodexApi, DaemonCodexApi, runWaker } from '../src/waker/index.ts';
 import { tempDir } from './helpers.ts';
 
@@ -733,9 +733,11 @@ describe('waker', () => {
         expect(codex.started[0].threadId).toBe('th-1');
       },
       (b) => {
-        // The hooks registered the thread under the override; the board server's own session, newer, has it too.
+        // The hooks registered the thread under the override; the board server's own session, newer, asked for it too.
+        b.takeHandle('th-1', 'reviewer');
         b.registerSession({ sessionId: `mcp-${process.pid}-1`, harness: 'codex', handle: 'reviewer', cwd: process.cwd(), mcpPid: process.pid });
-        b.db.prepare("UPDATE sessions SET handle = 'reviewer', pinned = 1 WHERE session_id = 'th-1'").run();
+        // Two live sessions never share one handle's inbox (sol's verification of the fixes, R2): the newer one gave way.
+        expect(b.session(`mcp-${process.pid}-1`)!.handle).toBe('reviewer-2');
       },
     );
   });
@@ -1000,11 +1002,31 @@ describe('Codex thread discovery (MCP server startup)', () => {
     const mine = thread(uuidAt(t0 - 500));
     const ended = thread(uuidAt(t0 - 30 * 60_000), 'F:/repo');
     const otherRepo = thread(uuidAt(t0 - 100), 'F:/other');
-    const child = thread(uuidAt(t0 - 50), 'F:/repo', { parentThreadId: mine.id });
+    const child = thread(uuidAt(t0 - 20 * 60_000, '7000-8000-000000000009'), 'F:/repo', { parentThreadId: ended.id }); // an older subagent's
     const claimed = (id: string) => id === ended.id; // its session ended on the board
     // A trailing slash, and on Windows (case-insensitive paths) another case, is the same directory.
     const here = process.platform === 'win32' ? 'f:/repo/' : 'F:/repo/';
     expect((await discoverThread(source([ended, otherRepo, child, mine]), here, t0, claimed))?.id).toBe(mine.id);
+  });
+
+  it("knows a subagent's server: the newest thread around its start is a subagent's, so nothing is adopted, the parent included", async () => {
+    // A new window's first turn starts a subagent: the parent is new too, but older than the child.
+    const parent = thread(uuidAt(t0 - 40_000));
+    const child = thread(uuidAt(t0 - 300, '7000-8000-000000000003'), 'F:/repo', { parentThreadId: parent.id });
+    expect(await discover(source([parent, child]), 'F:/repo', t0)).toEqual({ thread: null, subagent: true });
+    // An old parent: the same.
+    const old = thread(uuidAt(t0 - 3 * 3600_000));
+    const child2 = thread(uuidAt(t0 - 300, '7000-8000-000000000004'), 'F:/repo', { parentThreadId: old.id });
+    expect(await discover(source([old, child2]), 'F:/repo', t0)).toEqual({ thread: null, subagent: true });
+    // The parent's own server, started before either, adopts the parent as before.
+    expect(await discover(source([parent, child]), 'F:/repo', t0 - 41_000)).toEqual({ thread: parent, subagent: false });
+    // A subagent started long before ours is another window's business: our new thread is adopted.
+    const mine = thread(uuidAt(t0 - 500, '7000-8000-000000000005'));
+    const earlier = thread(uuidAt(t0 - 60_000, '7000-8000-000000000006'), 'F:/repo', { parentThreadId: old.id });
+    expect(await discover(source([old, earlier, mine]), 'F:/repo', t0, (id) => id === old.id)).toEqual({ thread: mine, subagent: false });
+    // Another directory's subagent says nothing about ours.
+    const elsewhere = thread(uuidAt(t0 - 300, '7000-8000-000000000007'), 'F:/other', { parentThreadId: old.id });
+    expect(await discover(source([elsewhere]), 'F:/repo', t0)).toEqual({ thread: null, subagent: false });
   });
 
   it('fails closed on a resumed old thread next to an unrelated new one (review #1 repro)', async () => {
@@ -1126,6 +1148,25 @@ describe('Codex thread discovery (MCP server startup)', () => {
       const second = registerThread(b, thread('th-2', b.room.root), process.ppid, null, 'reviewer');
       expect(second!.handle).toBe('astra');
       expect(b.liveSessions().filter((x) => x.handle === 'reviewer').map((x) => x.session_id)).toEqual(['th-1']);
+    } finally {
+      b.close();
+    }
+  });
+
+  it("a thread resumed under BOARD_AGENT while another live one took the handle gives way, not shares it (sol's verification of the fixes, R2)", () => {
+    const { dir, open } = setup();
+    const env = { BOARD_ROOM_DIR: dir, BOARD_AGENT: 'analyst' } as NodeJS.ProcessEnv;
+    const hook = (id: string, source: string) => sessionStart({ session_id: id, cwd: dir, model: 'gpt-6-astra', source }, env);
+    hook('resume-old', 'startup');
+    const b = open();
+    try {
+      b.setSessionState('resume-old', 'offline');
+      hook('resume-new', 'startup');
+      b.linkMcp('resume-new', process.pid); // its board server runs: not an abandoned thread to take over
+      expect(b.session('resume-new')!.handle).toBe('analyst');
+      hook('resume-old', 'resume');
+      expect(b.liveSessions().filter((x) => x.handle === 'analyst').map((x) => x.session_id)).toEqual(['resume-new']);
+      expect(b.session('resume-old')!.handle).toBe('astra');
     } finally {
       b.close();
     }

@@ -75,25 +75,56 @@ export async function discoverThread(
   resumeWindowMs = 15_000,
   windowClosed: (threadId: string) => boolean = () => false,
 ): Promise<CodexThread | null> {
-  const candidates: CodexThread[] = [];
+  return (await discover(src, cwd, startedAt, isClaimed, windowMs, resumedAt, resumeWindowMs, windowClosed)).thread;
+}
+
+/** How long before our start Codex creates a subagent's thread, at most, then starts its board server. */
+const SUBAGENT_START_MS = 15_000;
+
+/**
+ * discoverThread, also saying whether this server is a subagent's: Codex starts
+ * a board server for each subagent thread too, just after creating it. When
+ * the newest thread that turned up around our start is a subagent's, newer
+ * than any we would adopt, the server is that subagent's: it adopts nothing,
+ * not even the parent (found new itself when the subagent came in its first
+ * turn), and isn't a window waiting for its first prompt (seen live: "Codex
+ * open, waiting for first prompt" while sol ran a subagent).
+ */
+export async function discover(
+  src: ThreadSource,
+  cwd: string,
+  startedAt: number,
+  isClaimed: (threadId: string) => boolean = () => false,
+  windowMs = 2 * 60_000,
+  resumedAt: (thread: CodexThread) => number | null = (t) => rolloutResumedAt(t.path),
+  resumeWindowMs = 15_000,
+  windowClosed: (threadId: string) => boolean = () => false,
+): Promise<{ thread: CodexThread | null; subagent: boolean }> {
+  const candidates: { thread: CodexThread; at: number }[] = [];
   let unclaimedInDir = 0;
+  let newestChild = -Infinity;
   for (const id of await src.listLoaded()) {
     if (isClaimed(id)) continue;
     const thread = await src.readThread(id);
-    if (thread.parentThreadId || !samePath(thread.cwd, cwd) || thread.status.type === 'notLoaded') continue;
+    if (!samePath(thread.cwd, cwd) || thread.status.type === 'notLoaded') continue;
+    const created = threadCreatedMs(id);
+    if (thread.parentThreadId) {
+      if (created !== null && created <= startedAt + 5000 && startedAt - created <= SUBAGENT_START_MS) newestChild = Math.max(newestChild, created);
+      continue;
+    }
     // One whose window closed is still loaded for a while, but it isn't another
     // window here unless it is the one just resumed (found live, Oct 19); new or
     // not, its own window is gone (argon's review, R2).
     const closed = windowClosed(id);
-    const created = threadCreatedMs(id);
     const fresh = !closed && created !== null && created <= startedAt + 5000 && startedAt - created <= windowMs;
     const resumed = fresh ? null : resumedAt(thread);
     const recent = fresh || (resumed !== null && Math.abs(resumed - startedAt) <= resumeWindowMs);
     if (!recent && closed) continue;
     unclaimedInDir++;
-    if (recent) candidates.push(thread);
+    if (recent) candidates.push({ thread, at: fresh ? created! : resumed! });
   }
-  return candidates.length === 1 && unclaimedInDir === 1 ? candidates[0] : null;
+  if (candidates.every((c) => c.at < newestChild)) return { thread: null, subagent: newestChild > -Infinity };
+  return { thread: candidates.length === 1 && unclaimedInDir === 1 ? candidates[0].thread : null, subagent: false };
 }
 
 /**

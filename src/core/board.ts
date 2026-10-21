@@ -924,11 +924,20 @@ export class Board {
    * decision. Nor does a session that isn't live take one: adapters settle
    * from their polls too (argon's review of e517965..bc1b329, R2), and one
    * restarting settles again once it is back. Handles set with BOARD_AGENT are
-   * left alone. Returns the handle.
+   * left alone, unless another live session took one meanwhile: then it gives
+   * way as on joining (see overrideHeld), whichever way it came back
+   * (registerSession, restartSession, a hook setting it idle) (sol's
+   * verification of the fixes, R2). Returns the handle.
    */
   settleHandle(sessionId: string): string {
     return this.tx(() => {
       const s = this.session(sessionId);
+      if (s?.pinned && this.isLive(s) && this.heldByOther(s.handle, sessionId)) {
+        const next = this.overrideHeld(sessionId, s.handle, s.model);
+        this.startInbox(next.handle);
+        this.db.prepare('UPDATE sessions SET handle = ?, pinned = ?, updated = ? WHERE session_id = ?').run(next.handle, next.pinned ? 1 : 0, this.now(), sessionId);
+        return next.handle;
+      }
       if (!s || !this.modelHandled(s) || !this.isLive(s)) return s?.handle ?? '';
       const base = this.handleMap.handleFor(s.model);
       const shared = this.heldByOther(s.handle, sessionId);
@@ -959,22 +968,29 @@ export class Board {
    */
   private handleForModel(model: string, sessionId: string): string {
     const base = this.handleMap.handleFor(model);
-    this.syncRoster();
-    const id = normalizeModel(model);
-    const map = this.handleMap.read();
-    // A numbered handle is never one that is someone else's, online or not:
-    // another model's mapped handle (the human may map one to astra-2), a
-    // human's, or one set with BOARD_AGENT. Its inbox would come with it (sol's final review, F2).
-    const owned = (h: string) =>
-      Object.entries(map).some(([m, v]) => v === h && m !== id) ||
-      !!this.db.prepare("SELECT 1 FROM handles WHERE handle = ? AND (kind <> 'agent' OR model <> ?)").get(h, id) ||
-      !!this.db.prepare('SELECT 1 FROM sessions WHERE handle = ? AND pinned = 1 AND session_id <> ?').get(h, sessionId);
+    const owned = this.ownedElsewhere(normalizeModel(model), sessionId);
     let handle = base;
     for (let n = 2; this.heldByOther(handle, sessionId) || (handle !== base && owned(handle)); n++) handle = numberedHandle(base, n);
     if (handle !== base) {
       this.db.prepare("INSERT OR IGNORE INTO handles (handle, model, kind) VALUES (?, ?, 'agent')").run(handle, normalizeModel(model));
     }
     return handle;
+  }
+
+  /**
+   * Whether a handle is someone else's, online or not, for a numbered one made
+   * up for a session of model `id` (null: none known): another model's mapped
+   * handle (the human may map one to astra-2), a human's, an agent of another
+   * model's, or one set with BOARD_AGENT. Its inbox would come with it (sol's
+   * final review, F2; for a session without a model, sol's verification, R1).
+   */
+  private ownedElsewhere(id: string | null, sessionId: string): (h: string) => boolean {
+    this.syncRoster();
+    const map = this.handleMap.read();
+    return (h) =>
+      Object.entries(map).some(([m, v]) => v === h && m !== id) ||
+      !!this.db.prepare("SELECT 1 FROM handles WHERE handle = ? AND (kind <> 'agent' OR model <> COALESCE(?, ''))").get(h, id) ||
+      !!this.db.prepare('SELECT 1 FROM sessions WHERE handle = ? AND pinned = 1 AND session_id <> ?').get(h, sessionId);
   }
 
   /**
@@ -986,8 +1002,9 @@ export class Board {
    */
   private overrideHeld(sessionId: string, asked: string, model: string | null): { handle: string; pinned: boolean } {
     if (model) return { handle: this.handleForModel(model, sessionId), pinned: false };
+    const owned = this.ownedElsewhere(null, sessionId);
     let handle = asked;
-    for (let n = 2; this.heldByOther(handle, sessionId); n++) handle = numberedHandle(asked, n);
+    for (let n = 2; this.heldByOther(handle, sessionId) || (handle !== asked && owned(handle)); n++) handle = numberedHandle(asked, n);
     return { handle, pinned: true };
   }
 
@@ -1070,13 +1087,6 @@ export class Board {
           pinned ? 1 : 0,
           t, // joined: kept by an existing row (not in the update)
         );
-      // A pinned session back on a handle another live session took meanwhile gives way, as on joining.
-      const back = existing ? this.session(input.sessionId)! : null;
-      if (back?.pinned && this.isLive(back) && this.heldByOther(back.handle, back.session_id)) {
-        const next = this.overrideHeld(back.session_id, back.handle, back.model);
-        this.startInbox(next.handle);
-        this.db.prepare('UPDATE sessions SET handle = ?, pinned = ? WHERE session_id = ?').run(next.handle, next.pinned ? 1 : 0, back.session_id);
-      }
       // A resumed session's handle may have been taken, or a base one freed
       // (argon's review #2), and so may a live one's that registers again: a
       // Claude SessionStart left astra-2 with astra free (sol's allocator review, G1).

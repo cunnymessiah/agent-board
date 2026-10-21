@@ -119,10 +119,17 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
 /**
  * When a tool call last registered each session, in this server. A poll whose
  * listing was asked for before then knows less than the call did: it would
- * mark the calling session idle or gone and give its handle and mentions to an
- * older one (sol's final review, F7).
+ * mark the calling session idle or gone, put its old model back, and give its
+ * handle and mentions to an older one (sol's final review, F7). The poll asks
+ * at each step, as a call may come during any of its awaits (sol's
+ * verification of the fixes, R3).
  */
 const lastCalls = new Map<string, number>();
+
+/** Whether a tool call registered the session at or after `t`. */
+function calledSince(id: string, t: number): boolean {
+  return (lastCalls.get(id) ?? -Infinity) >= t;
+}
 
 /**
  * The board identity behind a tool call's session: its handle, or `viaSubagent`
@@ -309,11 +316,10 @@ export class OpencodeSync {
     if (!(await this.checkWindows())) return;
     this.retireOtherService();
     const polled = Date.now();
-    const [all, active] = await Promise.all([this.api.listSessions(), this.api.activeSessions()]);
+    const [all, listedRunning] = await Promise.all([this.api.listSessions(), this.api.activeSessions()]);
     // A session a tool call registered since the listing was asked for is
     // running and there, whatever the listing says (see lastCalls).
-    const called = [...lastCalls].filter(([, at]) => at >= polled).map(([id]) => id);
-    for (const id of called) active.add(id);
+    const running = (id: string) => listedRunning.has(id) || calledSince(id, polled);
     for (const [id, at] of lastCalls) if (at < polled - 60_000) lastCalls.delete(id);
     const here = all.filter((s) => !s.parentID && s.location && samePath(s.location.directory, this.directory));
     // Oldest activity first, so the most recently used session takes a contested
@@ -327,21 +333,24 @@ export class OpencodeSync {
     // One session failing to register mustn't hold up the others or delivery.
     for (const s of here) {
       try {
-        await this.follow(s, active, byId);
+        await this.follow(s, running, byId, polled);
       } catch (e) {
         this.log(`opencode: following ${s.id} failed: ${(e as Error).message}`);
       }
     }
-    this.markGone(new Set([...byId.keys(), ...called]));
-    await this.deliver(active);
+    this.markGone((id) => byId.has(id) || calledSince(id, polled));
+    await this.deliver(running);
   }
 
-  private async follow(s: OpencodeSession, active: Set<string>, byId: Map<string, OpencodeSession>): Promise<void> {
+  private async follow(s: OpencodeSession, active: (id: string) => boolean, byId: Map<string, OpencodeSession>, polled: number): Promise<void> {
+    // A tool call registered it since the listing: its model and state there are
+    // older than what the call saw, so none of them is applied (R3).
+    if (calledSince(s.id, polled)) return;
     const known = this.board.session(s.id);
     const before = this.seen.get(s.id) ?? { updated: this.startedAt, viewed: this.startedAt };
     const viewed = s.time.viewed ?? 0;
     this.seen.set(s.id, { updated: Math.max(before.updated, s.time.updated), viewed: Math.max(before.viewed, viewed) });
-    const running = active.has(s.id);
+    const running = active(s.id);
     const used = running || s.time.updated > before.updated || viewed > before.viewed;
     // Unknown sessions join once used; a replaced or ended one rejoins only when
     // used again. One that lost its board connection rejoins this one at once,
@@ -350,7 +359,7 @@ export class OpencodeSync {
     if (!used && (!known || known.state === 'offline' || !this.sameService(known))) return;
     const keep = (peerId: string) => {
       const peer = byId.get(peerId);
-      return active.has(peerId) || (!!peer && activity(peer) > activity(s));
+      return active(peerId) || (!!peer && activity(peer) > activity(s));
     };
     let row;
     try {
@@ -387,9 +396,9 @@ export class OpencodeSync {
    * deleted. Only its own: another service's listing doesn't have them at all
    * (astra's project review, F5).
    */
-  private markGone(listed: Set<string>): void {
+  private markGone(listed: (id: string) => boolean): void {
     for (const r of this.board.liveSessions()) {
-      if (r.harness === HARNESS && r.cwd && samePath(r.cwd, this.directory) && this.sameService(r) && !listed.has(r.session_id)) {
+      if (r.harness === HARNESS && r.cwd && samePath(r.cwd, this.directory) && this.sameService(r) && !listed(r.session_id)) {
         this.board.setSessionState(r.session_id, 'offline');
         this.log(`opencode: @${r.handle} session ${r.session_id} is gone; marked offline`);
       }
@@ -399,25 +408,31 @@ export class OpencodeSync {
     for (const key of this.board.metaKeys(CLOSED_PREFIX)) {
       const id = key.slice(CLOSED_PREFIX.length);
       const r = this.board.session(id);
-      if (r && r.cwd && samePath(r.cwd, this.directory) && r.harness_pid === this.api.pid && !listed.has(id)) this.board.setMeta(key, null);
+      if (r && r.cwd && samePath(r.cwd, this.directory) && r.harness_pid === this.api.pid && !listed(id)) this.board.setMeta(key, null);
     }
   }
 
-  private async deliver(active: Set<string>): Promise<void> {
+  private async deliver(active: (id: string) => boolean): Promise<void> {
     if (this.board.paused) return;
     // The newest live session holds each handle's wakes. Only this service's: a
     // server on another service would queue them where the session isn't (sol's review of bbe2cc4, O4).
-    const byHandle = new Map<string, SessionRow>();
-    for (const r of this.board.liveSessions()) {
-      if (r.harness !== HARNESS || !r.cwd || !samePath(r.cwd, this.directory) || !this.sameService(r)) continue;
-      const cur = byHandle.get(r.handle);
-      if (!cur || r.started > cur.started) byHandle.set(r.handle, r);
-    }
-    for (const r of byHandle.values()) {
-      if (!this.board.claimableCount(r.handle)) continue;
+    // Looked up again for each handle, after the last prompt's wait: a tool call
+    // meanwhile may have moved a handle (R3).
+    const holder = (handle: string) => {
+      let out: SessionRow | null = null;
+      for (const r of this.board.liveSessions()) {
+        if (r.handle !== handle || r.harness !== HARNESS || !r.cwd || !samePath(r.cwd, this.directory) || !this.sameService(r)) continue;
+        if (!out || r.started > out.started) out = r;
+      }
+      return out;
+    };
+    const handles = new Set(this.board.liveSessions().filter((r) => r.harness === HARNESS).map((r) => r.handle));
+    for (const handle of handles) {
+      const r = holder(handle);
+      if (!r || !this.board.claimableCount(r.handle)) continue;
       const items = this.board.claimWakes(r.handle, 'opencode');
       if (!items.length) continue;
-      const delivery = active.has(r.session_id) ? 'steer' : 'queue';
+      const delivery = active(r.session_id) ? 'steer' : 'queue';
       try {
         await this.api.prompt(r.session_id, renderWakePrompt(r.handle, items), delivery);
       } catch (e) {

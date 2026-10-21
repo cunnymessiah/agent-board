@@ -628,7 +628,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   if (harness === 'codex' && !env.BOARD_NO_WAKER) {
     const startedAt = Date.now();
     const { DaemonCodexApi, ensureWaker } = await import('../waker/index.ts');
-    const { claimedElsewhere, discoverThread } = await import('./codex-session.ts');
+    const { claimedElsewhere, discover } = await import('./codex-session.ts');
     const { checkWindow, recordWindow, windowClosed } = await import('../adapters/codex-window.ts');
     let attempts = 0;
     let windowLooked = false;
@@ -637,6 +637,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     // verification of a99713e). null when they couldn't be listed.
     let windowsAtStart: StartedProc[] | null | undefined;
     let supervising = false;
+    // A subagent's server (see discover): no thread of its own to find or wait for.
+    let subagents = false;
     const supervise = async () => {
       // One at a time: a slow daemon mustn't overlap two discoveries (opus's final review, F13).
       if (supervising) return;
@@ -663,17 +665,18 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
           await adoptCodexThread(b, hooked.session_id);
           mine = b.session(hooked.session_id);
           debug('linked-hook-session', { thread: hooked.session_id });
-        } else if (!mine && attempts++ < 6) {
+        } else if (!mine && !subagents && attempts++ < 6) {
           const api = new DaemonCodexApi();
           try {
-            const thread = await discoverThread(api, process.cwd(), startedAt, (id) => claimedElsewhere(b, id, process.pid), undefined, undefined, undefined, (id) =>
+            const { thread, subagent } = await discover(api, process.cwd(), startedAt, (id) => claimedElsewhere(b, id, process.pid), undefined, undefined, undefined, (id) =>
               windowClosed(b, id),
             );
+            subagents = subagent;
             if (thread) {
               await adoptCodexThread(b, thread.id, true);
               // So its window is looked for now, while it is surely still there (argon's review, R3).
               mine = identity.sessionId ? b.session(identity.sessionId) : null;
-            } else debug('discover', { found: null, attempt: attempts });
+            } else debug('discover', { found: null, subagent, attempt: attempts });
           } finally {
             api.close();
           }
@@ -681,7 +684,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         // Until we have a thread, show "Codex open, waiting for its first prompt" rather than plain offline.
         // `since` is when we started, not now: a hook that registered our thread
         // during discovery must still count as joining after us (web review R1).
-        b.setStandby(process.pid, identity.sessionId ? null : { harness, harnessPid: process.ppid, cwd: process.cwd(), since: startedAt });
+        // Not a subagent's server: no window, and its entry under the shared daemon
+        // would keep the parent's own server from telling its thread apart (see Board.joinedFor).
+        b.setStandby(process.pid, identity.sessionId || subagents ? null : { harness, harnessPid: process.ppid, cwd: process.cwd(), since: startedAt });
         // The daemon keeps a thread loaded for 30 minutes after its window closes:
         // the window's own process is what says it closed (see adapters/codex-window.ts).
         if (mine && mine.mcp_pid === process.pid) {
