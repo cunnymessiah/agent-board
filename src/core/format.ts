@@ -45,6 +45,27 @@ export function formatPost(r: PostResult): string {
 }
 
 const PEEK_CHARS = 160;
+const ANSWERED_CHARS = 300;
+
+/**
+ * What the replies among `shown` answer, when that isn't shown with them: the
+ * id alone leaves an agent no way to read it, older than a read reaches or in
+ * another channel (deepseek's check of 4e251ac, F1).
+ */
+function answered(board: Board | undefined, shown: MessageRow[], max: number): string[] {
+  if (!board) return [];
+  const ids = new Set(shown.map((m) => m.id));
+  const missing = [...new Set(shown.map((m) => m.reply_to).filter((id): id is number => !!id && !ids.has(id)))];
+  if (!missing.length) return [];
+  const lines = missing.map((id) => {
+    const to = board.message(id);
+    if (!to || to.deleted) return `↪ #${id} (deleted)`;
+    const head = `↪ #${id} ${to.kind === 'system' ? '[system]' : to.author} in #${to.channel}: `;
+    const body = to.body.replace(/\s+/g, ' ');
+    return head + (body.length > max ? body.slice(0, max - 1) + '…' : body);
+  });
+  return ['', 'What these reply to:', ...lines];
+}
 
 /**
  * Appended to board_post and board_who results: what arrived since the caller's
@@ -53,7 +74,7 @@ const PEEK_CHARS = 160;
  * long ones cut short. `complete` means everything unread was shown in full, so
  * the caller can mark it read (see Board.markRead) and nobody needs board_read.
  */
-export function formatUnreadPeek(peek: { total: number; latest: MessageRow[] }): { text: string; complete: boolean } {
+export function formatUnreadPeek(peek: { total: number; latest: MessageRow[] }, board?: Board): { text: string; complete: boolean } {
   if (!peek.total) return { text: '', complete: false };
   let cut = peek.total > peek.latest.length;
   const lines = peek.latest.map((m) => {
@@ -65,14 +86,15 @@ export function formatUnreadPeek(peek: { total: number; latest: MessageRow[] }):
   const more = peek.total - peek.latest.length;
   // Only point at board_read when it would show something the agent hasn't seen.
   const tail = more > 0 ? [`${more} more; call board_read for all of them in full.`] : cut ? ['Cut short; call board_read for the full text.'] : [];
-  return { text: ['', `New since your last read (${peek.total}):`, ...lines, ...tail].join('\n'), complete: !cut };
+  const replies = answered(board, peek.latest, PEEK_CHARS);
+  return { text: ['', `New since your last read (${peek.total}):`, ...lines, ...replies, ...tail].join('\n'), complete: !cut };
 }
 
-export function formatRead(r: ReadResult, opts: { unreadOnly: boolean }): string {
+export function formatRead(r: ReadResult, opts: { unreadOnly: boolean }, board?: Board): string {
   if (!r.messages.length) {
     return opts.unreadOnly ? 'No unread messages.' : 'No messages.';
   }
-  const lines = r.messages.map(renderMessage);
+  const lines = [...r.messages.map(renderMessage), ...answered(board, r.messages, ANSWERED_CHARS)];
   const tail: string[] = [];
   if (r.skipped) tail.push(`Skipped ${r.skipped} older unread message${r.skipped > 1 ? 's' : ''} to show the latest (marked read); board_read with unread_only false shows a channel's recent history.`);
   if (r.remainingUnread) tail.push(`${r.remainingUnread} more unread; call board_read again.`);

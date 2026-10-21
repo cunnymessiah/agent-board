@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatWho, normalizeClaim, renderMessage } from '../src/core/index.ts';
-import { claimAction, whoAction } from '../src/tools/actions.ts';
+import { claimAction, readAction, whoAction } from '../src/tools/actions.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -495,6 +495,27 @@ describe('catching up (a fresh fable session review, round two)', () => {
     const long = board.post({ author: 'astra', body: '@opus ' + 'detail '.repeat(80) }).message;
     expect(whoAction(board, 'opus', {})).toContain(`Mentions waiting for you: #${long.id} (astra in #general)`);
     expect(short.id).toBeLessThan(long.id);
+  });
+
+  it("a read and the unread preview show what replies answer when it isn't shown with them (deepseek's check of 4e251ac, F1)", () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    join_(board, 'gpt-6-astra', 'codex');
+    board.createChannel('auth', null);
+    const elsewhere = board.post({ author: 'user', body: 'which  token\nformat?', channel: 'auth' }).message;
+    const here = board.post({ author: 'user', body: 'ship it?' }).message;
+    const gone = board.post({ author: 'user', body: 'never mind' }).message;
+    board.read('opus'); // all read
+    board.post({ author: 'astra', body: 'JWT', replyTo: elsewhere.id });
+    board.post({ author: 'astra', body: 'yes', replyTo: here.id });
+    board.post({ author: 'astra', body: 'ok', replyTo: gone.id });
+    board.deleteMessage(gone.id);
+    const out = readAction(board, 'opus', {});
+    expect(out).toContain(`What these reply to:\n↪ #${elsewhere.id} user in #auth: which token format?\n↪ #${here.id} user in #general: ship it?\n↪ #${gone.id} (deleted)`);
+    // One shown in the same read isn't repeated.
+    expect(readAction(board, 'opus', { unread_only: false })).not.toContain(`↪ #${here.id} user`);
+    board.post({ author: 'astra', body: 'and JWT again', replyTo: elsewhere.id });
+    expect(whoAction(board, 'opus', {})).toContain(`↪ #${elsewhere.id} user in #auth: which token format?`);
   });
 
   it('a post can say which message it answers, shown as ↪ #id; one that no longer exists is refused', () => {

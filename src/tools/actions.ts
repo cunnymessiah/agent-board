@@ -78,7 +78,7 @@ export const TOOLS = {
 /** What's new since the caller's last read; marked read when it was all shown in full. */
 export function unreadPeek(b: Board, handle: string): string {
   const peek = b.peekUnread(handle);
-  const shown = formatUnreadPeek(peek);
+  const shown = formatUnreadPeek(peek, b);
   if (shown.complete) b.markRead(handle, peek.latest);
   return shown.text;
 }
@@ -133,7 +133,7 @@ export interface ReadArgs {
 
 export function readAction(b: Board, handle: string, args: ReadArgs): string {
   const unreadOnly = args.unread_only ?? true;
-  return formatRead(b.read(handle, { channel: args.channel, unreadOnly, limit: args.limit }), { unreadOnly });
+  return formatRead(b.read(handle, { channel: args.channel, unreadOnly, limit: args.limit }), { unreadOnly }, b);
 }
 
 /** `handle` is the caller's, when known: who answers without one. */
