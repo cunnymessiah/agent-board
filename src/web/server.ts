@@ -429,7 +429,21 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
   }, pollMs);
   tick.unref();
 
-  await new Promise<void>((resolve) => server.listen(opts.port ?? 0, '127.0.0.1', resolve));
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(opts.port ?? 0, '127.0.0.1', () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+  } catch (e) {
+    // A port in use, say: said plainly, not as a stack trace (sonnet's project review #4).
+    clearInterval(tick);
+    board.unregisterProcess();
+    const err = e as NodeJS.ErrnoException;
+    throw new BoardError(err.code === 'EADDRINUSE' ? `Port ${opts.port} is in use; pick another with --port.` : `Can't listen on port ${opts.port}: ${err.message}`);
+  }
   port = (server.address() as { port: number }).port;
   return {
     server,

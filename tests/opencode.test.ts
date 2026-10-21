@@ -159,6 +159,22 @@ describe('OpenCode sync', () => {
     expect(oc.prompts).toHaveLength(1);
   });
 
+  it("doesn't send a timed-out prompt again at once: OpenCode may have taken it (sonnet's project review #5)", async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_1', 'glm-5.3');
+    oc.use('ses_1', 'hi');
+    await sync.tick();
+    oc.promptError = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    board.post({ author: 'user', body: '@glm ping' });
+    await sync.tick();
+    oc.promptError = null;
+    expect(board.claimableCount('glm')).toBe(0);
+    await sync.tick();
+    expect(oc.prompts).toHaveLength(0);
+    // Still unread after the resend wait: sent once more.
+    expect(board.claimableCount('glm', { resendAfterMs: -1 })).toBe(1);
+  });
+
   it('keeps two models in two sessions apart (kimi and glm side by side)', async () => {
     const { board, oc, sync } = setup();
     oc.session('ses_glm', 'glm-5.3');

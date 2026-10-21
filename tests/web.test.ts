@@ -365,6 +365,14 @@ describe('board web files and attachments', () => {
 
   const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest of a png')]);
 
+  it("says so plainly when its port is taken, and leaves no web process registered (sonnet's project review #4)", async () => {
+    const { board, port } = await web();
+    const other = tempBoard().board;
+    await expect(startWeb(other, { port })).rejects.toThrow(`Port ${port} is in use; pick another with --port.`);
+    expect(other.oldCodeProcesses('none matches').filter((p) => p.kind === 'web')).toEqual([]); // every live one is listed
+    expect(board.oldCodeProcesses('none matches').filter((p) => p.kind === 'web')).toHaveLength(1);
+  });
+
   it('serves repo files a message points at, sandboxed, and nothing outside the repo or in .git', async () => {
     const { board, file } = await setup();
     const root = board.room.root;
@@ -382,6 +390,11 @@ describe('board web files and attachments', () => {
     expect((await file('src\\a.ts')).status).toBe(200); // Windows separators
     expect((await file(join(root, 'src', 'a.ts'))).status).toBe(200); // absolute, inside the repo
     expect((await file('shot.png')).headers['content-type']).toBe('image/png');
+    // A name that only starts with dots is inside (sonnet's project review #1).
+    writeFileSync(join(root, '..dots.txt'), 'dots\n');
+    writeFileSync(join(root, 'src', '..notes.md'), 'notes\n');
+    expect((await file('..dots.txt')).status).toBe(200);
+    expect((await file('src/..notes.md')).status).toBe(200);
 
     // Outside the repo is refused whether or not the file exists: no probing the disk.
     expect((await file('../outside.txt')).status).toBe(403);

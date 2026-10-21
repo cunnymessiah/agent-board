@@ -399,6 +399,13 @@ export class OpencodeSync {
       try {
         await this.api.prompt(r.session_id, renderWakePrompt(r.handle, items), delivery);
       } catch (e) {
+        // No answer in time: OpenCode may have taken it. Left claimed, it is sent
+        // once more only if still unread after the resend wait, rather than
+        // again on the next poll (sonnet's project review #5).
+        if ((e as Error).name === 'TimeoutError') {
+          this.log(`opencode: prompt for @${r.handle} timed out; it may have landed, resent later if still unread`);
+          continue;
+        }
         this.board.releaseWakes(r.handle, items);
         this.log(`opencode: prompt for @${r.handle} failed: ${(e as Error).message}`);
         continue;

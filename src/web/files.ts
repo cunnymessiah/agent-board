@@ -31,6 +31,14 @@ export class FileError extends Error {
   }
 }
 
+/**
+ * Whether a path relative to the repo leaves it: `..` as its first part, not a
+ * name that merely starts with dots like `..notes.md` (sonnet's project review #1).
+ */
+function outside(rel: string): boolean {
+  return !rel || isAbsolute(rel) || rel.split(/[\\/]/)[0] === '..';
+}
+
 /** The real path of `path` (relative to the repo, or absolute inside it), or a FileError. */
 export function resolveRepoFile(root: string, path: string): string {
   const p = path.trim().replace(/\\/g, '/');
@@ -39,7 +47,7 @@ export function resolveRepoFile(root: string, path: string): string {
   // Outside the repo as written: refused before touching the disk, so the answer
   // can't tell whether such a file exists (nor reach out to a //host/share path).
   const written = relative(resolve(root), full);
-  if (!written || written.startsWith('..') || isAbsolute(written)) throw new FileError(403, `${path} is outside the repo.`);
+  if (outside(written)) throw new FileError(403, `${path} is outside the repo.`);
   if (!existsSync(full)) throw new FileError(404, `No file ${path}.`);
   // The OS's own spelling of both paths: on Windows that fixes case, 8.3 short
   // names and trailing dots, so .GIT or GIT~1 can't pass for something else.
@@ -48,7 +56,7 @@ export function resolveRepoFile(root: string, path: string): string {
   const rel = relative(base, real);
   // Inside the repo (symlinks resolved), and not git's internals, in any case
   // (astra's files review #3: .GIT/config was served on Windows).
-  if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw new FileError(403, `${path} is outside the repo.`);
+  if (outside(rel)) throw new FileError(403, `${path} is outside the repo.`);
   if (rel.split(/[\\/]/).some((part) => part.toLowerCase() === '.git')) throw new FileError(403, 'Git internals are not shown.');
   if (!statSync(real).isFile()) throw new FileError(400, `${path} is not a file.`);
   return real;

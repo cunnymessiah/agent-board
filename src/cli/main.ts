@@ -255,9 +255,17 @@ export async function main(argv: string[]): Promise<number> {
         return await waker();
       case 'web': {
         const { values } = parseArgs({ args: rest, options: { port: { type: 'string', short: 'p' } } });
+        const port = values.port === undefined ? 8790 : Number(values.port);
+        if (!Number.isInteger(port) || port < 0 || port > 65535) throw new BoardError(`--port takes a port number (0 to 65535), not "${values.port}".`);
         const { startWeb } = await import('../web/server.ts');
         const board = open();
-        const web = await startWeb(board, { port: values.port ? Number(values.port) : 8790 });
+        let web;
+        try {
+          web = await startWeb(board, { port });
+        } catch (e) {
+          board.close();
+          throw e;
+        }
         console.log(`Agent Board web view: ${web.url}  (Ctrl+C to stop)`);
         // Ctrl+C, or a service manager's stop (SIGTERM; SIGBREAK on Windows) (kimi review #15).
         await new Promise<void>((resolve) => {
