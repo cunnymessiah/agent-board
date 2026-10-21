@@ -112,7 +112,7 @@ describe("a thread's Codex window", () => {
 });
 
 describe("a thread begun with /new takes the window of the thread it follows (the user's /new report)", () => {
-  const DAEMON = 6364;
+  const DAEMON = process.pid; // a live process stands in for the daemon
   function threads() {
     const { dir, open } = setup();
     const b = open();
@@ -138,7 +138,7 @@ describe("a thread begun with /new takes the window of the thread it follows (th
     b.close();
   });
 
-  it("records nothing, as before, when it can't tell which window: two of one model open, another model or daemon, a window gone, or one opened as a later thread joined", () => {
+  it("records nothing, as before, when it can't tell which window: two open, another directory or daemon, a window gone, or one opened as a later thread joined", () => {
     const { b, at, thread } = threads();
     const a = { pid: process.pid, started: at - 3600_000 };
     const other = { pid: process.ppid, started: at - 1800_000 };
@@ -147,18 +147,48 @@ describe("a thread begun with /new takes the window of the thread it follows (th
     recordWindow(b, 'th-a', a.started + 700, () => [a, other]);
     recordWindow(b, 'th-b', other.started + 700, () => [a, other]);
     thread('th-new');
-    expect(recordWindow(b, 'th-new', at, () => [a, other])).toBeNull(); // two sol windows open
+    expect(recordWindow(b, 'th-new', at, () => [a, other])).toBeNull(); // two windows open
     expect(b.codexWindow('th-new')).toBeNull();
-    // Only th-a's window still open, but the newcomer is another model, or under another daemon.
+    // Only th-a's window open: a /new there takes it, whichever model it picked.
     thread('th-astra', 'gpt-6-astra');
-    expect(recordWindow(b, 'th-astra', at, () => [a])).toBeNull();
-    thread('th-elsewhere', 'gpt-6.1-sol', DAEMON + 1);
+    expect(recordWindow(b, 'th-astra', at, () => [a])).toBe(process.pid);
+    // But not under another daemon.
+    thread('th-elsewhere', 'gpt-6.1-sol', process.ppid);
     expect(recordWindow(b, 'th-elsewhere', at, () => [a])).toBeNull();
-    // th-b's window is gone; th-a's isn't listed any more either (it closed): nothing to follow.
+    // No window open: nothing to follow.
     expect(recordWindow(b, 'th-new', at, () => [])).toBeNull();
     // A window started as a thread joined at its first prompt isn't taken, nor is the old one followed.
     thread('th-late');
     expect(recordWindow(b, 'th-late', at, () => [a, { pid: 4242, started: at - 500 }], { joinedLater: true })).toBeNull();
+    b.close();
+  });
+
+  it("doesn't guess while another window is open, though only one has a record or the model (sol's review of 8fa1964, F1)", () => {
+    const { b, at, thread } = threads();
+    const a = { pid: process.pid, started: at - 3600_000 };
+    const resumed = { pid: process.ppid, started: at - 600_000 }; // window B, resumed: its record was dropped
+    thread('th-a');
+    recordWindow(b, 'th-a', a.started + 700, () => [a]);
+    thread('th-new'); // /new in B
+    expect(recordWindow(b, 'th-new', at, () => [a, resumed])).toBeNull();
+    // B's thread was astra; a /new there picked sol, A's model.
+    thread('th-b', 'gpt-6-astra');
+    recordWindow(b, 'th-b', resumed.started + 700, () => [a, resumed]);
+    thread('th-new2');
+    expect(recordWindow(b, 'th-new2', at, () => [a, resumed])).toBeNull();
+    b.close();
+  });
+
+  it("doesn't follow a thread of an exited daemon whose pid the current one reuses (sol's review of 8fa1964, F2)", () => {
+    const { dir, open } = setup();
+    const b = open();
+    const at = Date.now();
+    const a = { pid: process.pid, started: at - 3600_000 };
+    // The same daemon pid, two instances of it: the old one exited, the pid was reused.
+    b.registerSession({ sessionId: 'th-old', harness: 'codex', model: 'gpt-6.1-sol', cwd: dir, harnessPid: process.pid, harnessStarted: at - 7200_000, state: 'idle' });
+    recordWindow(b, 'th-old', a.started + 700, () => [a]);
+    b.registerSession({ sessionId: 'th-new', harness: 'codex', model: 'gpt-6.1-sol', cwd: dir, harnessPid: process.pid, harnessStarted: at - 60_000, state: 'idle' });
+    expect(recordWindow(b, 'th-new', at, () => [a])).toBeNull();
     b.close();
   });
 });
