@@ -594,8 +594,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     let windowsAtStart: StartedProc[] | null | undefined;
     const supervise = async () => {
       try {
-        // Once there is a board: a directory without one pays no window listing (fable's project review, F5).
-        const b = await getBoard();
+        // Before the board, which can wait on the client (listRoots): a window closing
+        // meanwhile must still count. A directory with no board pays this one listing
+        // (sol's catch-up review, over fable's project review, F5).
         if (windowsAtStart === undefined) {
           try {
             windowsAtStart = codexWindows();
@@ -603,6 +604,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             windowsAtStart = null;
           }
         }
+        const b = await getBoard();
         let mine = identity.sessionId ? b.session(identity.sessionId) : null;
         // After /new, /clear or a resume the thread appears only at the first
         // prompt, whose hook registers it: link to it once it is provably ours.
