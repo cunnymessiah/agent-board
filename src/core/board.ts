@@ -1383,7 +1383,11 @@ export class Board {
       const add = this.db.prepare(
         'INSERT INTO claims (handle, path, note, since) VALUES (?, ?, ?, ?) ON CONFLICT(handle, path) DO UPDATE SET note = excluded.note',
       );
-      for (const p of want) add.run(handle, p, note, this.now());
+      // One time for the whole claim: listed by time, then path, paths claimed
+      // together keep one order. Per path, a millisecond clock (Linux CI)
+      // listed them in the order given.
+      const t = this.now();
+      for (const p of want) add.run(handle, p, note, t);
       return taken.map((c) => ({ from: c.handle, path: c.path }));
     });
   }

@@ -377,6 +377,12 @@ describe('claims', () => {
     const s = join_(board, 'gpt-6-astra', 'codex');
     board.claim('astra', ['src/waker/**', 'src/core/wake.ts'], 'timeout fix');
     expect(formatWho(board, board.who())).toMatch(/Claims .*\n@astra: src\/core\/wake\.ts, src\/waker\/\*\* - timeout fix \(since /);
+    // Paths claimed together list in one order, whatever the clock's resolution: Ubuntu CI's ticked between them.
+    let t = Date.UTC(2026, 9, 12);
+    const ticking = tempBoard({ now: () => ++t }).board;
+    join_(ticking, 'gpt-6-astra', 'codex');
+    ticking.claim('astra', ['src/waker/**', 'src/core/wake.ts'], 'timeout fix');
+    expect(ticking.claims().map((c) => c.path)).toEqual(['src/core/wake.ts', 'src/waker/**']);
     board.setSessionModel(s, 'gpt-6.1-sol');
     expect(board.claims().map((c) => c.handle)).toEqual(['sol', 'sol']);
     board.setSessionState(s, 'offline');
