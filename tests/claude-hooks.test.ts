@@ -494,15 +494,27 @@ describe("one Claude process, one conversation (opus's final review, F5)", () =>
 
 describe('a Claude session used again without SessionStart', () => {
   it("restarts before its handle is settled, so it never shares one taken meanwhile (argon's review of 3bbbcc6, F1)", () => {
-    const { dir, env, board, start } = setup();
+    const { dir, env, other, board, start } = setup();
     start('c1');
     sessionEnd({ session_id: 'c1', cwd: dir }, env);
-    start('c2'); // takes @opus while c1 is away
+    start('c2', undefined, other); // another window takes @opus while c1 is away
     promptSubmit({ session_id: 'c1', cwd: dir, prompt: 'back again' }, env);
     withBoard(board, (b) => {
       expect(b.session('c2')!.handle).toBe('opus');
       expect(b.session('c1')).toMatchObject({ handle: 'opus-2', state: 'working' });
       expect(b.isLive(b.session('c1')!)).toBe(true);
+    });
+  });
+
+  it("ends the conversation its Claude process ran meanwhile, as SessionStart does (argon's review of afcd135..e642aa4, R5)", () => {
+    const { dir, env, board, start } = setup();
+    start('c1');
+    sessionEnd({ session_id: 'c1', cwd: dir }, env);
+    start('c2'); // the same Claude process, another conversation
+    promptSubmit({ session_id: 'c1', cwd: dir, prompt: 'back again' }, env); // /resume c1 there, no SessionStart seen
+    withBoard(board, (b) => {
+      expect(b.session('c2')!.state).toBe('offline');
+      expect(b.session('c1')).toMatchObject({ handle: 'opus', state: 'working' });
     });
   });
 });

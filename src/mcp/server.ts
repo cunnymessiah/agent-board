@@ -300,7 +300,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const sessionId = opencodeSessionOf(extra);
     const api = sessionId ? opencodeApi() : null;
     if (!sessionId || !api) return null;
-    const who = await identifyCall(b, api, sessionId);
+    const who = await identifyCall(b, api, sessionId, process.pid, env.BOARD_AGENT || null);
     if (who?.viaSubagent) return who; // refused by the caller; nothing changes for it
     if (who && b.session(identity.provisionalId)) {
       b.deleteSession(identity.provisionalId);
@@ -734,7 +734,13 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       try {
         const b = board ?? (await getBoard());
         const cur = identity.sessionId ? b.session(identity.sessionId) : null;
-        if (cur && cur.session_id !== identity.provisionalId && b.isLive(cur)) return;
+        if (cur && cur.session_id !== identity.provisionalId && b.isLive(cur)) {
+          // One that gave way while another window held the override takes it once
+          // that one has gone (argon's review of afcd135..e642aa4, R2).
+          const want = env.BOARD_AGENT?.toLowerCase();
+          if (want && cur.handle !== want && !b.liveSessions().some((s) => s.handle === want)) b.takeHandle(cur.session_id, want);
+          return;
+        }
         if (!linkHookSession(b) || identity.sessionId === identity.provisionalId) return;
         if (env.BOARD_AGENT) b.takeHandle(identity.sessionId!, env.BOARD_AGENT);
         debug('linked-override', { session: identity.sessionId });

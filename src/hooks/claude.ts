@@ -93,6 +93,23 @@ function unregisteredKey(sessionId: string): string {
  * without a model after --resume, or hooks installed mid-session). Null when the
  * model can't be determined yet.
  */
+/**
+ * One Claude process runs one conversation at a time: one it ran before (/resume
+ * of another session, a /clear, with no SessionEnd for it) has ended, and would
+ * otherwise hold the handle, and the board server's pid match, for a
+ * conversation nobody is in (opus's final review, F5). Whichever hook registers
+ * the new one, or brings it back (argon's review of afcd135..e642aa4, R5).
+ */
+function endEarlierConversations(board: Board, sessionId: string, harness: { pid: number; started?: number | null } | null): void {
+  if (!harness) return;
+  const proc = procOf(harness.pid, harness.started ?? null);
+  for (const o of board.liveSessions()) {
+    if (o.session_id === sessionId || o.harness !== HARNESS || o.harness_pid !== harness.pid) continue;
+    if (proc && o.harness_proc && o.harness_proc !== proc) continue; // an earlier process that had the pid
+    board.setSessionState(o.session_id, 'offline');
+  }
+}
+
 function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.ProcessEnv, state: string | null): SessionRow | null {
   if (!input.session_id) return null;
   const existing = board.session(input.session_id);
@@ -106,6 +123,7 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
   if (existing && state !== null && back) {
     const harness = claudeProc(env);
     return board.tx(() => {
+      endEarlierConversations(board, existing.session_id, harness);
       board.restartSession(existing.session_id, harness?.pid ?? null, harness?.started ?? null);
       board.setSessionState(existing.session_id, state);
       board.settleHandle(existing.session_id);
@@ -130,6 +148,7 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
     // learn the model after Stop has already run (sol's review of b10b59c, R1).
     const initial = state ?? board.getMeta(key) ?? 'idle';
     board.setMeta(key, null);
+    endEarlierConversations(board, input.session_id!, harness);
     return board.registerSession({
       sessionId: input.session_id!,
       harness: HARNESS,
@@ -215,18 +234,7 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
     }
     const harness = claudeProc(env);
     const s = board.tx(() => {
-      // One Claude process runs one conversation at a time: one it ran before
-      // (/resume of another session, with no SessionEnd for it) has ended, and
-      // would otherwise hold the handle, and the board server's pid match, for a
-      // conversation nobody is in (opus's final review, F5).
-      if (harness) {
-        const proc = procOf(harness.pid, harness.started ?? null);
-        for (const o of board.liveSessions()) {
-          if (o.session_id === input.session_id || o.harness !== HARNESS || o.harness_pid !== harness.pid) continue;
-          if (proc && o.harness_proc && o.harness_proc !== proc) continue; // an earlier process that had the pid
-          board.setSessionState(o.session_id, 'offline');
-        }
-      }
+      endEarlierConversations(board, input.session_id!, harness);
       return board.registerSession({
       sessionId: input.session_id!,
       harness: HARNESS,
@@ -318,7 +326,7 @@ export function modelSwitch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
   try {
     const s = sessionOf(board, input);
     if (!s) return sessionStart({ ...input, model: input.to_model }, env);
-    if (env.BOARD_AGENT) board.pinHandle(s.session_id, env.BOARD_AGENT);
+    if (env.BOARD_AGENT) board.takeHandle(s.session_id, env.BOARD_AGENT);
     const r = board.setSessionModel(s.session_id, input.to_model);
     if (!r.previous) return ok();
     return ok(context('PostModelSwitch', `Agent Board: you are now @${r.handle} (was @${r.previous}); your unread mentions moved with you.`));

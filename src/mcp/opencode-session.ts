@@ -34,6 +34,11 @@ export interface RegisterOptions {
    * an inbox (web review OpenCode #2).
    */
   keep: (peerId: string) => boolean;
+  /**
+   * The BOARD_AGENT handle the session is about to take: quiet peers holding it
+   * are replaced too, as for its model's handle (argon's review of afcd135..e642aa4, R3).
+   */
+  override?: string | null;
 }
 
 /**
@@ -95,6 +100,7 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
       // it joins again, switched to that model, or was left numbered (glm-2) while
       // a peer ran beside it and has since gone quiet (argon's review #3).
       retirePeers(board, s.id, board.handleMap.handleFor(model), existing.cwd, keep);
+      if (o.override) retirePeers(board, s.id, o.override.toLowerCase(), existing.cwd, keep);
       board.setSessionModel(s.id, model);
       if (!board.isLive(existing) || existing.harness_pid !== o.servicePid) {
         // Joining again (used after being replaced, or under a new board
@@ -112,6 +118,7 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
     }
     const cwd = s.location?.directory ?? null;
     retirePeers(board, s.id, board.handleMap.handleFor(model), cwd, keep);
+    if (o.override) retirePeers(board, s.id, o.override.toLowerCase(), cwd, keep);
     return board.registerSession({ sessionId: s.id, harness: HARNESS, model, cwd, harnessPid: o.servicePid, mcpPid: o.mcpPid, state: o.state, provider });
   });
 }
@@ -125,6 +132,13 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
  * verification of the fixes, R3).
  */
 const lastCalls = new Map<string, number>();
+
+/**
+ * When a tool call last took each session offline (replaced it), in this
+ * server: a poll whose listing is older would bring it back (argon's review of
+ * afcd135..e642aa4, R4).
+ */
+const lastRetired = new Map<string, number>();
 
 /** Whether a tool call registered the session at or after `t`. */
 function calledSince(id: string, t: number): boolean {
@@ -141,6 +155,7 @@ export async function identifyCall(
   api: OpencodeApi,
   sessionId: string,
   mcpPid: number = process.pid,
+  override: string | null = null,
 ): Promise<{ handle: string; viaSubagent: boolean } | null> {
   const s = await api.getSession(sessionId);
   if (!s) return null;
@@ -149,8 +164,11 @@ export async function identifyCall(
   // claims (astra's project review).
   if (s.parentID) return { handle: '', viaSubagent: true };
   const running = await api.activeSessions();
-  lastCalls.set(sessionId, Date.now());
-  const row = registerOpencodeSession(board, s, { servicePid: api.pid, mcpPid, state: 'working', keep: (id) => running.has(id) });
+  const now = Date.now();
+  lastCalls.set(sessionId, now);
+  const live = board.liveSessions().filter((r) => r.harness === HARNESS && r.session_id !== sessionId);
+  const row = registerOpencodeSession(board, s, { servicePid: api.pid, mcpPid, state: 'working', keep: (id) => running.has(id), override });
+  for (const r of live) if (board.session(r.session_id)?.state === 'offline') lastRetired.set(r.session_id, now);
   return row ? { handle: row.handle, viaSubagent: false } : null;
 }
 
@@ -320,7 +338,7 @@ export class OpencodeSync {
     // A session a tool call registered since the listing was asked for is
     // running and there, whatever the listing says (see lastCalls).
     const running = (id: string) => listedRunning.has(id) || calledSince(id, polled);
-    for (const [id, at] of lastCalls) if (at < polled - 60_000) lastCalls.delete(id);
+    for (const calls of [lastCalls, lastRetired]) for (const [id, at] of calls) if (at < polled - 60_000) calls.delete(id);
     const here = all.filter((s) => !s.parentID && s.location && samePath(s.location.directory, this.directory));
     // Oldest activity first, so the most recently used session takes a contested
     // handle whatever order the API lists them in.
@@ -350,6 +368,10 @@ export class OpencodeSync {
     const before = this.seen.get(s.id) ?? { updated: this.startedAt, viewed: this.startedAt };
     const viewed = s.time.viewed ?? 0;
     this.seen.set(s.id, { updated: Math.max(before.updated, s.time.updated), viewed: Math.max(before.viewed, viewed) });
+    // Nor is one a call replaced since brought back by it: the use the listing
+    // shows came before that call, so it is seen, and only a later use counts
+    // (argon's review of afcd135..e642aa4, R4).
+    if ((lastRetired.get(s.id) ?? -Infinity) >= polled) return;
     const running = active(s.id);
     const used = running || s.time.updated > before.updated || viewed > before.viewed;
     // Unknown sessions join once used; a replaced or ended one rejoins only when

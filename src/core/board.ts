@@ -982,13 +982,15 @@ export class Board {
    * handle (the human may map one to astra-2), a human's, an agent of another
    * model's, or one set with BOARD_AGENT. Its inbox would come with it (sol's
    * final review, F2; for a session without a model, sol's verification, R1).
+   * A row without a model (a BOARD_AGENT one's) is no model's to reuse, nor a
+   * row with one a session without a model's (argon's review of afcd135..e642aa4, R1).
    */
   private ownedElsewhere(id: string | null, sessionId: string): (h: string) => boolean {
     this.syncRoster();
     const map = this.handleMap.read();
     return (h) =>
       Object.entries(map).some(([m, v]) => v === h && m !== id) ||
-      !!this.db.prepare("SELECT 1 FROM handles WHERE handle = ? AND (kind <> 'agent' OR model <> COALESCE(?, ''))").get(h, id) ||
+      !!this.db.prepare("SELECT 1 FROM handles WHERE handle = ? AND (kind <> 'agent' OR COALESCE(model, '') <> COALESCE(?, ''))").get(h, id) ||
       !!this.db.prepare('SELECT 1 FROM sessions WHERE handle = ? AND pinned = 1 AND session_id <> ?').get(h, sessionId);
   }
 
@@ -1026,7 +1028,9 @@ export class Board {
   }): SessionRow {
     return this.tx(() => {
       const existing = this.session(input.sessionId);
-      if (existing && input.handle) this.pinHandle(input.sessionId, input.handle);
+      // Its BOARD_AGENT, once no other live session holds it: also one that gave
+      // way to another window, or ran without it before (argon's review of afcd135..e642aa4, R2).
+      if (existing && input.handle) this.takeHandle(input.sessionId, input.handle);
       if (existing && input.model && !input.handle) {
         this.setSessionModel(input.sessionId, input.model);
       }

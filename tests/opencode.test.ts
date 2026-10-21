@@ -379,6 +379,34 @@ describe('OpenCode sync', () => {
   });
 });
 
+describe("OpenCode under BOARD_AGENT (argon's review of afcd135..e642aa4, R3)", () => {
+  it('a new session taking the override replaces a quiet one holding it, as for its model handle', async () => {
+    const { board, oc } = setup();
+    oc.session('ses_1', 'glm-5.3');
+    oc.session('ses_2', 'glm-5.3');
+    await identifyCall(board, oc, 'ses_1', process.pid, 'reviewer');
+    expect(board.takeHandle('ses_1', 'reviewer')).toBe(true); // as the board server does for the call
+    board.setSessionState('ses_1', 'idle');
+    oc.running.add('ses_2');
+    await identifyCall(board, oc, 'ses_2', process.pid, 'reviewer');
+    expect(board.session('ses_1')!.state).toBe('offline');
+    expect(board.takeHandle('ses_2', 'reviewer')).toBe(true);
+  });
+
+  it('but not a running one', async () => {
+    const { board, oc } = setup();
+    oc.session('ses_1', 'glm-5.3');
+    oc.session('ses_2', 'glm-5.3');
+    await identifyCall(board, oc, 'ses_1', process.pid, 'reviewer');
+    board.takeHandle('ses_1', 'reviewer');
+    oc.running.add('ses_1');
+    oc.running.add('ses_2');
+    await identifyCall(board, oc, 'ses_2', process.pid, 'reviewer');
+    expect(board.session('ses_1')).toMatchObject({ handle: 'reviewer', state: 'working' });
+    expect(board.takeHandle('ses_2', 'reviewer')).toBe(false);
+  });
+});
+
 describe("a poll older than a tool call (sol's final review, F7)", () => {
   it("doesn't retire the session that called meanwhile, nor wake an older one for it", async () => {
     const { board, oc, sync } = setup();
@@ -407,8 +435,17 @@ describe("a poll older than a tool call (sol's final review, F7)", () => {
     release();
     await polling;
     expect([board.session('ses_b')!.handle, board.session('ses_b')!.state]).toEqual(['glm', 'working']);
-    expect(board.session('ses_a')!.handle).toBe('glm-2'); // used too, so back beside it
+    // Replaced by B's call, which came after A's last use: this poll's listing
+    // doesn't bring it back, nor does the next (argon's review of afcd135..e642aa4, R4).
+    expect(board.session('ses_a')!.state).toBe('offline');
     expect(oc.prompts.map((p) => [p.id, p.delivery])).toEqual([['ses_b', 'steer']]);
+    oc.listSessions = list;
+    await sync.tick();
+    expect(board.session('ses_a')!.state).toBe('offline');
+    // Used again: back, beside B.
+    oc.use('ses_a');
+    await sync.tick();
+    expect(board.session('ses_a')).toMatchObject({ handle: 'glm-2', state: 'idle' });
   });
 
   it("nor when the call comes later in the poll, while it reads another session's messages (sol's verification of the fixes, R3)", async () => {

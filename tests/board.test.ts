@@ -893,6 +893,16 @@ describe('numbered handles stay valid and nobody else\'s (sol\'s final review, F
     expect(board.mentionsPending('astra-2')).toBe(1);
   });
 
+  it("skips a handle a BOARD_AGENT session without a model had, whose mentions wait (argon's review of afcd135..e642aa4, R1)", () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'p', harness: 'claude-code', handle: 'astra-2', mcpPid: process.pid, state: 'idle' });
+    board.post({ author: 'user', body: '@astra-2 for the reviewer' });
+    board.deleteSession('p'); // a board server's own session, dropped once its real one turned up
+    board.registerSession({ sessionId: 'a1', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    expect(board.registerSession({ sessionId: 'a2', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' }).handle).toBe('astra-3');
+    expect(board.mentionsPending('astra-2')).toBe(1);
+  });
+
   it("skips them for a BOARD_AGENT session without a model too (sol's verification of the fixes, R1)", () => {
     const { board } = tempBoard();
     board.renameModelHandle('other-model', 'reviewer-2');
@@ -915,6 +925,20 @@ describe("one BOARD_AGENT in two windows (sol's and opus's final reviews, F3 and
     // Once the first is gone, the override is free again for the next one.
     board.setSessionState('w1', 'offline');
     expect(board.takeHandle('w2', 'reviewer')).toBe(true);
+  });
+
+  it("one that gave way takes its BOARD_AGENT when registered again once it is free, as does one that ran without it (argon's review of afcd135..e642aa4, R2)", () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'w1', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' });
+    expect(board.registerSession({ sessionId: 'w2', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' }).handle).toBe('opus');
+    // Held still: it stays where it is.
+    expect(board.registerSession({ sessionId: 'w2', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' }).handle).toBe('opus');
+    board.setSessionState('w1', 'offline');
+    expect(board.registerSession({ sessionId: 'w2', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' })).toMatchObject({ handle: 'reviewer', pinned: 1 });
+    // A session that ran without the override, resumed with it.
+    board.registerSession({ sessionId: 's', harness: 'claude-code', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.setSessionState('s', 'offline');
+    expect(board.registerSession({ sessionId: 's', harness: 'claude-code', handle: 'analyst', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' })).toMatchObject({ handle: 'analyst', pinned: 1 });
   });
 
   it('a pinned session back on a handle another live session took meanwhile gives way', () => {
