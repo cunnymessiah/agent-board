@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService } from '../adapters/opencode-client.ts';
-import { Board, BoardError, RECONCILE_LOCK, ancestors, checkModelId, pidAlive, reconcileRooms, resolveRoom, startupCode } from '../core/index.ts';
+import { Board, BoardError, RECONCILE_LOCK, type StartedProc, ancestors, checkModelId, codexWindows, pidAlive, reconcileRooms, resolveRoom, startupCode } from '../core/index.ts';
 import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
@@ -506,8 +506,19 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const { checkWindow, recordWindow, windowClosed } = await import('../adapters/codex-window.ts');
     let attempts = 0;
     let windowLooked = false;
+    // The Codex windows open as this server started, which is when /new began its
+    // thread: one that closes before the thread is identified still counts (sol's
+    // verification of a99713e). null when they couldn't be listed.
+    let windowsAtStart: StartedProc[] | null | undefined;
     const supervise = async () => {
       try {
+        if (windowsAtStart === undefined) {
+          try {
+            windowsAtStart = codexWindows();
+          } catch {
+            windowsAtStart = null;
+          }
+        }
         const b = await getBoard();
         let mine = identity.sessionId ? b.session(identity.sessionId) : null;
         // After /new, /clear or a resume the thread appears only at the first
@@ -545,7 +556,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             // its window just before us; one joined later (after /new) doesn't (sonnet
             // review), but may follow a thread in its window (the user's /new report).
             const joinedLater = discovered?.id !== mine.session_id;
-            debug('window', { thread: mine.session_id, pid: recordWindow(b, mine.session_id, startedAt, undefined, { joinedLater }) });
+            debug('window', { thread: mine.session_id, pid: recordWindow(b, mine.session_id, startedAt, undefined, { joinedLater, windowsAtStart }) });
           } else if (mine.state !== 'offline' && checkWindow(b, mine.session_id)) {
             b.setSessionState(mine.session_id, 'offline');
             debug('window-closed', { thread: mine.session_id });

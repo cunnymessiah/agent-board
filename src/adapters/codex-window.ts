@@ -26,8 +26,9 @@ const SAME_START_MS = 2000;
  * the moments before this board server, if it found its thread as it started (a
  * fresh launch or a resume; not `joinedLater`, at a first prompt, when a window
  * opened meanwhile isn't its own). With no window started near this server, the
- * thread was begun with /new in an open window: the only one open, when that is
- * certain (followedWindow). A recorded window still open is
+ * thread was begun with /new in an open window: the only one open, then
+ * (`windowsAtStart`, the list as the server started; the list now if not given)
+ * and now, when that is certain (followedWindow). A recorded window still open is
  * kept: a replaced board server finds none near its own start (sonnet review),
  * but only while its pid is still that window, not a process that reused it
  * (sol's review, R2). Returns the recorded pid, or null.
@@ -37,7 +38,7 @@ export function recordWindow(
   threadId: string,
   serverStarted: number,
   windows: () => StartedProc[] = codexWindows,
-  opts: { joinedLater?: boolean } = {},
+  opts: { joinedLater?: boolean; windowsAtStart?: StartedProc[] | null } = {},
 ): number | null {
   const known = board.codexWindow(threadId);
   const open = known && !board.codexWindowClosed(threadId) ? known : null;
@@ -51,7 +52,8 @@ export function recordWindow(
   const found = list.filter((w) => w.started <= serverStarted + 1000 && w.started >= serverStarted - WINDOW_LEAD_MS);
   // No window started with this server: a thread begun with /new in a window
   // already open, which is the window of the thread it follows.
-  const window = found.length === 0 ? followedWindow(board, threadId, list) : found.length === 1 && !opts.joinedLater ? found[0] : null;
+  const atStart = opts.windowsAtStart === undefined ? list : opts.windowsAtStart;
+  const window = found.length === 0 ? followedWindow(board, threadId, list, atStart) : found.length === 1 && !opts.joinedLater ? found[0] : null;
   if (!window) {
     board.setMeta(codexWindowKey(threadId), null);
     return null;
@@ -65,12 +67,16 @@ export function recordWindow(
  * window open, recorded for another thread of this directory under this same
  * daemon. With two windows open it can't be told which the /new was typed in,
  * whatever their records or models say (a window resumed has none yet; a /new
- * may pick another model): none, as before (sol's review of 8fa1964, F1).
+ * may pick another model): none, as before (sol's review of 8fa1964, F1). The
+ * only one both now and when the thread's board server started (`atStart`, when
+ * /new began it; null if unknown): one closing before the thread was identified
+ * leaves another as the only one, but not the origin (sol's verification of a99713e).
  */
-function followedWindow(board: Board, threadId: string, list: StartedProc[]): StartedProc | null {
+function followedWindow(board: Board, threadId: string, list: StartedProc[], atStart: StartedProc[] | null): StartedProc | null {
   const me = board.session(threadId);
-  if (list.length !== 1 || !me?.cwd) return null;
+  if (list.length !== 1 || atStart?.length !== 1 || !me?.cwd) return null;
   const only = list[0];
+  if (only.pid !== atStart[0].pid || Math.abs(only.started - atStart[0].started) > SAME_START_MS) return null;
   for (const key of board.metaKeys('codex-window:')) {
     const id = key.slice('codex-window:'.length);
     if (id === threadId) continue;

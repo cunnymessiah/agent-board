@@ -179,6 +179,22 @@ describe("a thread begun with /new takes the window of the thread it follows (th
     b.close();
   });
 
+  it("doesn't take the window left when the /new one closed before the thread was identified (sol's verification of a99713e)", () => {
+    const { b, at, thread } = threads();
+    const a = { pid: process.pid, started: at - 3600_000 };
+    const gone = { pid: process.ppid, started: at - 1800_000 }; // window B, where the /new was typed
+    thread('th-a');
+    recordWindow(b, 'th-a', a.started + 700, () => [a]);
+    thread('th-new');
+    // Two windows as its server started; B closed before the first-prompt thread was linked.
+    expect(recordWindow(b, 'th-new', at + 60_000, () => [a], { joinedLater: true, windowsAtStart: [a, gone] })).toBeNull();
+    // Unknown at the start: no guess either.
+    expect(recordWindow(b, 'th-new', at + 60_000, () => [a], { joinedLater: true, windowsAtStart: null })).toBeNull();
+    // The only window then and now: taken.
+    expect(recordWindow(b, 'th-new', at + 60_000, () => [a], { joinedLater: true, windowsAtStart: [a] })).toBe(process.pid);
+    b.close();
+  });
+
   it("doesn't follow a thread of an exited daemon whose pid the current one reuses (sol's review of 8fa1964, F2)", () => {
     const { dir, open } = setup();
     const b = open();
