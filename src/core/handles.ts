@@ -72,6 +72,16 @@ export function deriveHandle(model: string): string {
   return RESERVED.has(handle) ? `${handle}-agent` : handle;
 }
 
+/**
+ * `base` numbered (`astra-2`), shortened to leave room for the number: a
+ * handle is at most 32 characters, and the mention parser reads no further, so
+ * `<32 characters>-2` was read as a mention of the first session (sol's final review, F1).
+ */
+export function numberedHandle(base: string, n: number, sep = '-'): string {
+  const suffix = `${sep}${n}`;
+  return base.slice(0, 32 - suffix.length).replace(/[-_]+$/, '') + suffix;
+}
+
 /** The derived handle plus the model's tier words: "glm-5.3-flash" -> "glm-flash". Null without tier words. */
 function tierHandle(model: string): string | null {
   const tiers = normalizeModel(model).split(/[-_.\s]+/).filter((s) => GENERIC.has(s));
@@ -160,7 +170,7 @@ export class HandleMap {
     const taken = new Set(Object.values(map));
     const base = deriveHandle(id);
     let handle = [DEFAULT_HANDLES[id], base, tierHandle(id)].find((h) => h && !taken.has(h)) ?? base;
-    for (let n = 2; taken.has(handle); n++) handle = `${base}${n}`;
+    for (let n = 2; taken.has(handle); n++) handle = numberedHandle(base, n, '');
     map[id] = handle;
     this.write(map);
     return handle;

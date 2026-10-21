@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BoardError } from './errors.ts';
-import { HANDLE_RE, HandleMap, RESERVED, normalizeModel } from './handles.ts';
+import { HANDLE_RE, HandleMap, RESERVED, normalizeModel, numberedHandle } from './handles.ts';
 import { parseMentions } from './mentions.ts';
 import { harnessName } from './profile.ts';
 import type { MessageRow } from './render.ts';
@@ -268,7 +268,10 @@ export function procOf(pid: number | null | undefined, started?: number | null):
  * stripping any suffix took that for a handle set by hand (sol's allocator review, G2).
  */
 function ofMappedHandle(handle: string, mapped: string): boolean {
-  return handle === mapped || (handle.startsWith(`${mapped}-`) && /^\d+$/.test(handle.slice(mapped.length + 1)));
+  if (handle === mapped) return true;
+  // Numbered handles of a long one are shortened to fit (see numberedHandle).
+  const n = /-(\d+)$/.exec(handle);
+  return !!n && numberedHandle(mapped, Number(n[1])) === handle;
 }
 
 /** The process instance a standby entry was written by; undefined for one written before they were kept. */
@@ -932,12 +935,35 @@ export class Board {
   private handleForModel(model: string, sessionId: string): string {
     const base = this.handleMap.handleFor(model);
     this.syncRoster();
+    const id = normalizeModel(model);
+    const map = this.handleMap.read();
+    // A numbered handle is never one that is someone else's, online or not:
+    // another model's mapped handle (the human may map one to astra-2), a
+    // human's, or one set with BOARD_AGENT. Its inbox would come with it (sol's final review, F2).
+    const owned = (h: string) =>
+      Object.entries(map).some(([m, v]) => v === h && m !== id) ||
+      !!this.db.prepare("SELECT 1 FROM handles WHERE handle = ? AND (kind <> 'agent' OR model <> ?)").get(h, id) ||
+      !!this.db.prepare('SELECT 1 FROM sessions WHERE handle = ? AND pinned = 1 AND session_id <> ?').get(h, sessionId);
     let handle = base;
-    for (let n = 2; this.heldByOther(handle, sessionId); n++) handle = `${base}-${n}`;
+    for (let n = 2; this.heldByOther(handle, sessionId) || (handle !== base && owned(handle)); n++) handle = numberedHandle(base, n);
     if (handle !== base) {
       this.db.prepare("INSERT OR IGNORE INTO handles (handle, model, kind) VALUES (?, ?, 'agent')").run(handle, normalizeModel(model));
     }
     return handle;
+  }
+
+  /**
+   * The handle for a session asking for `asked` (BOARD_AGENT) while another live
+   * session holds it, as when two windows inherit one BOARD_AGENT: never two
+   * live sessions on one inbox. As takeHandle, its model's handle instead
+   * (unpinned, so it settles like any other), or without a model a numbered one
+   * of it (sol's and opus's final reviews, F3 and F4).
+   */
+  private overrideHeld(sessionId: string, asked: string, model: string | null): { handle: string; pinned: boolean } {
+    if (model) return { handle: this.handleForModel(model, sessionId), pinned: false };
+    let handle = asked;
+    for (let n = 2; this.heldByOther(handle, sessionId); n++) handle = numberedHandle(asked, n);
+    return { handle, pinned: true };
   }
 
   /**
@@ -964,18 +990,20 @@ export class Board {
         this.setSessionModel(input.sessionId, input.model);
       }
       let handle = existing?.handle;
+      let pinned = !!input.handle;
       if (!existing) {
-        if (input.handle) {
-          handle = input.handle.toLowerCase();
-          if (!HANDLE_RE.test(handle) || RESERVED.has(handle)) throw new BoardError(`"${input.handle}" can't be used as an agent handle.`);
-          this.db
-            .prepare("INSERT OR IGNORE INTO handles (handle, model, kind) VALUES (?, ?, 'agent')")
-            .run(handle, input.model ? normalizeModel(input.model) : null);
+        const asked = input.handle?.toLowerCase();
+        if (asked && (!HANDLE_RE.test(asked) || RESERVED.has(asked))) throw new BoardError(`"${input.handle}" can't be used as an agent handle.`);
+        if (asked && this.heldByOther(asked, input.sessionId)) {
+          ({ handle, pinned } = this.overrideHeld(input.sessionId, asked, input.model ?? null));
+        } else if (asked) {
+          handle = asked;
         } else if (input.model) {
           handle = this.handleForModel(input.model, input.sessionId);
         } else {
           throw new BoardError('A session needs a model or a handle.');
         }
+        if (pinned) this.db.prepare("INSERT OR IGNORE INTO handles (handle, model, kind) VALUES (?, ?, 'agent')").run(handle!, input.model ? normalizeModel(input.model) : null);
         this.startInbox(handle!);
       }
       const t = this.now();
@@ -1014,9 +1042,16 @@ export class Board {
           procOf(input.harnessPid, input.harnessStarted),
           keepMcp ? (existing!.mcp_proc ?? null) : procOf(input.mcpPid),
           // Only a new session's: an existing one keeps what it was given (see setSessionModel).
-          input.handle ? 1 : 0,
+          pinned ? 1 : 0,
           t, // joined: kept by an existing row (not in the update)
         );
+      // A pinned session back on a handle another live session took meanwhile gives way, as on joining.
+      const back = existing ? this.session(input.sessionId)! : null;
+      if (back?.pinned && this.isLive(back) && this.heldByOther(back.handle, back.session_id)) {
+        const next = this.overrideHeld(back.session_id, back.handle, back.model);
+        this.startInbox(next.handle);
+        this.db.prepare('UPDATE sessions SET handle = ?, pinned = ? WHERE session_id = ?').run(next.handle, next.pinned ? 1 : 0, back.session_id);
+      }
       // A resumed session's handle may have been taken, or a base one freed
       // (argon's review #2), and so may a live one's that registers again: a
       // Claude SessionStart left astra-2 with astra free (sol's allocator review, G1).

@@ -781,6 +781,68 @@ describe('kimi review fixes', () => {
   });
 });
 
+describe('numbered handles stay valid and nobody else\'s (sol\'s final review, F1 and F2)', () => {
+  it('numbers a 32-character handle within 32 characters, and a mention of it wakes that session only', () => {
+    const { board } = tempBoard();
+    const long = 'a'.repeat(32);
+    board.renameModelHandle('gpt-6-astra', long);
+    board.registerSession({ sessionId: 'one', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    const two = board.registerSession({ sessionId: 'two', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' }).handle;
+    expect(two).toBe(`${'a'.repeat(30)}-2`);
+    board.post({ author: 'user', body: `@${two} for the second` });
+    expect(board.mentionsPending(two)).toBe(1);
+    expect(board.mentionsPending(long)).toBe(0);
+    // Still the model's numbered handle: it moves to the model's own once that is free.
+    board.setSessionState('one', 'offline');
+    expect(board.settleHandle('two')).toBe(long);
+  });
+
+  it('gives a model whose derived handle is taken a valid numbered one', () => {
+    const { board } = tempBoard();
+    const word = 'b'.repeat(40);
+    expect(board.handleMap.handleFor(`x-${word}`)).toBe('b'.repeat(32));
+    expect(board.handleMap.handleFor(`y-${word}`)).toBe(`${'b'.repeat(31)}2`);
+  });
+
+  it("skips another model's mapped handle, offline or not, and a BOARD_AGENT one", () => {
+    const { board } = tempBoard();
+    board.renameModelHandle('other-model', 'astra-2');
+    board.post({ author: 'user', body: '@astra-2 private backlog for other-model' });
+    board.registerSession({ sessionId: 'p', harness: 'claude-code', handle: 'astra-3', mcpPid: process.pid, state: 'idle' });
+    board.setSessionState('p', 'offline');
+    board.registerSession({ sessionId: 'a1', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    const second = board.registerSession({ sessionId: 'a2', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    expect(second.handle).toBe('astra-4');
+    expect(board.mentionsPending('astra-2')).toBe(1);
+  });
+});
+
+describe("one BOARD_AGENT in two windows (sol's and opus's final reviews, F3 and F4)", () => {
+  it("a second live session asking for a held handle gets its model's, or without a model a numbered one", () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'w1', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' });
+    const w2 = board.registerSession({ sessionId: 'w2', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' });
+    expect(w2).toMatchObject({ handle: 'opus', pinned: 0 });
+    const w3 = board.registerSession({ sessionId: 'w3', harness: 'claude-code', handle: 'reviewer', mcpPid: process.pid, state: 'idle' });
+    expect(w3).toMatchObject({ handle: 'reviewer-2', pinned: 1 });
+    // Once the first is gone, the override is free again for the next one.
+    board.setSessionState('w1', 'offline');
+    expect(board.takeHandle('w2', 'reviewer')).toBe(true);
+  });
+
+  it('a pinned session back on a handle another live session took meanwhile gives way', () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'old', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' });
+    board.setSessionState('old', 'offline');
+    board.registerSession({ sessionId: 'new', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' });
+    board.post({ author: 'user', body: '@reviewer for the new window' });
+    const back = board.registerSession({ sessionId: 'old', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' });
+    expect(back.handle).toBe('opus');
+    expect(board.session('new')!.handle).toBe('reviewer');
+    expect(board.mentionsPending('reviewer')).toBe(1);
+  });
+});
+
 describe('numbered handles are temporary', () => {
   it('a new window that briefly gets astra-2 and switches to sol leaves no astra-2 behind', () => {
     const { board } = tempBoard();

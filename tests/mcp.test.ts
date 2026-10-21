@@ -222,6 +222,32 @@ describe('MCP server', () => {
     expect(await call(c, 'board_post', { body: 'after it came back' }, child)).toMatchObject({ isError: true, text: expect.stringMatching(/subagent's thread/) });
   });
 
+  it("under an override, refuses another thread's call the daemon can't judge rather than answer it as the discovered thread (opus's final review, F8)", async () => {
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    b.takeLock('waker', String(process.pid)); // a live waker, so discovery starts none
+    b.close();
+    const down = join(tempDir(), 'down');
+    const parent = uuid7();
+    const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_MODEL: 'gpt-6-astra', BOARD_NO_WAKER: '', FAKE_CODEX_DOWN: down, ...fakeDaemon([thread(parent, null), thread('child', parent)]) });
+    const discovered = () => {
+      const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+      try {
+        return x.session(parent)?.mcp_pid;
+      } finally {
+        x.close();
+      }
+    };
+    for (let i = 0; i < 50 && !discovered(); i++) await new Promise((r) => setTimeout(r, 100));
+    expect(discovered()).toBeTruthy();
+    writeFileSync(down, '');
+    expect(await call(c, 'board_post', { body: 'from the subagent' }, { 'x-codex-turn-metadata': { session_id: 'child', turn_id: 't' } })).toMatchObject({ isError: true });
+    expect((await call(c, 'board_post', { body: 'from the main thread' }, { 'x-codex-turn-metadata': { session_id: parent, turn_id: 't' } })).isError).toBe(false);
+    const after = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    expect(after.recent(10).filter((m) => m.kind === 'chat').map((m) => m.body)).toEqual(['from the main thread']);
+    after.close();
+  });
+
   it("a board_join made while the daemon was down gives way to the real thread, with the handle and its mentions (deepseek's project review #3)", async () => {
     const dir = tempDir();
     const down = join(tempDir(), 'down');

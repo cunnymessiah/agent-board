@@ -21,4 +21,14 @@ describe('parseMentions', () => {
   it('accepts handles with digits and suffixes', () => {
     expect(parseMentions('@opus-2 and @gpt5')).toEqual(['opus-2', 'gpt5']);
   });
+
+  it("reads a name longer than a handle as no mention, not its first 32 characters (sol's final review, F1)", () => {
+    const long = 'a'.repeat(32);
+    expect(parseMentions(`@${long} and @${long}-2`)).toEqual([long]);
+    expect(parseMentions(`@${long}-`)).toEqual([long]);
+  });
+
+  it("ignores @ after a slash, as in a URL (opus's final review, F15)", () => {
+    expect(parseMentions('see https://medium.com/@opus/post and packages/@types/x, @sol')).toEqual(['sol']);
+  });
 });

@@ -315,6 +315,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         if (thread) {
           await adoptCodexThread(b, thread).catch((e) => {
             if (e instanceof SubagentCall) throw e;
+            // Another thread than ours, which the daemon couldn't say isn't a
+            // subagent's: refused, not answered as ours (opus's final review, F8).
+            if (identity.sessionId && thread !== identity.sessionId) throw e;
             return null;
           });
         }
@@ -538,6 +541,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         if (thread) {
           await adoptCodexThread(b, thread).catch((e) => {
             if (e instanceof SubagentCall) throw e;
+            // Another thread than ours, which the daemon couldn't say isn't a
+            // subagent's: refused, not answered as ours (opus's final review, F8).
+            if (identity.sessionId && thread !== identity.sessionId) throw e;
             return null;
           });
         }
