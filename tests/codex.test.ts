@@ -670,6 +670,21 @@ describe('waker', () => {
     });
   });
 
+  it("doesn't take a board server's own session (BOARD_AGENT) for a thread: the real thread of the handle is woken (astra's project review, F4)", async () => {
+    await withWaker(
+      async ({ board, codex }) => {
+        board.post({ author: 'opus', body: '@reviewer when you can' });
+        await until(() => codex.started.length === 1);
+        expect(codex.started[0].threadId).toBe('th-1');
+      },
+      (b) => {
+        // The hooks registered the thread under the override; the board server's own session, newer, has it too.
+        b.registerSession({ sessionId: `mcp-${process.pid}-1`, harness: 'codex', handle: 'reviewer', cwd: process.cwd(), mcpPid: process.pid });
+        b.db.prepare("UPDATE sessions SET handle = 'reviewer', pinned = 1 WHERE session_id = 'th-1'").run();
+      },
+    );
+  });
+
   it('waits while the thread is active and wakes it once idle', async () => {
     await withWaker(
       async ({ board, codex }) => {

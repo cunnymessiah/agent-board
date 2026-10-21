@@ -6,6 +6,16 @@ import { EventEmitter } from 'node:events';
 const UNSAFE_COMMAND = /[&|<>^%!;`$\r\n]/;
 
 /**
+ * The environment to run `codex` through a shell in: cmd.exe looks for a bare
+ * command in the current directory before PATH, so a codex.bat in the repo would
+ * run instead of Codex (opus review); this turns that off. For every launch of
+ * it, doctor's too (astra's project review, F1).
+ */
+export function codexEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' };
+}
+
+/**
  * Throws unless `command` is safe to hand to a shell as the codex command: a
  * path, optionally quoted, with arguments, but no shell operators (kimi review #1).
  */
@@ -44,9 +54,7 @@ export class CodexClient extends EventEmitter {
     // BOARD_CODEX_BIN may be a quoted command with arguments (tests use that).
     // It must not smuggle in shell operators (kimi review #1).
     assertSafeCodexCommand(this.codexBin);
-    // cmd.exe looks for a bare command in the current directory before PATH, so a
-    // codex.bat in the repo would run instead of Codex (opus review); this turns that off.
-    const env = { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' };
+    const env = codexEnv();
     // Elsewhere the shell execs the command, so this process is the proxy: dash
     // (Ubuntu's sh) runs a command as its child otherwise, and killing the shell
     // left the proxy running (found by CI on Ubuntu).

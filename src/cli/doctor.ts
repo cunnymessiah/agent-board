@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { assertSafeCodexCommand } from '../adapters/codex-client.ts';
+import { assertSafeCodexCommand, codexEnv } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
 import { DSH_BEGIN, DSH_END, type StaleItem, blocksOf, boardHookLaunch, codexHasBoard, dshHome, hookRecord, initFor, staleSetup, staleText, installedHooks, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
@@ -17,7 +17,7 @@ async function codexVersions(): Promise<{ cliVersion?: string; appServerVersion?
     // The codex command the waker uses (BOARD_CODEX_BIN, checked for shell operators).
     const bin = process.env.BOARD_CODEX_BIN || 'codex';
     assertSafeCodexCommand(bin);
-    const { stdout } = await promisify(exec)(`${bin} app-server daemon version`, { encoding: 'utf8', timeout: 20_000, windowsHide: true });
+    const { stdout } = await promisify(exec)(`${bin} app-server daemon version`, { encoding: 'utf8', timeout: 20_000, windowsHide: true, env: codexEnv() });
     return JSON.parse(stdout.trim().split(/\r?\n/).pop()!);
   } catch {
     return null;

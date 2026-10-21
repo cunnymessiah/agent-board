@@ -243,6 +243,17 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       if (who) return { board: b, ...who };
     }
     if (env.BOARD_AGENT || env.BOARD_MODEL) {
+      // A Codex call names its thread: when its hooks registered the thread under
+      // the same override, speak for that thread, which the waker can wake; a
+      // session of our own has no thread to wake (astra's project review, F4).
+      const thread = harness === 'codex' ? codexThreadOf(extra) : null;
+      const real = thread ? b.session(thread) : null;
+      if (real && real.harness === 'codex' && b.isLive(real) && (!env.BOARD_AGENT || real.handle === env.BOARD_AGENT.toLowerCase())) {
+        if (dropProvisional(b)) b.settleHandle(real.session_id);
+        if (!b.linkedTo(real, process.pid)) b.linkMcp(real.session_id, process.pid);
+        identity.sessionId = real.session_id;
+        return { board: b, handle: b.session(real.session_id)!.handle };
+      }
       const existing = b.session(identity.provisionalId);
       const s =
         existing ??

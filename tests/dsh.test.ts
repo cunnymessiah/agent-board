@@ -169,6 +169,16 @@ describe('dsh plugin', () => {
     });
   });
 
+  it("doesn't retire a session another live dsh host serves, which this host's agents can't show running (astra's project review, F6)", async () => {
+    await withHost(async ({ dir, board, h }) => {
+      board.registerSession({ sessionId: 'ses_other', harness: 'dsh', model: 'deepseek', cwd: dir, harnessPid: process.ppid, mcpPid: process.ppid, state: 'working' });
+      const mine = h.agent('ses_mine', dir);
+      await h.request(mine);
+      expect(board.session('ses_other')).toMatchObject({ handle: 'deepseek', state: 'working' });
+      expect(board.session('ses_mine')!.handle).toBe('deepseek-2');
+    });
+  });
+
   it('refuses subagents, sessions outside a board, and bad arguments', async () => {
     await withHost(async ({ dir, h }) => {
       const child = h.agent('ses_child', dir, { parentSession: 'ses_1', origin: 'subagent' });

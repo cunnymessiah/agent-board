@@ -497,6 +497,22 @@ describe('catching up (a fresh fable session review, round two)', () => {
     expect(short.id).toBeLessThan(long.id);
   });
 
+  it("a preview doesn't mark read a message edited after it was shown, such as one an edit gave a mention (astra's project review, F2)", () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    const m = board.post({ author: 'user', body: 'heads up' }).message;
+    const peek = board.peekUnread('opus');
+    board.editMessage(m.id, 'user', 'heads up @opus: stop the deploy');
+    expect(board.markRead('opus', peek.latest)).toBe(false);
+    expect(board.unreadMentions('opus').map((x) => x.id)).toEqual([m.id]);
+    expect(board.read('opus').messages.map((x) => x.body)).toEqual(['heads up @opus: stop the deploy']);
+    // Unchanged, it is marked read as before.
+    const next = board.post({ author: 'user', body: 'and another' }).message;
+    expect(board.markRead('opus', board.peekUnread('opus').latest)).toBe(true);
+    expect(board.unreadCount('opus')).toBe(0);
+    expect(next.id).toBeGreaterThan(m.id);
+  });
+
   it("a read and the unread preview show what replies answer when it isn't shown with them (deepseek's check of 4e251ac, F1)", () => {
     const { board } = tempBoard();
     join_(board, 'claude-opus-5-5');

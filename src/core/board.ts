@@ -434,8 +434,11 @@ export class Board {
 
   /** Copies `handles.json` into the `handles` table so mentions can be validated. */
   syncRoster(): void {
-    const map = this.handleMap.read();
     this.tx(() => {
+      // Read under the write lock that rename and forget hold while they change the
+      // file: a copy read before it could put back a handle just renamed or
+      // forgotten (astra's project review, F3).
+      const map = this.handleMap.read();
       const upsert = this.db.prepare(
         `INSERT INTO handles (handle, model, kind) VALUES (?, ?, 'agent')
          ON CONFLICT(handle) DO UPDATE SET model = excluded.model WHERE kind = 'agent'`,
@@ -1910,15 +1913,24 @@ export class Board {
    * when an agent has been shown them in full some other way (an unread peek).
    * Cursors only move forward, so a message newer than these stays unread.
    */
-  markRead(handle: string, messages: MessageRow[]): void {
-    if (!messages.length) return;
-    this.tx(() => {
+  markRead(handle: string, messages: MessageRow[]): boolean {
+    if (!messages.length) return false;
+    return this.tx(() => {
+      // Only as shown: one edited or deleted since (an edit can add a mention)
+      // leaves them all unread, for board_read to show as they are now (astra's
+      // project review, F2).
+      const now = this.db.prepare('SELECT rev, deleted FROM messages WHERE id = ?');
+      for (const m of messages) {
+        const cur = now.get(m.id) as { rev: number | null; deleted: number } | undefined;
+        if (!cur || cur.deleted || (cur.rev ?? 0) !== (m.rev ?? 0)) return false;
+      }
       const delivered = this.db.prepare(
         "UPDATE deliveries SET status = 'delivered', via = COALESCE(via, 'peek'), updated = ? WHERE message_id = ? AND handle = ? AND status IN ('pending', 'sent', 'suppressed')",
       );
       for (const m of messages) delivered.run(this.now(), m.id, handle);
       this.noteReceipts(handle, messages);
       this.advanceOver(handle, messages);
+      return true;
     });
   }
 

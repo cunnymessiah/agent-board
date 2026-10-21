@@ -364,10 +364,14 @@ export class OpencodeSync {
     }
   }
 
-  /** Board sessions of this directory that OpenCode no longer lists were deleted. */
+  /**
+   * Board sessions of this directory that this service no longer lists were
+   * deleted. Only its own: another service's listing doesn't have them at all
+   * (astra's project review, F5).
+   */
   private markGone(listed: Set<string>): void {
     for (const r of this.board.liveSessions()) {
-      if (r.harness === HARNESS && r.cwd && samePath(r.cwd, this.directory) && !listed.has(r.session_id)) {
+      if (r.harness === HARNESS && r.cwd && samePath(r.cwd, this.directory) && this.sameService(r) && !listed.has(r.session_id)) {
         this.board.setSessionState(r.session_id, 'offline');
         this.log(`opencode: @${r.handle} session ${r.session_id} is gone; marked offline`);
       }

@@ -250,7 +250,13 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     const cwd = cwdOf(agent);
     // Only a session that is running too keeps its handle (or one brought back for a
     // wake not yet delivered: argon's review, R1); this one is the newest in use.
-    const keep = (peerId: string) => forWake || ctx.agents.get(peerId)?.status === 'running' || waking.has(peerId);
+    // Another dsh's session isn't in this host's agents, so that says nothing of it:
+    // while its host runs, it keeps its handle (astra's project review, F6).
+    const elsewhere = (peerId: string) => {
+      const r = b.session(peerId);
+      return !!r && r.harness_pid !== null && r.harness_pid !== process.pid && b.harnessAlive(r);
+    };
+    const keep = (peerId: string) => forWake || ctx.agents.get(peerId)?.status === 'running' || waking.has(peerId) || elsewhere(peerId);
     listRoom(b);
     b.tx(() => {
       retirePeers(b, id, b.handleMap.handleFor(model), cwd, keep, HARNESS);

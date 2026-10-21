@@ -95,7 +95,9 @@ const LOCK = 'waker';
 function targets(board: Board): SessionRow[] {
   const byHandle = new Map<string, SessionRow>();
   for (const s of board.liveSessions()) {
-    if (s.harness !== 'codex') continue;
+    // Not a board server's own session (BOARD_AGENT without hooks): it has no thread
+    // to start a turn in, and must not stand in for one that has (astra's project review, F4).
+    if (s.harness !== 'codex' || s.session_id.startsWith('mcp-')) continue;
     const cur = byHandle.get(s.handle);
     if (!cur || s.started > cur.started) byHandle.set(s.handle, s);
   }

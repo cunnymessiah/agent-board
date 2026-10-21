@@ -575,6 +575,24 @@ describe('OpenCode windows (the user, live)', () => {
     expect({ a: a.prompts.length, b: b.prompts.length }).toEqual({ a: 1, b: 0 });
   });
 
+  it("a server on another OpenCode service doesn't mark this service's sessions deleted, as its listing doesn't have them (astra's project review, F5)", async () => {
+    const { board } = tempBoard();
+    const a = new FakeOpencode();
+    const b = new FakeOpencode();
+    b.pid = process.ppid; // a second service, with sessions of its own
+    const first = new OpencodeSync(board, a, DIR, a.t, { windows: async () => [1], windowCheckMs: 0 });
+    a.session('ses_1', 'glm-5.3');
+    a.use('ses_1', 'hi');
+    await first.tick();
+    const second = new OpencodeSync(board, b, DIR, a.t, { windows: async () => [1], windowCheckMs: 0, mcpPid: process.ppid });
+    await second.tick();
+    expect(board.session('ses_1')!.state).not.toBe('offline');
+    // Deleted from its own service, it is marked gone as before.
+    a.sessions.delete('ses_1');
+    await first.tick();
+    expect(board.session('ses_1')!.state).toBe('offline');
+  });
+
   it("a service whose pid an earlier, gone service had isn't taken for that one (sol's review of 2579383, O2)", async () => {
     const { board, oc, sync } = setup();
     board.registerSession({ sessionId: 'ses_old', harness: 'opencode', model: 'glm-5.3', cwd: DIR, harnessPid: oc.pid, mcpPid: dead, state: 'idle' });
