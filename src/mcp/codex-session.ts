@@ -78,7 +78,7 @@ export async function discoverThread(
   return (await discover(src, cwd, startedAt, isClaimed, windowMs, resumedAt, resumeWindowMs, windowClosed)).thread;
 }
 
-/** How long before our start Codex creates a subagent's thread, at most, then starts its board server. */
+/** How long before our start Codex creates a subagent's thread, at most; it starts the board server after. */
 const SUBAGENT_START_MS = 15_000;
 
 /**
@@ -109,7 +109,9 @@ export async function discover(
     if (!samePath(thread.cwd, cwd) || thread.status.type === 'notLoaded') continue;
     const created = threadCreatedMs(id);
     if (thread.parentThreadId) {
-      if (created !== null && created <= startedAt + 5000 && startedAt - created <= SUBAGENT_START_MS) newestChild = Math.max(newestChild, created);
+      // Only one made before we started can be ours: a later child is another
+      // server's (sol's verification of b90b06b, V1).
+      if (created !== null && created <= startedAt && startedAt - created <= SUBAGENT_START_MS) newestChild = Math.max(newestChild, created);
       continue;
     }
     // One whose window closed is still loaded for a while, but it isn't another

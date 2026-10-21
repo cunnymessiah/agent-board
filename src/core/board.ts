@@ -101,6 +101,12 @@ export interface StandbyRow {
   harnessPid: number;
   cwd: string;
   since: number;
+  /**
+   * A subagent thread's server, as discovery guesses it (see discover): no
+   * window, so not shown as one waiting, but still counted when telling waiting
+   * servers apart, as the guess may be wrong.
+   */
+  subagent?: boolean;
 }
 
 export interface PostTarget {
@@ -290,15 +296,6 @@ function ofMappedHandle(handle: string, mapped: string): boolean {
   // Numbered handles of a long one are shortened to fit (see numberedHandle).
   const n = /-(\d+)$/.exec(handle);
   return !!n && numberedHandle(mapped, Number(n[1])) === handle;
-}
-
-/** The process instance a standby entry was written by; undefined for one written before they were kept. */
-function standbyProc(value: string): string | null | undefined {
-  try {
-    return (JSON.parse(value) as { proc?: string | null }).proc;
-  } catch {
-    return undefined;
-  }
 }
 
 /** The start time a stored instance records for `pid`; null if unknown or it names another pid. */
@@ -820,9 +817,9 @@ export class Board {
     const key = `standby:${mcpPid}`;
     if (!info) return this.setMeta(key, null);
     // One left by an earlier process with this pid is replaced (argon's review of e517965..bc1b329, R4).
-    const proc = procOf(mcpPid);
-    const cur = this.getMeta(key);
-    if (!cur || standbyProc(cur) !== proc) this.setMeta(key, JSON.stringify({ ...info, proc }));
+    // Rewritten only when it changes: discovery runs again every 30 s.
+    const next = JSON.stringify({ ...info, proc: procOf(mcpPid) });
+    if (this.getMeta(key) !== next) this.setMeta(key, next);
   }
 
   /**
@@ -873,7 +870,7 @@ export class Board {
   standby(): StandbyRow[] {
     const live = this.liveSessions();
     const waiting = this.waitingServers(live);
-    return waiting.filter((w) => !this.joinedFor(w, waiting, live)).sort((a, b) => a.since - b.since);
+    return waiting.filter((w) => !w.subagent && !this.joinedFor(w, waiting, live)).sort((a, b) => a.since - b.since);
   }
 
   /** The session that joined for the waiting MCP server `mcpPid`, once it can be told apart (see joinedFor). */
@@ -934,6 +931,8 @@ export class Board {
       const s = this.session(sessionId);
       if (s?.pinned && this.isLive(s) && this.heldByOther(s.handle, sessionId)) {
         const next = this.overrideHeld(sessionId, s.handle, s.model);
+        // On the roster, as on joining, so it can be mentioned (sol's verification of b90b06b, V2).
+        if (next.pinned) this.db.prepare("INSERT OR IGNORE INTO handles (handle, model, kind) VALUES (?, ?, 'agent')").run(next.handle, s.model);
         this.startInbox(next.handle);
         this.db.prepare('UPDATE sessions SET handle = ?, pinned = ?, updated = ? WHERE session_id = ?').run(next.handle, next.pinned ? 1 : 0, this.now(), sessionId);
         return next.handle;

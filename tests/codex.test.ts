@@ -1024,6 +1024,9 @@ describe('Codex thread discovery (MCP server startup)', () => {
     const mine = thread(uuidAt(t0 - 500, '7000-8000-000000000005'));
     const earlier = thread(uuidAt(t0 - 60_000, '7000-8000-000000000006'), 'F:/repo', { parentThreadId: old.id });
     expect(await discover(source([old, earlier, mine]), 'F:/repo', t0, (id) => id === old.id)).toEqual({ thread: mine, subagent: false });
+    // A child made after we started is another server's, whoever's it is: ours is still found (sol's verification of b90b06b, V1).
+    const later = thread(uuidAt(t0 + 1000, '7000-8000-000000000008'), 'F:/repo', { parentThreadId: old.id });
+    expect(await discover(source([old, mine, later]), 'F:/repo', t0, (id) => id === old.id)).toEqual({ thread: mine, subagent: false });
     // Another directory's subagent says nothing about ours.
     const elsewhere = thread(uuidAt(t0 - 300, '7000-8000-000000000007'), 'F:/other', { parentThreadId: old.id });
     expect(await discover(source([elsewhere]), 'F:/repo', t0)).toEqual({ thread: null, subagent: false });
@@ -1286,6 +1289,28 @@ describe('standby: Codex open without a thread (after /new, /clear or a resume)'
       expect(b.standby().map((s) => s.mcpPid)).toEqual([process.pid]);
     } finally {
       other.kill();
+      third.kill();
+      b.close();
+    }
+  });
+
+  it("a subagent's server isn't shown as a window waiting, but still counts when telling waiting servers apart (sol's verification of b90b06b, V1)", () => {
+    const { open } = setup();
+    const b = open();
+    const third = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)']);
+    try {
+      b.setStandby(process.pid, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root, since: Date.now() });
+      b.setStandby(third.pid!, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root, since: Date.now(), subagent: true });
+      expect(b.standby().map((s) => s.mcpPid)).toEqual([process.pid]);
+      backdate(b, process.pid, 1000);
+      backdate(b, third.pid!, 1000);
+      b.registerSession({ sessionId: 'th-new', harness: 'codex', model: 'gpt-6-astra', harnessPid: codexPid, state: 'working' });
+      // The guess may be wrong: the new session could be either one's.
+      expect(b.sessionJoinedFor(process.pid)).toBeNull();
+      // A later discovery that guesses otherwise shows it again.
+      b.setStandby(third.pid!, { harness: 'codex', harnessPid: codexPid, cwd: b.room.root, since: Date.now() - 1000 });
+      expect(b.standby().map((s) => s.mcpPid).sort()).toEqual([process.pid, third.pid!].sort());
+    } finally {
       third.kill();
       b.close();
     }

@@ -929,6 +929,17 @@ describe("one BOARD_AGENT in two windows (sol's and opus's final reviews, F3 and
     expect(board.mentionsPending('reviewer')).toBe(1);
   });
 
+  it("one without a model gets a numbered handle that can be mentioned (sol's verification of b90b06b, V2)", () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'old', harness: 'claude-code', handle: 'analyst', mcpPid: process.pid, state: 'idle' });
+    board.setSessionState('old', 'offline');
+    board.registerSession({ sessionId: 'new', harness: 'claude-code', handle: 'analyst', mcpPid: process.pid, state: 'idle' });
+    board.restartSession('old', process.pid);
+    board.setSessionState('old', 'idle');
+    expect(board.settleHandle('old')).toBe('analyst-2');
+    expect(board.post({ author: 'user', body: '@analyst-2 for the resumed one' }).targets).toMatchObject([{ handle: 'analyst-2', status: 'pending' }]);
+  });
+
   it("so does one resumed through restartSession, as Codex's hooks resume a thread (sol's verification of the fixes, R2)", () => {
     const { board } = tempBoard();
     board.registerSession({ sessionId: 'old', harness: 'codex', handle: 'analyst', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });

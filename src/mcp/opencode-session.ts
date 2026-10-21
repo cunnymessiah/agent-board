@@ -448,7 +448,12 @@ export class OpencodeSync {
         continue;
       }
       // Sent: nothing after this may give the mentions back to be sent twice.
-      this.board.setSessionState(r.session_id, 'working');
+      // Working now, unless a newer tool call retired it or took its handle while
+      // the prompt was answered: that isn't undone (sol's verification of b90b06b, V3).
+      this.board.tx(() => {
+        const now = this.board.session(r.session_id);
+        if (now && now.handle === r.handle && now.state !== 'offline' && this.board.isLive(now)) this.board.setSessionState(r.session_id, 'working');
+      });
       this.log(`opencode: woke @${r.handle} in ${r.session_id} (${delivery}, ${items.length} mention${items.length > 1 ? 's' : ''})`);
     }
   }

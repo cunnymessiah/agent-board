@@ -443,6 +443,32 @@ describe("a poll older than a tool call (sol's final review, F7)", () => {
     expect(oc.prompts.map((p) => [p.id, p.delivery])).toEqual([['ses_a', 'steer']]);
   });
 
+  it("nor bring back, once its wake prompt is answered, a session a newer call retired meanwhile (sol's verification of b90b06b, V3)", async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_a', 'gpt-6-astra');
+    oc.session('ses_b', 'gpt-6-astra');
+    oc.use('ses_a');
+    await sync.tick();
+    board.post({ author: 'user', body: '@astra when you can' });
+    let release!: () => void;
+    const answered = new Promise<void>((r) => (release = r));
+    const prompt = oc.prompt.bind(oc);
+    oc.prompt = async (id: string, text: string, delivery: Delivery) => {
+      await answered;
+      return prompt(id, text, delivery);
+    };
+    const polling = sync.tick();
+    await new Promise((r) => setTimeout(r, 20));
+    // B starts a turn and calls a board tool while A's wake is on its way.
+    oc.use('ses_b');
+    oc.running.add('ses_b');
+    expect(await identifyCall(board, oc, 'ses_b')).toEqual({ handle: 'astra', viaSubagent: false });
+    release();
+    await polling;
+    expect(board.liveSessions().map((r) => [r.session_id, r.handle])).toEqual([['ses_b', 'astra']]);
+    expect(board.session('ses_a')!.state).toBe('offline');
+  });
+
   it("doesn't put back the model a call has since switched from (sol's verification of the fixes, R3)", async () => {
     const { board, oc, sync } = setup();
     oc.session('ses_1', 'gpt-6-astra');
