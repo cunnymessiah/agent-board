@@ -107,6 +107,8 @@ export interface PostTarget {
   online: boolean;
   /** The human: nothing wakes them; they see it when they next look. */
   human?: boolean;
+  /** Offline in DeepSeek Harness, which can load the session for a mention while it runs. */
+  loadable?: boolean;
 }
 
 export interface PostResult {
@@ -851,6 +853,18 @@ export class Board {
     const waiting = this.waitingServers(live);
     const me = waiting.find((w) => w.mcpPid === mcpPid);
     return me ? this.joinedFor(me, waiting, live) : null;
+  }
+
+  /**
+   * Whether an offline handle's latest session is DeepSeek Harness's: a running
+   * dsh loads the session to deliver a mention (see dsh/plugin.ts), so "they'll
+   * see it when they next start" would undersell it (the user, live).
+   */
+  private loadable(handle: string): boolean {
+    const latest = this.sessions()
+      .filter((s) => s.handle === handle)
+      .sort((a, b) => b.updated - a.updated)[0];
+    return latest?.harness === 'dsh';
   }
 
   private heldByOther(handle: string, sessionId: string): boolean {
@@ -1750,7 +1764,8 @@ export class Board {
           }
         }
         this.insertDelivery(msg.id, h, status);
-        results.push({ handle: h, status, reason, online: !targetIsAgent || liveHandles.has(h), ...(!targetIsAgent && { human: true }) });
+        const online = !targetIsAgent || liveHandles.has(h);
+        results.push({ handle: h, status, reason, online, ...(!targetIsAgent && { human: true }), ...(!online && this.loadable(h) && { loadable: true }) });
       }
 
       if (loopTripped && this.getMeta('loop_notice_after') !== String(lastHuman)) {
@@ -1876,7 +1891,8 @@ export class Board {
         targets: added.map((h) => {
           const agent = known.get(h)!.kind === 'agent';
           // The human isn't woken, as in post (argon's review, R1).
-          return { handle: h, status: 'pending' as const, online: !agent || liveHandles.has(h), ...(!agent && { human: true }) };
+          const online = !agent || liveHandles.has(h);
+          return { handle: h, status: 'pending' as const, online, ...(!agent && { human: true }), ...(!online && this.loadable(h) && { loadable: true }) };
         }),
         paused: this.paused,
         createdChannel: false,

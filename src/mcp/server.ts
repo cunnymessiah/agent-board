@@ -283,7 +283,11 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         const real = identity.sessionId ? b.session(identity.sessionId) : null;
         if (real && real.session_id !== identity.provisionalId && real.harness === 'codex' && b.isLive(real)) {
           if (!env.BOARD_AGENT) return { board: b, handle: real.handle };
-          if (b.takeHandle(real.session_id, env.BOARD_AGENT)) return { board: b, handle: b.session(real.session_id)!.handle };
+          // Held by another live thread, it keeps its own handle: a session of our
+          // own under the override would share that thread's inbox (deepseek's
+          // review of 5d7e719..867968d, F1).
+          b.takeHandle(real.session_id, env.BOARD_AGENT);
+          return { board: b, handle: b.session(real.session_id)!.handle };
         }
       }
       const existing = b.session(identity.provisionalId);

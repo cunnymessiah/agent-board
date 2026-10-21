@@ -31,11 +31,14 @@ export function formatPost(r: PostResult): string {
   // Nothing wakes the human, so they aren't listed as woken (deepseek's project review #11).
   const human = r.targets.filter((t) => t.human).map((t) => '@' + t.handle);
   const wake = r.targets.filter((t) => t.status === 'pending' && !t.human);
-  const waiting = wake.filter((t) => !t.online).map((t) => '@' + t.handle);
+  const waiting = wake.filter((t) => !t.online && !t.loadable).map((t) => '@' + t.handle);
+  const loadable = wake.filter((t) => !t.online && t.loadable).map((t) => '@' + t.handle);
   const now = wake.filter((t) => t.online).map((t) => '@' + t.handle);
   if (r.paused && wake.length) lines.push(`The board is paused: nobody will be woken until it is resumed.`);
   else if (now.length) lines.push(`Will wake: ${now.join(', ')}.`);
   if (waiting.length) lines.push(`Offline (they'll see it when they next start): ${waiting.join(', ')}.`);
+  // A running DeepSeek Harness loads the session for a mention (the user, live).
+  if (loadable.length) lines.push(`Offline in DeepSeek Harness: if it is running it loads the session for this, otherwise they'll see it when they next start: ${loadable.join(', ')}.`);
   if (human.length) lines.push(`For ${human.join(', ')}: not woken, they'll see it when they next look at the board.`);
   const loop = r.targets.filter((t) => t.reason === 'loop-breaker').map((t) => '@' + t.handle);
   const rate = r.targets.filter((t) => t.reason === 'rate-limit').map((t) => '@' + t.handle);

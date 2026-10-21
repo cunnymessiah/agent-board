@@ -553,7 +553,10 @@ export function isBoardPiExtension(e: unknown): e is string {
   const path = e.replace(/^~(?=[\\/])/, homedir());
   if (!isAbsolute(path)) return false;
   if (!existsSync(path)) return /[\\/](?:src[\\/]pi[\\/]extension\.ts|dist[\\/]pi[\\/]extension\.js)$/.test(path);
-  return ['index.ts', 'index.js'].some((f) => existsSync(join(dirname(path), '..', 'cli', f)));
+  // The board's CLI and core beside it, not just any tool's cli/index (deepseek's review of 5d7e719..867968d, F2).
+  const root = join(dirname(path), '..');
+  const ext = extname(path);
+  return existsSync(join(root, 'cli', `index${ext}`)) && existsSync(join(root, 'core', `board${ext}`));
 }
 
 /**
@@ -785,7 +788,8 @@ export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string 
   const command = strings(/^\s*command\s*=\s*(.*)$/m.exec(board)?.[1] ?? '')[0];
   if (!isNode(command)) return "Codex's board MCP server doesn't run node";
   if (/[\\/]/.test(command) && !existsSync(command)) return `Codex's board MCP server runs ${command}, which doesn't exist`;
-  const args = /^\s*args\s*=\s*\[([^\]]*)\]/m.exec(board);
+  // Its strings may hold a `]` (a path), so the list is read string by string (deepseek's review, nit).
+  const args = /^\s*args\s*=\s*\[((?:\s*(?:"(?:[^"\\]|\\.)*"|'[^']*')\s*,?)*)\s*\]/m.exec(board);
   const list = args ? strings(args[1]) : [];
   const at = list.findIndex((a) => /[\\/]cli[\\/]index\.(?:ts|js)$/i.test(a));
   const cli = at < 0 ? undefined : list[at];

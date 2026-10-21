@@ -83,6 +83,12 @@ describe("Codex's board MCP server entry (astra's project review, F7)", () => {
     expect(codexBoardProblem(env)).toBeNull();
     write(board(undefined, 'env = { BOARD_HARNESS = "codex" }'));
     expect(codexBoardProblem(env)).toBeNull();
+    // A path with a `]` in it (deepseek's review of 5d7e719..867968d, nit).
+    const bracketed = join(home, 'b]oard', 'src', 'cli', 'index.ts').replace(/\\/g, '/');
+    mkdirSync(dirname(bracketed), { recursive: true });
+    writeFileSync(bracketed, '');
+    write([...board([bracketed, 'mcp']), ...envTable]);
+    expect(codexBoardProblem(env)).toBeNull();
     // A comment after the header, and the dotted key form (sonnet's review of 031b369, 5).
     write(board(undefined, 'env.BOARD_HARNESS = "codex"').map((l) => (l === '[mcp_servers.board]' ? '[mcp_servers.board] # the board' : l)));
     expect(codexBoardProblem(env)).toBeNull();
@@ -1102,6 +1108,11 @@ describe('Codex thread discovery (MCP server startup)', () => {
       expect(s).toMatchObject({ handle: 'reviewer', model: 'gpt-6-astra', pinned: 1 });
       b.setSessionModel('th-1', 'gpt-6.1-sol'); // the waker following a /model: the handle stays
       expect(b.session('th-1')!.handle).toBe('reviewer');
+      // A second live thread under the same override (another window, or a /new) keeps its model's handle,
+      // not a share of @reviewer's inbox (deepseek's review of 5d7e719..867968d, F1).
+      const second = registerThread(b, thread('th-2', b.room.root), process.ppid, null, 'reviewer');
+      expect(second!.handle).toBe('astra');
+      expect(b.liveSessions().filter((x) => x.handle === 'reviewer').map((x) => x.session_id)).toEqual(['th-1']);
     } finally {
       b.close();
     }

@@ -121,14 +121,20 @@ export function registerThread(board: Board, thread: CodexThread, mcpPid: number
   }
   if (!thread.model) return null;
   return board.tx(() => {
-    board.supersede(thread.id, 'codex', handle ?? board.handleMap.handleFor(thread.model!), thread.cwd);
+    // BOARD_AGENT on the board server: the thread is that handle, so it can be
+    // woken under it (argon's review of 22a591f..ecb12ce, R1); but not while
+    // another live thread has it (a second window, or one /new left loaded), or
+    // two would share one inbox: then its model's handle (deepseek's review of
+    // 5d7e719..867968d, F1).
+    const wanted = handle?.toLowerCase() ?? null;
+    if (wanted) board.supersede(thread.id, 'codex', wanted, thread.cwd);
+    const own = wanted && !board.liveSessions().some((x) => x.handle === wanted && x.session_id !== thread.id) ? wanted : null;
+    if (!own) board.supersede(thread.id, 'codex', board.handleMap.handleFor(thread.model!), thread.cwd);
     return board.registerSession({
       sessionId: thread.id,
       harness: 'codex',
       model: thread.model,
-      // BOARD_AGENT on the board server: the thread is that handle, so it can be
-      // woken under it (argon's review of 22a591f..ecb12ce, R1).
-      handle,
+      handle: own,
       cwd: thread.cwd,
       harnessPid,
       mcpPid,
