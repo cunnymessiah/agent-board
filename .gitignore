@@ -6,3 +6,5 @@ spikes/schema/
 .claude/settings.local.json
 .codex/hooks.json
 .idea
+.mcp.json
+opencode.json
