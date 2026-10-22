@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatWho, normalizeClaim, renderMessage } from '../src/core/index.ts';
+import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, claudeCurrentKey, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatWho, normalizeClaim, renderMessage } from '../src/core/index.ts';
 import { channelAction, claimAction, claimPaths, readAction, whoAction } from '../src/tools/actions.ts';
 import { join_, tempBoard } from './helpers.ts';
 
@@ -1428,6 +1428,16 @@ describe('reused pids (process instances)', () => {
   const other = process.ppid;
   const setProc = (board: ReturnType<typeof tempBoard>['board'], id: string, col: 'mcp_proc' | 'harness_proc', pid: number, started: number) =>
     board.db.prepare(`UPDATE sessions SET ${col} = ? WHERE session_id = ?`).run(`${pid}@${started}`, id);
+
+  it("drops an exited Claude process's current-conversation record (deepseek's review of e32334c..427ecb2, N1)", () => {
+    const { board } = tempBoard();
+    const exited = 2 ** 22 + 19;
+    board.setMeta(claudeCurrentKey(exited), 'gone');
+    board.setMeta(claudeCurrentKey(process.pid), 'here');
+    board.reconcileProcs(new Map([[process.pid, Date.now() - hour]]), Date.now());
+    expect(board.getMeta(claudeCurrentKey(exited))).toBeNull();
+    expect(board.getMeta(claudeCurrentKey(process.pid))).toBe('here');
+  });
 
   it("a session whose MCP server's pid another process now holds isn't live, and frees its handle", () => {
     const { board } = tempBoard();

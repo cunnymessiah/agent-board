@@ -593,6 +593,13 @@ export class Board {
           if (add.run(pid, started).changes) found++;
         }
       }
+      // A Claude process's current-conversation record goes with the process: a
+      // process later given its pid writes its own at its first hook (deepseek's
+      // review of e32334c..427ecb2, N1).
+      for (const { key } of this.db.prepare("SELECT key FROM meta WHERE key LIKE 'claude-current:%'").all() as { key: string }[]) {
+        const pid = Number(key.slice('claude-current:'.length));
+        if (!starts.has(pid) && !pidAlive(pid)) this.setMeta(key, null);
+      }
       // A board server waiting without a session has no session row to judge it
       // by: its entry goes once its pid is another process's, or it would keep a
       // second waiting server from being told apart (sol's verification of d714429, G2).
