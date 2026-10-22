@@ -1129,15 +1129,23 @@ ${SPRITE}
   }
 
   // Scrollback: the page of history before the oldest message shown, kept in
-  // place on screen. Returns whether it added any. One at a time, and dropped
-  // if the channel was switched or reloaded meanwhile.
-  let loadingOlder = false;
-  async function loadOlder(count) {
-    if (hasStart || loadingOlder || !msgs.length) return false;
-    const load = loads;
+  // place on screen. Resolves to whether there may be more to show. One page at
+  // a time: a call while one loads waits for it (a jump keeps going after a
+  // scroll's page; sol's review of 3fb1aea, R1). Dropped if the channel was
+  // switched or reloaded meanwhile.
+  let older = null; // { load, promise }: the page being fetched, for which channel load
+  function loadOlder(count) {
+    if (hasStart || !msgs.length) return Promise.resolve(false);
+    if (older && older.load === loads) return older.promise;
+    const mine = { load: loads, promise: null };
+    mine.promise = fetchOlder(count || HISTORY, loads).finally(() => {
+      if (older === mine) older = null;
+    });
+    older = mine;
+    return mine.promise;
+  }
+  async function fetchOlder(n, load) {
     const name = channel;
-    const n = count || HISTORY;
-    loadingOlder = true;
     let list;
     try {
       const res = await fetch('/api/messages?channel=' + encodeURIComponent(name) + '&before=' + msgs[0].id + '&limit=' + n);
@@ -1146,29 +1154,34 @@ ${SPRITE}
     } catch (e) {
       if (load === loads) setHint('Could not load older messages of #' + name + ' (' + e.message + ').', true);
       return false;
-    } finally {
-      loadingOlder = false;
     }
     if (load !== loads) return false;
     if (list.length < n) hasStart = true;
-    const older = current(list).filter((m) => !shown.has(m.id));
+    const added = current(list).filter((m) => !shown.has(m.id));
     const log = el('log');
     const fromBottom = log.scrollHeight - log.scrollTop;
-    msgs = older.concat(msgs);
+    msgs = added.concat(msgs);
     rerender();
     log.scrollTop = log.scrollHeight - fromBottom;
-    return older.length > 0 || hasStart;
+    return added.length > 0 || hasStart;
   }
 
   // Shows a message in its channel, loading older history until it's there.
+  // A newer jump, search or channel load supersedes it, after any of its waits
+  // (sol's review of 3fb1aea, R2).
+  let jumps = 0;
   async function jumpTo(name, id) {
+    const jump = ++jumps;
     if (name !== channel) await loadChannel(name);
     else closeResults();
+    const load = loads;
+    const live = () => jump === jumps && load === loads && channel === name;
     const find = () => el('log').querySelector('[data-id="' + id + '"]');
-    while (!find() && channel === name && (await loadOlder(500)));
+    while (live() && !find() && (await loadOlder(500)));
+    if (!live()) return;
     const row = find();
     if (row) flash(row);
-    else if (channel === name && hasStart) setHint('Message #' + id + ' is no longer on the board.', true);
+    else if (hasStart) setHint('Message #' + id + ' is no longer on the board.', true);
   }
 
   // Search: Enter in the header box lists matching messages, newest first, in
@@ -1247,6 +1260,7 @@ ${SPRITE}
   }
   async function search(q, before) {
     const run = ++searches;
+    jumps++; // a jump still loading is abandoned
     let r;
     try {
       const res = await fetch('/api/search?q=' + encodeURIComponent(q) + (before ? '&before=' + before : ''));

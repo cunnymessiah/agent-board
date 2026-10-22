@@ -73,6 +73,8 @@ async function loadPage(
     holdFiles?: boolean;
     /** Hold history loads after the first, answering each with an empty channel. */
     holdHistory?: boolean;
+    /** Hold scrollback pages (history before a message) until released, then answer them in full. */
+    holdOlder?: boolean;
     /** Hold /api/command answers until released. */
     holdCommands?: boolean;
     /** Every history load after the first fails (a network error). */
@@ -88,6 +90,7 @@ async function loadPage(
 ) {
   const heldFiles: (() => void)[] = [];
   const heldHistory: (() => void)[] = [];
+  const heldOlder: (() => void)[] = [];
   const heldCommands: (() => void)[] = [];
   let historyLoads = 0;
   const historyFetches: string[] = [];
@@ -161,6 +164,7 @@ async function loadPage(
       // The newest `limit` (default 200) before `before`, as the server answers.
       const page = history.filter((m: any) => (m.channel ?? 'general') === wanted && m.id < before).slice(-Number(params.get('limit') ?? 200));
       historyFetches.push(url);
+      if (opts.holdOlder && params.has('before')) return new Promise((resolve) => heldOlder.push(() => resolve(json(page))));
       if (!opts.holdHistory || historyLoads++ === 0) return json(page);
       return new Promise((resolve) => heldHistory.push(() => resolve(json([]))));
     }
@@ -233,7 +237,7 @@ async function loadPage(
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
   const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
-  return { byId, document, posts, commands, edits, held, heldFiles, heldHistory, heldCommands, uploads, chimes, stored, shownIds, channelButton, emit, streams, historyFetches, searches };
+  return { byId, document, posts, commands, edits, held, heldFiles, heldHistory, heldOlder, heldCommands, uploads, chimes, stored, shownIds, channelButton, emit, streams, historyFetches, searches };
 }
 
 describe('web page messages', () => {
@@ -715,6 +719,53 @@ describe('web page history and search', () => {
     box.fire('input');
     expect(results().style.display).toBe('none');
     expect(log.style.display).toBe('');
+  });
+});
+
+describe("web page jumps racing other loads (sol's review of 3fb1aea)", () => {
+  const msg = (id: number, body: string) => ({ id, ts: 1_000_000 + id, channel: 'general', author: 'astra', kind: 'chat', viaSubagent: false, body, mentions: [] });
+  const history = Array.from({ length: 700 }, (_, i) => msg(i + 1, i + 1 === 10 || i + 1 === 690 ? 'needle ' + (i + 1) : 'm' + (i + 1)));
+  const settle = async () => {
+    for (let i = 0; i < 8; i++) await flush();
+  };
+  const searchFor = async (byId: Map<string, any>, q: string) => {
+    byId.get('search')!.value = q;
+    byId.get('search')!.fire('keydown', { key: 'Enter' });
+    await settle();
+    return byId.get('results')!.elements().filter((e: any) => e.className === 'result');
+  };
+
+  it('R1: a jump made while a scroll is loading older history waits for that page and keeps going', async () => {
+    const { byId, shownIds, heldOlder, historyFetches } = await loadPage(history, { holdOlder: true });
+    const log = byId.get('log')!;
+    log.scrollTop = 0;
+    log.fire('scroll'); // a page of 200 before #501, held
+    await settle();
+    const rows = await searchFor(byId, 'needle');
+    rows.find((r: any) => String(r.dataset.id) === '10')!.fire('click');
+    await settle();
+    heldOlder.shift()!();
+    await settle();
+    expect(historyFetches.at(-1)).toBe('/api/messages?channel=general&before=301&limit=500');
+    heldOlder.shift()!();
+    await settle();
+    expect(shownIds()).toContain('10');
+    expect(log.querySelector('[data-id="10"]')!.className.split(' ')).toContain('flash');
+  });
+
+  it('R2: a jump still loading is dropped once another result is chosen', async () => {
+    const { byId, heldOlder } = await loadPage(history, { holdOlder: true });
+    const log = byId.get('log')!;
+    (await searchFor(byId, 'needle')).find((r: any) => String(r.dataset.id) === '10')!.fire('click'); // held
+    await settle();
+    (await searchFor(byId, 'needle')).find((r: any) => String(r.dataset.id) === '690')!.fire('click');
+    await settle();
+    expect(log.querySelector('[data-id="690"]')!.scrolledTo).toBe(true);
+    heldOlder.shift()!();
+    await settle();
+    const ten = log.querySelector('[data-id="10"]');
+    expect(ten?.scrolledTo ?? false).toBe(false);
+    expect(heldOlder).toHaveLength(0); // and it stopped asking
   });
 });
 
