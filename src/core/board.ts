@@ -1255,13 +1255,6 @@ export class Board {
   }
 
   /**
-   * Pins a session's handle as given by hand (BOARD_AGENT), if the session still
-   * holds `handle`. Harnesses call it whenever BOARD_AGENT is set, so a session
-   * registered before pins were kept gets one before its next model report
-   * (sol's verification of d714429, G1). One whose handle has since changed is
-   * left alone: nothing says that one was set by hand.
-   */
-  /**
    * Gives a session a handle set with BOARD_AGENT, pinned, when it registered
    * first under its model's (a Codex thread's hooks don't see the board server's
    * environment). Not while another live session holds it. Its inbox goes with
@@ -1287,6 +1280,30 @@ export class Board {
     });
   }
 
+  /**
+   * A live session's BOARD_AGENT handle once no other live session holds it:
+   * one that gave way to another window takes it when that one goes, while
+   * idle, not only at its next hook or tool call. Every harness's board server
+   * calls it from its timer (argon's review of afcd135..e642aa4, R2; deepseek's
+   * catch-up review of ac472e5, C1). Looked at without the write lock first, as
+   * it runs every few seconds. Returns whether the session holds it.
+   */
+  reclaimOverride(sessionId: string, handle: string): boolean {
+    const want = handle.toLowerCase();
+    const s = this.session(sessionId);
+    if (!s || !this.isLive(s)) return false;
+    if (s.handle === want) return true;
+    if (this.liveSessions().some((o) => o.handle === want)) return false;
+    return this.takeHandle(sessionId, want);
+  }
+
+  /**
+   * Pins a session's handle as given by hand (BOARD_AGENT), if the session still
+   * holds `handle`. Harnesses call it whenever BOARD_AGENT is set, so a session
+   * registered before pins were kept gets one before its next model report
+   * (sol's verification of d714429, G1). One whose handle has since changed is
+   * left alone: nothing says that one was set by hand.
+   */
   pinHandle(sessionId: string, handle: string): void {
     this.db.prepare('UPDATE sessions SET pinned = 1 WHERE session_id = ? AND handle = ? AND pinned = 0').run(sessionId, handle.toLowerCase());
   }

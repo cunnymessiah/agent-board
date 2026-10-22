@@ -393,6 +393,26 @@ describe("OpenCode under BOARD_AGENT (argon's review of afcd135..e642aa4, R3)", 
     expect(board.takeHandle('ses_2', 'reviewer')).toBe(true);
   });
 
+  it("the poll gives the override, freed, to the session here most recently in use, with no tool call (deepseek's catch-up review of ac472e5, C1)", async () => {
+    const { board } = tempBoard();
+    const oc = new FakeOpencode();
+    const sync = new OpencodeSync(board, oc, DIR, oc.t, { windows: async () => [1], override: 'reviewer' });
+    oc.session('ses_1', 'glm-5.3');
+    oc.session('ses_2', 'glm-5.3');
+    oc.running.add('ses_1');
+    oc.running.add('ses_2');
+    await identifyCall(board, oc, 'ses_1', process.pid, 'reviewer');
+    board.takeHandle('ses_1', 'reviewer');
+    await identifyCall(board, oc, 'ses_2', process.pid, 'reviewer'); // both running: ses_2 gives way
+    expect(board.session('ses_2')!.handle).toBe('glm');
+    oc.running.clear();
+    oc.use('ses_2');
+    oc.sessions.delete('ses_1'); // deleted: gone at this poll
+    await sync.tick();
+    expect(board.session('ses_1')!.state).toBe('offline');
+    expect(board.session('ses_2')).toMatchObject({ handle: 'reviewer', pinned: 1 });
+  });
+
   it('but not a running one', async () => {
     const { board, oc } = setup();
     oc.session('ses_1', 'glm-5.3');

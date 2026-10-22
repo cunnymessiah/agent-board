@@ -415,6 +415,30 @@ describe('MCP server', () => {
     }
   });
 
+  it("a session that gave way to another window takes BOARD_AGENT once that one has gone, with no tool call (argon's review of afcd135..e642aa4, R2)", async () => {
+    const until = async (cond: () => boolean) => {
+      const end = Date.now() + 8000;
+      while (!cond()) {
+        if (Date.now() > end) throw new Error('timed out waiting');
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { ...process.env, BOARD_ROOM_DIR: dir }));
+    // Another window (its own Claude process) holds @reviewer; this one, under the same override, gave way.
+    b.registerSession({ sessionId: 'first', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', cwd: dir, harnessPid: process.ppid, state: 'idle' });
+    b.registerSession({ sessionId: 'second', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', cwd: dir, harnessPid: process.pid, state: 'idle' });
+    expect(b.session('second')!.handle).toBe('opus');
+    await connect(dir, { BOARD_HARNESS: 'claude-code', CLAUDE_PID: String(process.pid), BOARD_AGENT: 'reviewer' }, dir);
+    await until(() => b.session('second')!.mcp_pid !== null); // the server linked it
+    await new Promise((r) => setTimeout(r, 2500));
+    expect(b.session('second')!.handle).toBe('opus'); // not while the first holds it
+    b.setSessionState('first', 'offline'); // that window closes
+    await until(() => b.session('second')!.handle === 'reviewer');
+    expect(b.session('second')!.pinned).toBe(1);
+    b.close();
+  });
+
   it("links the one unlinked session of its harness in its directory when the harness pid can't be matched, never one of two (fable's project review, F2)", async () => {
     const dir = tempDir();
     const b = Board.open(resolveRoom(dir, { ...process.env, BOARD_ROOM_DIR: dir }));
@@ -425,6 +449,9 @@ describe('MCP server', () => {
     expect(b.session('real')!.mcp_pid).not.toBeNull();
     // Its harness is the server's parent from now on: when that ends, so does the session (opus's final review, F10).
     expect(b.session('real')!.harness_pid).toBe(process.pid);
+    // With its start time where the process table has one, so a process that gets
+    // the pid later doesn't keep the session live (deepseek's catch-up review of ac472e5, C3).
+    if (process.platform === 'win32') expect(b.session('real')!.harness_proc).toMatch(new RegExp(`^${process.pid}@[0-9]+$`));
     // And on every call after, though it has a server now (fable's verification of d7d141b),
     // also once another unlinked session turns up in the directory.
     expect((await call(c, 'board_post', { body: 'still me' })).text).toMatch(/opus: still me/);

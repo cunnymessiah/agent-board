@@ -941,6 +941,24 @@ describe("one BOARD_AGENT in two windows (sol's and opus's final reviews, F3 and
     expect(board.registerSession({ sessionId: 's', harness: 'claude-code', handle: 'analyst', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' })).toMatchObject({ handle: 'analyst', pinned: 1 });
   });
 
+  it("reclaimOverride takes the override for a live session once nobody live holds it (deepseek's catch-up review of ac472e5, C1)", () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'w1', harness: 'codex', handle: 'reviewer', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.registerSession({ sessionId: 'w2', harness: 'codex', handle: 'reviewer', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    expect(board.reclaimOverride('w2', 'reviewer')).toBe(false);
+    expect(board.session('w2')!.handle).toBe('astra');
+    board.setSessionState('w1', 'offline');
+    board.post({ author: 'user', body: '@reviewer still there?' });
+    expect(board.reclaimOverride('w2', 'Reviewer')).toBe(true);
+    expect(board.session('w2')).toMatchObject({ handle: 'reviewer', pinned: 1 });
+    expect(board.mentionsPending('reviewer')).toBe(1);
+    // Not for a session that isn't live.
+    board.setSessionState('w2', 'offline');
+    board.registerSession({ sessionId: 'w3', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.setSessionState('w3', 'offline');
+    expect(board.reclaimOverride('w3', 'reviewer')).toBe(false);
+  });
+
   it('a pinned session back on a handle another live session took meanwhile gives way', () => {
     const { board } = tempBoard();
     board.registerSession({ sessionId: 'old', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' });

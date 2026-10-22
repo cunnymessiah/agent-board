@@ -184,6 +184,8 @@ export interface SyncOptions {
   windows?: () => Promise<number[]>;
   /** How often to look for windows. */
   windowCheckMs?: number;
+  /** BOARD_AGENT on the board server: every session here is meant to be it, one at a time. */
+  override?: string | null;
 }
 
 /**
@@ -202,6 +204,7 @@ export class OpencodeSync {
   private readonly startedAt: number;
   private readonly log: (line: string) => void;
   private readonly mcpPid: number;
+  private readonly override: string | null;
   /**
    * Per session, the newest `time.updated` and `time.viewed` seen so far, never
    * earlier than our start. Kept apart and monotonic: comparing a view with an
@@ -223,6 +226,7 @@ export class OpencodeSync {
     this.mcpPid = opts.mcpPid ?? process.pid;
     this.windows = opts.windows ?? opencodeWindows;
     this.windowCheckMs = opts.windowCheckMs ?? 15_000;
+    this.override = opts.override ?? null;
   }
 
   /** The service to talk to: a restarted OpenCode service has a new address and password. */
@@ -357,7 +361,25 @@ export class OpencodeSync {
       }
     }
     this.markGone((id) => byId.has(id) || calledSince(id, polled));
+    this.reclaimOverride(here, running);
     await this.deliver(running);
+  }
+
+  /**
+   * BOARD_AGENT, once no live session holds it, for the session here most
+   * recently in use: as a tool call would give it, but while idle, so a
+   * mention of it can wake one (deepseek's catch-up review of ac472e5, C1).
+   */
+  private reclaimOverride(here: OpencodeSession[], running: (id: string) => boolean): void {
+    if (!this.override) return;
+    const mine = (id: string) => {
+      const r = this.board.session(id);
+      return !!r && this.board.isLive(r) && this.sameService(r) && this.board.linkedTo(r, this.mcpPid);
+    };
+    // Running ones first, then by activity: `here` is oldest first.
+    const order = [...here].reverse().sort((a, b) => Number(running(b.id)) - Number(running(a.id)));
+    const next = order.find((s) => mine(s.id));
+    if (next) this.board.reclaimOverride(next.id, this.override);
   }
 
   private async follow(s: OpencodeSession, active: (id: string) => boolean, byId: Map<string, OpencodeSession>, polled: number): Promise<void> {

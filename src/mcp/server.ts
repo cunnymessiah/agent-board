@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService, readServiceInfo } from '../adapters/opencode-client.ts';
-import { Board, BoardError, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexWindows, pidAlive, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
+import { Board, BoardError, type ProcInfo, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexWindows, pidAlive, procOf, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
 import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
@@ -26,13 +26,18 @@ class SubagentCall extends BoardError {
 class Identity {
   readonly provisionalId = `mcp-${process.pid}-${Date.now()}`;
   sessionId: string | null = null;
-  private ancestorPids: number[] | null = null;
+  private chain: ProcInfo[] | null = null;
 
   /** Our parent first (cheap); the full ancestor chain only if that finds nothing. */
   candidatePids(full: boolean): number[] {
     if (!full) return [process.ppid];
-    this.ancestorPids ??= ancestors().map((p) => p.pid);
-    return this.ancestorPids;
+    return this.ancestors().map((p) => p.pid);
+  }
+
+  /** Our ancestors, listed once (a process-table query on Windows). */
+  ancestors(): ProcInfo[] {
+    this.chain ??= ancestors();
+    return this.chain;
   }
 }
 
@@ -104,6 +109,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
    * review, F2).
    */
   function unlinkedHere(b: Board): SessionRow | null {
+    // When our parent started, so the session doesn't come back to life with a
+    // process that later gets its pid (deepseek's catch-up review of ac472e5, C3).
+    // Listed before the write lock; already, when pid matching came first.
+    const parent = identity.ancestors().find((p) => p.pid === process.ppid);
     // Chosen and linked under the write lock: two servers in one directory can't
     // both take the same session (sol's catch-up review, R3).
     return b.tx(() => {
@@ -126,7 +135,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       // Its harness is the process that started this server: recorded, the
       // session ends with it, not stays live with nothing behind it once this
       // server exits and unlinks (opus's final review, F10).
-      b.db.prepare('UPDATE sessions SET harness_pid = ? WHERE session_id = ? AND harness_pid IS NULL').run(process.ppid, found[0].session_id);
+      b.db
+        .prepare('UPDATE sessions SET harness_pid = ?, harness_proc = ? WHERE session_id = ? AND harness_pid IS NULL')
+        .run(process.ppid, procOf(process.ppid, parent?.started ?? null), found[0].session_id);
       return b.session(found[0].session_id);
     });
   }
@@ -690,6 +701,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         b.setStandby(process.pid, identity.sessionId ? null : { harness, harnessPid: process.ppid, cwd: process.cwd(), since: startedAt, ...(subagent ? { subagent } : {}) });
         // The daemon keeps a thread loaded for 30 minutes after its window closes:
         // the window's own process is what says it closed (see adapters/codex-window.ts).
+        // As Claude Code's server does: a thread that gave way to another window's
+        // takes the override once that one has gone (deepseek's catch-up review of ac472e5, C1).
+        if (mine && mine.mcp_pid === process.pid && env.BOARD_AGENT) b.reclaimOverride(mine.session_id, env.BOARD_AGENT);
         if (mine && mine.mcp_pid === process.pid) {
           if (!windowLooked) {
             windowLooked = true;
@@ -737,8 +751,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         if (cur && cur.session_id !== identity.provisionalId && b.isLive(cur)) {
           // One that gave way while another window held the override takes it once
           // that one has gone (argon's review of afcd135..e642aa4, R2).
-          const want = env.BOARD_AGENT?.toLowerCase();
-          if (want && cur.handle !== want && !b.liveSessions().some((s) => s.handle === want)) b.takeHandle(cur.session_id, want);
+          if (env.BOARD_AGENT) b.reclaimOverride(cur.session_id, env.BOARD_AGENT);
           return;
         }
         if (!linkHookSession(b) || identity.sessionId === identity.provisionalId) return;
@@ -770,7 +783,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         const b = await getBoard();
         const api = opencodeApi();
         if (!api) return;
-        sync ??= new OpencodeSync(b, api, process.cwd(), startedAt, { log: wakerLog(b) });
+        sync ??= new OpencodeSync(b, api, process.cwd(), startedAt, { log: wakerLog(b), override: env.BOARD_AGENT || null });
         sync.useApi(api);
         await sync.tick();
       } catch (e) {
