@@ -342,16 +342,14 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const sessionId = opencodeSessionOf(extra);
     const api = sessionId ? opencodeApi() : null;
     if (!sessionId || !api) return null;
-    const who = await identifyCall(b, api, sessionId, process.pid, env.BOARD_AGENT || null);
+    // The session whose call made the stand-in gets what it left, as it registers
+    // (argon's review of c9401ec..02f40bd, R3; sol's review of 02f40bd..6d3f3d2, R1).
+    // This server serves every session in the directory, so another session's call only ends it.
+    const standIn = standInFor === sessionId ? identity.provisionalId : null;
+    const who = await identifyCall(b, api, sessionId, process.pid, env.BOARD_AGENT || null, standIn);
     if (who?.viaSubagent) return who; // refused by the caller; nothing changes for it
-    if (who && b.session(identity.provisionalId)) {
-      identity.sessionId = null;
-      // The session whose call made it gets what it left (argon's review of
-      // c9401ec..02f40bd, R3). This server serves every session in the directory,
-      // so another session's call only ends it.
-      if (standInFor === sessionId) return { ...who, handle: dropProvisional(b, sessionId) ?? who.handle };
-      b.deleteSession(identity.provisionalId);
-    }
+    if (who && identity.sessionId === identity.provisionalId) identity.sessionId = null;
+    if (who && b.session(identity.provisionalId)) b.deleteSession(identity.provisionalId);
     return who;
   }
 

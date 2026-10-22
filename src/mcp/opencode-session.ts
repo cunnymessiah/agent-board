@@ -149,6 +149,7 @@ function calledSince(id: string, t: number): boolean {
  * The board identity behind a tool call's session: its handle, or `viaSubagent`
  * for a subagent's session, whose calls are refused. The caller is mid-turn, so
  * it is the most recently active; only a peer that is running too keeps its handle.
+ * `standInId` names a stand-in session this session's call made, which it replaces.
  */
 export async function identifyCall(
   board: Board,
@@ -156,6 +157,7 @@ export async function identifyCall(
   sessionId: string,
   mcpPid: number = process.pid,
   override: string | null = null,
+  standInId: string | null = null,
 ): Promise<{ handle: string; viaSubagent: boolean } | null> {
   const s = await api.getSession(sessionId);
   if (!s) return null;
@@ -167,7 +169,16 @@ export async function identifyCall(
   const now = Date.now();
   lastCalls.set(sessionId, now);
   const live = board.liveSessions().filter((r) => r.harness === HARNESS && r.session_id !== sessionId);
-  const row = registerOpencodeSession(board, s, { servicePid: api.pid, mcpPid, state: 'working', keep: (id) => running.has(id), override });
+  // A stand-in this session's call made (board_join's, see the board server) goes
+  // before it registers, so settling it can't drop the stand-in's claims first,
+  // and hands over in the same transaction (sol's review of 02f40bd..6d3f3d2, R1).
+  const row = board.tx(() => {
+    const standIn = standInId && s.model ? board.takeStandIn(standInId) : null;
+    const r = registerOpencodeSession(board, s, { servicePid: api.pid, mcpPid, state: 'working', keep: (id) => running.has(id), override });
+    if (!r || !standIn) return r;
+    board.inheritStandIn(r.session_id, standIn);
+    return board.session(r.session_id);
+  });
   for (const r of live) if (board.session(r.session_id)?.state === 'offline') lastRetired.set(r.session_id, now);
   return row ? { handle: row.handle, viaSubagent: false } : null;
 }

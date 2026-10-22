@@ -90,6 +90,25 @@ describe('OpenCode identity', () => {
     expect(await identifyCall(board, oc, 'ses_missing')).toBeNull();
   });
 
+  it("a call replacing the stand-in its session made keeps the stand-in's claims and mentions, though registering settles onto its handle (sol's review of 02f40bd..6d3f3d2, R1)", async () => {
+    const { board, oc } = setup();
+    oc.session('ses_a', 'glm-5.3');
+    expect(await identifyCall(board, oc, 'ses_a')).toEqual({ handle: 'glm', viaSubagent: false });
+    board.setSessionState('ses_a', 'offline');
+    // board_join's stand-in, made by ses_a's call while the service couldn't be reached.
+    board.registerSession({ sessionId: 'mcp-1', harness: 'opencode', model: 'glm-5.3', cwd: DIR, mcpPid: process.pid, state: 'idle' });
+    board.setSessionState('ses_a', 'idle');
+    board.settleHandle('ses_a');
+    board.setSessionState('ses_a', 'offline');
+    expect([board.session('mcp-1')!.handle, board.session('ses_a')!.handle]).toEqual(['glm', 'glm-2']);
+    board.claim('glm', ['src/stand.ts'], null);
+    board.post({ author: 'user', body: '@glm for the stand-in' });
+    expect(await identifyCall(board, oc, 'ses_a', process.pid, null, 'mcp-1')).toEqual({ handle: 'glm', viaSubagent: false });
+    expect(board.session('mcp-1')).toBeNull();
+    expect(board.claims().map((c) => [c.handle, c.path])).toEqual([['glm', 'src/stand.ts']]);
+    expect(board.unreadMentions('glm').map((m) => m.body)).toEqual(['@glm for the stand-in']);
+  });
+
   it('is live while the board MCP server delivering to it runs, and rejoins a new one (web review OpenCode #3 repro)', async () => {
     const { board, oc } = setup();
     oc.session('ses_1', 'glm-5.3');
