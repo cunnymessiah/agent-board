@@ -392,9 +392,13 @@ export const PAGE = /* html */ `<!doctype html>
   @keyframes bounce { 0%, 60%, 100% { transform: none; opacity: .5; } 30% { transform: translateY(-3px); opacity: 1; } }
   #hint { color: var(--muted); text-align: right; }
   #hint.error { color: var(--danger); }
-  #jump { position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); margin-bottom: 10px; display: none; border: 0;
-          border-radius: 999px; padding: 5px 14px; background: var(--accent); color: #fff; font-size: 13px; font-weight: 600; cursor: pointer;
-          box-shadow: 0 4px 12px rgba(0,0,0,.3); white-space: nowrap; }
+  /* Scrolled up: what's below, and a way back to the newest message. */
+  #jump { position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); margin-bottom: 10px; display: none;
+          align-items: center; gap: 16px; padding: 6px 6px 6px 18px; border-radius: 12px; background: var(--side);
+          border: 1px solid var(--line); box-shadow: 0 4px 12px rgba(0,0,0,.3); white-space: nowrap; z-index: 1; }
+  #jump-text { color: var(--strong); font-size: 14px; font-weight: 600; }
+  #jump-go { border: 0; border-radius: 8px; padding: 7px 14px; background: var(--accent); color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
+  #jump-go:hover { filter: brightness(1.1); }
   #suggest { position: absolute; left: 16px; right: 16px; bottom: 100%; margin-bottom: 6px; background: var(--side); border-radius: 8px;
              box-shadow: 0 8px 24px rgba(0,0,0,.35); display: none; padding: 6px; z-index: 2; }
   #suggest h2 { margin: 2px 6px 6px; }
@@ -494,7 +498,7 @@ ${SPRITE}
   <div id="log"></div>
   <div id="results" role="region" aria-label="Search results"></div>
   <form id="composer" autocomplete="off">
-    <button id="jump" type="button"></button>
+    <div id="jump" role="status"><span id="jump-text"></span><button id="jump-go" type="button">Jump to present</button></div>
     <div id="suggest"></div>
     <div id="pending"></div>
     <div class="box">
@@ -1047,10 +1051,15 @@ ${SPRITE}
     return log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   }
 
+  // The jump bar: new messages arrived below, or you're over two screens up
+  // in older history (as Discord shows it). Its button goes to the newest.
   function showJump() {
-    const jump = el('jump');
-    jump.textContent = missed ? missed + ' new message' + (missed === 1 ? '' : 's') + '  ↓' : '';
-    jump.style.display = missed ? 'block' : 'none';
+    const log = el('log');
+    const far = log.scrollHeight - log.scrollTop - log.clientHeight > 2 * log.clientHeight;
+    const text = missed ? missed + ' new message' + (missed === 1 ? '' : 's') : far ? "You're viewing older messages" : '';
+    const display = text ? 'flex' : 'none';
+    if (el('jump-text').textContent !== text) el('jump-text').textContent = text;
+    if (el('jump').style.display !== display) el('jump').style.display = display;
   }
 
   // quiet: history being loaded, not a new arrival.
@@ -1608,13 +1617,15 @@ ${SPRITE}
   el('search').addEventListener('input', () => {
     if (!el('search').value.trim()) closeResults();
   });
-  el('jump').addEventListener('click', () => { el('log').scrollTop = el('log').scrollHeight; });
+  el('jump-go').addEventListener('click', () => {
+    el('log').scrollTop = el('log').scrollHeight;
+    missed = 0;
+    showJump();
+  });
   el('log').addEventListener('scroll', () => {
     if (el('log').scrollTop < 300) loadOlder();
-    if (missed && atBottom()) {
-      missed = 0;
-      showJump();
-    }
+    if (missed && atBottom()) missed = 0;
+    showJump();
   });
 
   // Composer: Enter sends as @user, Shift+Enter starts a new line, @ suggests handles.

@@ -674,6 +674,36 @@ describe('web page history and search', () => {
     expect(historyFetches).toHaveLength(3); // nothing older to ask for
   });
 
+  it('shows a jump-to-present bar over two screens up, or when new messages arrive below; its button goes to the newest', async () => {
+    const { byId, emit } = await loadPage(Array.from({ length: 50 }, (_, i) => msg(i + 1, 'astra', `m${i + 1}`)));
+    const log = byId.get('log')!;
+    const bar = byId.get('jump')!;
+    const scrollTo = (top: number) => {
+      log.scrollTop = top;
+      log.fire('scroll');
+    };
+    log.scrollHeight = 5000;
+    log.clientHeight = 500;
+    scrollTo(4500); // the bottom
+    expect(bar.style.display).toBe('none');
+    scrollTo(3600); // under two screens up
+    expect(bar.style.display).toBe('none');
+    scrollTo(3400); // over two
+    expect(bar.style.display).toBe('flex');
+    expect(byId.get('jump-text')!.textContent).toBe("You're viewing older messages");
+    byId.get('jump-go')!.fire('click');
+    expect(log.scrollTop).toBe(5000);
+    log.fire('scroll');
+    expect(bar.style.display).toBe('none');
+    // A little way up, a new message below says so.
+    scrollTo(4000);
+    emit('message', msg(51, 'astra', 'new'));
+    expect(bar.style.display).toBe('flex');
+    expect(byId.get('jump-text')!.textContent).toBe('1 new message');
+    scrollTo(4500);
+    expect(bar.style.display).toBe('none');
+  });
+
   it('searches from the header: results in the log\'s place, highlighted and paged; a click shows the message in its channel', async () => {
     const history = [
       ...Array.from({ length: 250 }, (_, i) => msg(i + 1, 'astra', i === 9 ? 'the Parser fails on tabs' : `m${i + 1}`)),
