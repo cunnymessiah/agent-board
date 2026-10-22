@@ -410,12 +410,20 @@ export function modelSwitch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
 export function sessionEnd(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
   const board = openFor(input, env);
   try {
-    const s = sessionOf(board, input);
-    if (s) board.setSessionState(s.session_id, 'offline');
-    // Ended: its watcher no longer registers or wakes it, also one not registered
-    // (sol's verification of a8c7cc5, R3). A newer conversation's record stays.
-    const pid = s ? s.harness_pid : input.session_id ? (claudeProc(env)?.pid ?? null) : null;
-    if (pid !== null && input.session_id && board.getMeta(claudeCurrentKey(pid)) === input.session_id) board.setMeta(claudeCurrentKey(pid), '');
+    const harness = input.session_id ? claudeProc(env) : null;
+    // Checked and cleared in one transaction: a newer conversation's SessionStart
+    // in the same process may write its record meanwhile (opus's full review of c9401ec, O5).
+    board.tx(() => {
+      const s = sessionOf(board, input);
+      if (s) board.setSessionState(s.session_id, 'offline');
+      if (!input.session_id) return;
+      // Ended: its watcher no longer registers or wakes it, also one not registered
+      // (sol's verification of a8c7cc5, R3). A newer conversation's record stays.
+      const pid = s ? s.harness_pid : (harness?.pid ?? null);
+      if (pid !== null && board.getMeta(claudeCurrentKey(pid)) === input.session_id) board.setMeta(claudeCurrentKey(pid), '');
+      // Nor is a state noted for it to register with wanted any more (O4).
+      board.setMeta(unregisteredKey(input.session_id), null);
+    });
     return ok();
   } finally {
     board.close();

@@ -453,11 +453,16 @@ describe('board web tab icon', () => {
 
 describe('mention highlighting', () => {
   it("highlights exactly what the board reads as a mention (deepseek's check of a412a42)", () => {
-    // The page's own pattern, as served: it is a copy, so it can drift from parseMentions.
-    const source = /const MENTION = \/(.+)\/;/.exec(PAGE)?.[1];
-    expect(source).toBeTruthy();
-    const mention = new RegExp(source!, 'gi');
-    const highlighted = (body: string) => [...new Set([...body.matchAll(mention)].map((m) => m[1].slice(1).toLowerCase()))];
+    // The page's own patterns, as served: they are copies, so they can drift from
+    // parseMentions. Combined as the page combines them: code and links come first
+    // where they start earlier (opus's full review of c9401ec, O3).
+    const pattern = (name: string) => {
+      const source = new RegExp(`const ${name} = /(.+)/;`).exec(PAGE)?.[1];
+      expect(source, name).toBeTruthy();
+      return source!;
+    };
+    const token = new RegExp(['FENCE', 'INLINE', 'MENTION', 'LINK', 'FILE'].map(pattern).join('|'), 'gi');
+    const highlighted = (body: string) => [...new Set([...body.matchAll(token)].filter((m) => m[3]).map((m) => m[3].slice(1).toLowerCase()))];
     const cases = [
       'ask @opus.',
       'see.@opus',
@@ -473,6 +478,19 @@ describe('mention highlighting', () => {
       'mail x@astra.dev',
       '@@opus',
       'two: @opus @astra',
+      // Code and links: shown as such, and no mention.
+      '```\n@opus in a block\n``` then @astra',
+      '```\n@opus in a block left open',
+      '``@opus` after an empty span',
+      '`@opus` and @astra',
+      'see https://example.com/x?u=@opus',
+      'see https://example.com/a.@opus, and @astra',
+      'see https://example.com/x @opus',
+      '(https://example.com)@opus',
+      // Paths.
+      'look at node_modules/@types/node/index.d.ts @opus',
+      'in C:\\@opus\\notes.md',
+      '@opus/notes.md',
     ];
     for (const body of cases) expect(highlighted(body), body).toEqual(parseMentions(body));
   });

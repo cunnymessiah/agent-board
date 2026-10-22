@@ -1,11 +1,18 @@
-// Not after a word character, @ or / (an email, or a URL like medium.com/@opus/…:
-// opus's final review, F15). The whole name is read, so one longer than a handle
+// Not after a word character, @, / or \ (an email, a path, or a URL like
+// medium.com/@opus/…: opus's final review, F15). The whole name is read, so one longer than a handle
 // can be is no mention, rather than a mention of its first 32 characters (sol's final review, F1).
-const MENTION = /(?<![\w@/])@([a-z][a-z0-9_-]*)/gi;
+const MENTION = /(?<![\w@/\\])@([a-z][a-z0-9_-]*)/gi;
 
-/** Removes fenced blocks and inline code spans so mentions inside them don't count. */
+/**
+ * Removes fenced blocks, inline code spans and links so mentions inside them
+ * don't count: the web view shows them as code and links, not as mentions
+ * (opus's full review of c9401ec, O3).
+ */
 function stripCode(body: string): string {
-  return body.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/`[^`\n]*`/g, ' ');
+  return body
+    .replace(/```[\s\S]*?(```|$)/g, ' ')
+    .replace(/`[^`\n]*`/g, ' ')
+    .replace(/https?:\/\/[^\s<>"'`]+/gi, ' ');
 }
 
 /**

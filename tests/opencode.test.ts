@@ -609,6 +609,32 @@ describe("a poll older than a tool call (sol's final review, F7)", () => {
     expect(board.isLive(board.session('ses_b')!)).toBe(true);
   });
 
+  it("nor is one back, in a listing taken after the call, for a use from before it that the last poll missed (opus's full review of c9401ec, O2)", async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_a', 'glm-5.3');
+    oc.session('ses_b', 'glm-5.3');
+    oc.use('ses_a');
+    await sync.tick();
+    expect(board.session('ses_a')!.handle).toBe('glm');
+    // Between two polls the user looks at A briefly, then starts a turn in B, which calls a board tool.
+    await new Promise((r) => setTimeout(r, 5));
+    oc.use('ses_a');
+    await new Promise((r) => setTimeout(r, 5));
+    oc.use('ses_b');
+    oc.running.add('ses_b');
+    expect(await identifyCall(board, oc, 'ses_b')).toEqual({ handle: 'glm', viaSubagent: false });
+    expect(board.session('ses_a')!.state).toBe('offline');
+    await new Promise((r) => setTimeout(r, 5));
+    await sync.tick();
+    expect(board.liveSessions().map((r) => [r.session_id, r.handle])).toEqual([['ses_b', 'glm']]);
+    // Used again after the call, it is back.
+    oc.running.delete('ses_b');
+    await new Promise((r) => setTimeout(r, 5));
+    oc.use('ses_a');
+    await sync.tick();
+    expect(board.isLive(board.session('ses_a')!)).toBe(true);
+  });
+
   it("doesn't put back the model a call has since switched from (sol's verification of the fixes, R3)", async () => {
     const { board, oc, sync } = setup();
     oc.session('ses_1', 'gpt-6-astra');

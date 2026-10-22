@@ -14,6 +14,11 @@ describe('parseMentions', () => {
     expect(parseMentions('see `@astra` and\n```\n@opus\n```\nbut @sol')).toEqual(['sol']);
   });
 
+  it("ignores links and Windows paths, which the web view shows as such (opus's full review of c9401ec, O3)", () => {
+    expect(parseMentions('see https://example.com/x?u=@astra and http://a.dev/b.@opus, then @sol')).toEqual(['sol']);
+    expect(parseMentions('in C:\\@astra\\notes.md')).toEqual([]);
+  });
+
   it('trims trailing punctuation-like characters', () => {
     expect(parseMentions('@astra- done, @opus_: yes, (@sol)')).toEqual(['astra', 'opus', 'sol']);
   });

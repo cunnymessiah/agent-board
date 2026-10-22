@@ -161,8 +161,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     identity.sessionId = s.session_id;
     // The provisional session (from board_join) held the model's handle, so the
     // hook's session got a numbered one: it takes the handle and its mentions back (opus review, P2-3).
-    if (dropProvisional(b)) return b.settleHandle(s.session_id) || s.handle;
-    return s.handle;
+    return dropProvisional(b, s.session_id) || s.handle;
   }
 
   type CallExtra = { _meta?: Record<string, unknown> } | undefined;
@@ -192,13 +191,14 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
 
   /**
    * The session board_join made while the Codex daemon couldn't say which thread
-   * this is: once the real thread is known it goes, or it would keep the handle
-   * (and its mentions) from the real one (deepseek's project review #3).
+   * this is (or before a Claude conversation's hooks registered it): once the
+   * real one is known it goes, or it would keep the handle (and its mentions)
+   * from the real one (deepseek's project review #3); what it was sent goes to
+   * the real one (opus's full review of c9401ec, O1). Returns the real one's
+   * handle, or null when there was none.
    */
-  function dropProvisional(b: Board): boolean {
-    if (!b.session(identity.provisionalId)) return false;
-    b.deleteSession(identity.provisionalId);
-    return true;
+  function dropProvisional(b: Board, sessionId: string): string | null {
+    return b.replaceStandIn(identity.provisionalId, sessionId);
   }
 
   /** Whether each thread a call came from is a subagent's, as the daemon said; asked once per thread. */
@@ -263,7 +263,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     // One whose board server died comes back through registerThread (argon's review #2).
     if (existing && existing.state !== 'offline' && b.isLive(existing)) {
       if (!fromDiscovery) dropWrongDiscovery(b, threadId);
-      if (dropProvisional(b)) b.settleHandle(threadId);
+      dropProvisional(b, threadId);
       if (!b.linkedTo(existing, process.pid)) b.linkMcp(threadId, process.pid);
       identity.sessionId = threadId;
       if (fromDiscovery) discovered = { id: threadId, created: false };
@@ -280,12 +280,15 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       // which thread this server belongs to.
       if (thread.parentThreadId) throw new SubagentCall();
       if (!fromDiscovery) dropWrongDiscovery(b, threadId);
-      dropProvisional(b);
+      // Gone before the thread registers, so it doesn't hold the thread's handle.
+      const standIn = b.session(identity.provisionalId);
+      if (standIn) b.deleteSession(standIn.session_id);
       const s = registerThread(b, thread, process.pid, process.ppid, env.BOARD_AGENT || null);
       if (!s) return null;
       identity.sessionId = s.session_id;
       if (fromDiscovery) discovered = { id: threadId, created: !existing };
       overrideHandle(b, s.session_id);
+      if (standIn) b.inheritStandIn(s.session_id, standIn);
       const handle = b.session(s.session_id)?.handle ?? s.handle;
       debug('adopted', { thread: threadId, handle, fromDiscovery });
       return handle;
@@ -746,7 +749,11 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   // session registers at its first Stop; argon's review of b8c7daf, R2), and from
   // startup, for a resumed one that hasn't used the board yet (deepseek's review
   // of e5147a4..68b63a2, D1). Also again for a new session after /clear.
-  if (harness !== 'codex' && harness !== 'opencode' && (env.BOARD_AGENT || env.BOARD_MODEL)) {
+  // Without one, while board_join's stand-in speaks for a conversation the hooks
+  // haven't registered yet: once they have, mentions of it reach the conversation's
+  // watcher, not wait for its next tool call (opus's full review of c9401ec, O1).
+  if (harness !== 'codex' && harness !== 'opencode') {
+    const override = !!(env.BOARD_AGENT || env.BOARD_MODEL);
     let busy = false;
     setInterval(async () => {
       // Not before the client has said what it is: the room comes from its roots
@@ -754,6 +761,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       if (busy || !server.server.getClientCapabilities()) return;
       busy = true;
       try {
+        if (!override && !board?.session(identity.provisionalId)) return;
         const b = board ?? (await getBoard());
         const cur = identity.sessionId ? b.session(identity.sessionId) : null;
         // One its Claude process has left is looked for again (argon's review of ac472e5..a8c2708, R1).
@@ -765,7 +773,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         }
         if (!linkHookSession(b) || identity.sessionId === identity.provisionalId) return;
         if (env.BOARD_AGENT) b.takeHandle(identity.sessionId!, env.BOARD_AGENT);
-        debug('linked-override', { session: identity.sessionId });
+        debug('linked', { session: identity.sessionId, override });
       } catch {
         // No board here, or a busy one: the next tick tries again.
       } finally {

@@ -1313,6 +1313,29 @@ describe('settling handles (settleHandle)', () => {
     expect(board.mentionsPending('astra-2')).toBe(0);
   });
 
+  it("a board server's stand-in leaves what it was sent, its channels and its claims to the session it stood in for (opus's full review of c9401ec, O1)", () => {
+    const { board } = tempBoard();
+    reg(board, 'a');
+    board.claim('astra', ['src/a.ts'], null);
+    expect(reg(board, 'mcp-1').handle).toBe('astra-2'); // board_join's, before the daemon said which thread
+    board.claim('astra-2', ['src/b.ts'], null);
+    board.post({ author: 'user', body: '@astra-2 for the stand-in' });
+    expect(board.replaceStandIn('mcp-1', 'a')).toBe('astra');
+    expect(board.session('mcp-1')).toBeNull();
+    expect(board.unreadMentions('astra').map((m) => m.body)).toEqual(['@astra-2 for the stand-in']);
+    expect(board.mentionsPending('astra-2')).toBe(0);
+    // The thread's own claims stay; the stand-in's join them.
+    expect(board.claims().map((c) => [c.handle, c.path]).sort()).toEqual([['astra', 'src/a.ts'], ['astra', 'src/b.ts']]);
+    expect(board.replaceStandIn('mcp-1', 'a')).toBeNull(); // gone already
+    // Not an inbox another session holds too.
+    expect(reg(board, 'b').handle).toBe('astra-2');
+    reg(board, 'mcp-2');
+    board.db.prepare("UPDATE sessions SET handle = 'astra-2' WHERE session_id = 'mcp-2'").run();
+    board.post({ author: 'user', body: '@astra-2 for b' });
+    board.replaceStandIn('mcp-2', 'a');
+    expect(board.mentionsPending('astra-2')).toBe(1);
+  });
+
   it('a returning session whose handle another took gets a free one and leaves that inbox alone', () => {
     const { board } = tempBoard();
     reg(board, 'a');
@@ -1437,6 +1460,17 @@ describe('reused pids (process instances)', () => {
     board.reconcileProcs(new Map([[process.pid, Date.now() - hour]]), Date.now());
     expect(board.getMeta(claudeCurrentKey(exited))).toBeNull();
     expect(board.getMeta(claudeCurrentKey(process.pid))).toBe('here');
+  });
+
+  it("drops a killed watcher's lock (opus's full review of c9401ec, O4)", () => {
+    const { board } = tempBoard();
+    const exited = 2 ** 22 + 19;
+    board.takeLock('watcher:gone', String(exited));
+    board.takeLock('watcher:here', String(process.pid));
+    board.reconcileProcs(new Map([[process.pid, Date.now() - hour]]), Date.now());
+    expect([board.getMeta('watcher:gone'), board.getMeta('watcher:gone:beat')]).toEqual([null, null]);
+    expect(board.getMeta('watcher:here')).toBe(String(process.pid));
+    expect(board.getMeta('watcher:here:beat')).not.toBeNull();
   });
 
   it("a session whose MCP server's pid another process now holds isn't live, and frees its handle", () => {

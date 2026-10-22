@@ -209,6 +209,18 @@ describe('Claude Code hooks', () => {
     withBoard(board, (b) => expect(b.liveSessions()).toHaveLength(0));
   });
 
+  it("SessionEnd drops the state noted for a conversation that never registered (opus's full review of c9401ec, O4)", () => {
+    const { dir, env, board } = setup();
+    // The user quits during the first turn: the model isn't known yet.
+    idle({ session_id: 'never', cwd: dir, hook_event_name: 'Notification', transcript_path: join(dir, 'none.jsonl') }, env);
+    withBoard(board, (b) => expect(b.getMeta('unregistered-state:never')).toBe('idle'));
+    sessionEnd({ session_id: 'never', cwd: dir }, env);
+    withBoard(board, (b) => {
+      expect(b.getMeta('unregistered-state:never')).toBeNull();
+      expect(b.getMeta(`claude-current:${process.pid}`)).toBe('');
+    });
+  });
+
   it("a resumed session whose handle another window took meanwhile gets a free one (argon's review #2)", () => {
     const { dir, env, other, board, start } = setup();
     start('s1');

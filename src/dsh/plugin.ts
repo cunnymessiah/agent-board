@@ -171,10 +171,14 @@ function shelvedOn(b: Board): string[] {
 }
 
 function shelve(b: Board, sessionId: string, on: boolean): void {
-  const ids = shelvedOn(b);
-  if (ids.includes(sessionId) === on) return;
-  const next = on ? [...ids, sessionId] : ids.filter((id) => id !== sessionId);
-  b.setMeta(ARCHIVED_KEY, next.length ? JSON.stringify(next) : null);
+  // One list for every dsh host on the board: read and written under the write
+  // lock, so two hosts can't lose each other's entry (opus's full review of c9401ec, O5).
+  b.tx(() => {
+    const ids = shelvedOn(b);
+    if (ids.includes(sessionId) === on) return;
+    const next = on ? [...ids, sessionId] : ids.filter((id) => id !== sessionId);
+    b.setMeta(ARCHIVED_KEY, next.length ? JSON.stringify(next) : null);
+  });
 }
 
 /** Who produced a piece of input: `user` / `user-rpc` for the user typing, other kinds for plugins. */
@@ -453,13 +457,16 @@ export function apply(ctx: DshContext, config: Config = {}): void {
 
   /** Drops a session from every old host's note once it is back (a host it was noted by long ago included). */
   function unnote(b: Board, r: SessionRow): void {
-    const keys = b.db.prepare("SELECT key FROM meta WHERE key LIKE 'dsh-suspended:%'").all() as { key: string }[];
-    for (const { key } of keys) {
-      const ids = JSON.parse(b.getMeta(key) ?? '[]') as string[];
-      if (!ids.includes(r.session_id)) continue;
-      const rest = ids.filter((id) => id !== r.session_id);
-      b.setMeta(key, rest.length ? JSON.stringify(rest) : null);
-    }
+    // Under the write lock, as shelve (opus's full review of c9401ec, O5).
+    b.tx(() => {
+      const keys = b.db.prepare("SELECT key FROM meta WHERE key LIKE 'dsh-suspended:%'").all() as { key: string }[];
+      for (const { key } of keys) {
+        const ids = JSON.parse(b.getMeta(key) ?? '[]') as string[];
+        if (!ids.includes(r.session_id)) continue;
+        const rest = ids.filter((id) => id !== r.session_id);
+        b.setMeta(key, rest.length ? JSON.stringify(rest) : null);
+      }
+    });
   }
 
   /**

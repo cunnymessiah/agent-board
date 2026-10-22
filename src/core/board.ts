@@ -600,6 +600,15 @@ export class Board {
         const pid = Number(key.slice('claude-current:'.length));
         if (!starts.has(pid) && !pidAlive(pid)) this.setMeta(key, null);
       }
+      // A killed watcher's lock goes with its holder: it never reached its finally
+      // (opus's full review of c9401ec, O4).
+      for (const row of this.db.prepare("SELECT key, value FROM meta WHERE key LIKE 'watcher:%' AND key NOT LIKE '%:beat'").all() as { key: string; value: string }[]) {
+        const pid = Number(row.value);
+        if (!starts.has(pid) && !pidAlive(pid)) {
+          this.setMeta(row.key, null);
+          this.setMeta(`${row.key}:beat`, null);
+        }
+      }
       // A board server waiting without a session has no session row to judge it
       // by: its entry goes once its pid is another process's, or it would keep a
       // second waiting server from being told apart (sol's verification of d714429, G2).
@@ -990,6 +999,40 @@ export class Board {
   }
 
   /**
+   * A board server's stand-in session (board_join's, before the harness said
+   * which session it serves) goes once the real one is known: that one settles
+   * its handle and gets what the stand-in left on its own. Returns the handle,
+   * or null when there was no stand-in.
+   */
+  replaceStandIn(standInId: string, sessionId: string): string | null {
+    return this.tx(() => {
+      const standIn = this.session(standInId);
+      if (!standIn) return null;
+      this.deleteSession(standInId);
+      const handle = this.settleHandle(sessionId);
+      this.inheritStandIn(sessionId, standIn);
+      return this.session(sessionId)?.handle ?? handle;
+    });
+  }
+
+  /**
+   * The unread mentions, read positions, channels and claims a deleted stand-in
+   * session left on its handle go to the session it stood in for, the same
+   * conversation: a reply to it would otherwise wake nobody, and later a new
+   * session given that handle (opus's full review of c9401ec, O1). Not when
+   * another session holds the handle, whose inbox it is too.
+   */
+  inheritStandIn(sessionId: string, standIn: SessionRow): void {
+    this.tx(() => {
+      const s = this.session(sessionId);
+      if (!s || s.handle === standIn.handle || this.sessions().some((o) => o.handle === standIn.handle)) return;
+      const used = this.usedSince(standIn.handle, standIn.started);
+      this.moveInbox(standIn.handle, s.handle, true);
+      if (used) this.announce(sessionId, `${s.handle} took over ${standIn.handle}'s ${harnessName(s.harness)} session (its harness registered it).`);
+    });
+  }
+
+  /**
    * Picks the handle a session should hold for `model`: the mapped handle, or a
    * numbered suffix (`opus-2`) when another live session already holds it.
    */
@@ -1166,7 +1209,7 @@ export class Board {
    * destination keeps its own unread mentions: `read` returns every undelivered
    * mention even behind the cursor, so taking the newer cursor strands nothing.
    */
-  private moveInbox(from: string, to: string): void {
+  private moveInbox(from: string, to: string, keepClaims = false): void {
     const unread = "status IN ('pending', 'sent', 'suppressed', 'failed')";
     const moving = `SELECT message_id FROM deliveries WHERE handle = $from AND ${unread}`;
     // Which mentions each wake stands for travels with it, so an edit that drops
@@ -1246,8 +1289,8 @@ export class Board {
     this.db.prepare('DELETE FROM channel_members WHERE handle = ?').run(from);
     // Its claims too: the work goes on under the new handle. Claims already on
     // it are an ended session's, and would come back to life as this one's
-    // (argon's review of 798479c, R2).
-    this.db.prepare('DELETE FROM claims WHERE handle = ?').run(to);
+    // (argon's review of 798479c, R2), unless they are this session's own (keepClaims).
+    if (!keepClaims) this.db.prepare('DELETE FROM claims WHERE handle = ?').run(to);
     this.db.prepare('INSERT OR IGNORE INTO claims (handle, path, note, since) SELECT ?, path, note, since FROM claims WHERE handle = ?').run(to, from);
     this.db.prepare('DELETE FROM claims WHERE handle = ?').run(from);
     // What the conversation has read, it has read under its new handle too.
@@ -1770,8 +1813,11 @@ export class Board {
 
   /** A user prompt to any agent counts as the user taking part: it resets the loop breaker. */
   noteHumanPrompt(): void {
-    const row = this.db.prepare('SELECT MAX(id) AS id FROM messages').get() as { id: number | null };
-    this.setMeta('human_prompt_after', String(row.id ?? 0));
+    // Read and written in one transaction, so two prompts at once can't move it back (opus's full review of c9401ec, O5).
+    this.tx(() => {
+      const row = this.db.prepare('SELECT MAX(id) AS id FROM messages').get() as { id: number | null };
+      this.setMeta('human_prompt_after', String(row.id ?? 0));
+    });
   }
 
   // The budgets below count past pings by who sent and received them. A handle

@@ -454,6 +454,57 @@ describe('MCP server', () => {
     expect((await call(c, 'board_post', { body: 'from second, joined' })).text).toMatch(/opus: from second, joined/);
   });
 
+  describe("board_join's stand-in for a conversation not registered yet (opus's full review of c9401ec, O1)", () => {
+    const until = async (cond: () => boolean) => {
+      const end = Date.now() + 8000;
+      while (!cond()) {
+        if (Date.now() > end) throw new Error('timed out waiting');
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+    const standIn = (b: Board) => b.sessions().find((s) => s.session_id.startsWith('mcp-'));
+
+    it('hands a reply sent to it to the conversation once the hooks register that, with no tool call', async () => {
+      const dir = tempDir();
+      const env = { ...process.env, BOARD_ROOM_DIR: dir, CLAUDE_PID: String(process.pid) };
+      claudeHooks.sessionStart({ session_id: 'first', cwd: dir, model: 'claude-opus-5-5', source: 'startup' }, env);
+      const c = await connect(dir, { BOARD_HARNESS: 'claude-code', CLAUDE_PID: String(process.pid) }, dir);
+      expect((await call(c, 'board_post', { body: 'from first' })).text).toMatch(/opus: from first/);
+      // Another conversation in the same process, with no SessionEnd for the first (a /resume).
+      claudeHooks.sessionStart({ session_id: 'second', cwd: dir, source: 'resume', transcript_path: join(dir, 'none.jsonl') }, env);
+      expect((await call(c, 'board_join', { model: 'claude-opus-5-5' })).text).toBe('You are @opus-2.');
+      expect((await call(c, 'board_post', { body: 'standing in' })).text).toMatch(/opus-2: standing in/);
+      const b = Board.open(resolveRoom(dir, env));
+      b.post({ author: 'user', body: '@opus-2 parser checked' });
+      claudeHooks.stop({ session_id: 'second', cwd: dir, model: 'claude-opus-5-5' }, env); // its first response
+      await until(() => !standIn(b));
+      expect(b.session('second')!.handle).toBe('opus');
+      expect(b.unreadMentions('opus').map((m) => m.body)).toEqual(['@opus-2 parser checked']);
+      expect(b.mentionsPending('opus-2')).toBe(0); // nothing left for a later session given opus-2
+      expect(b.recent(5).map((m) => m.body)).toContain("opus took over opus-2's Claude Code session (its harness registered it).");
+      b.close();
+    });
+
+    it('gives the conversation its handle back when the stand-in held it, with no tool call', async () => {
+      const dir = tempDir();
+      const env = { ...process.env, BOARD_ROOM_DIR: dir, CLAUDE_PID: String(process.pid) };
+      claudeHooks.sessionStart({ session_id: 'first', cwd: dir, model: 'claude-opus-5-5', source: 'startup' }, env);
+      const c = await connect(dir, { BOARD_HARNESS: 'claude-code', CLAUDE_PID: String(process.pid) }, dir);
+      expect((await call(c, 'board_post', { body: 'from first' })).text).toMatch(/opus: from first/);
+      // A /clear: the first conversation ended.
+      claudeHooks.sessionEnd({ session_id: 'first', cwd: dir }, env);
+      claudeHooks.sessionStart({ session_id: 'second', cwd: dir, source: 'clear', transcript_path: join(dir, 'none.jsonl') }, env);
+      expect((await call(c, 'board_join', { model: 'claude-opus-5-5' })).text).toBe('You are @opus.');
+      claudeHooks.stop({ session_id: 'second', cwd: dir, model: 'claude-opus-5-5' }, env);
+      const b = Board.open(resolveRoom(dir, env));
+      b.post({ author: 'user', body: '@opus review done' });
+      await until(() => !standIn(b));
+      expect(b.session('second')!.handle).toBe('opus'); // where its watcher looks for the mention
+      expect(b.unreadMentions('opus').map((m) => m.body)).toEqual(['@opus review done']);
+      b.close();
+    });
+  });
+
   it("links the one unlinked session of its harness in its directory when the harness pid can't be matched, never one of two (fable's project review, F2)", async () => {
     const dir = tempDir();
     const b = Board.open(resolveRoom(dir, { ...process.env, BOARD_ROOM_DIR: dir }));

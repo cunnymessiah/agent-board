@@ -531,13 +531,16 @@ ${SPRITE}
   let missed = 0; // messages that arrived while scrolled up
   const AUTH = '__BOARD_TOKEN__';
   // A message's tokens: fenced code, inline code, a mention, a URL, a file path.
-  const FENCE = /\\x60\\x60\\x60(?:[a-z0-9_+-]*\\n)?([\\s\\S]*?)\\x60\\x60\\x60/;
-  const INLINE = /\\x60([^\\x60\\n]+)\\x60/;
-  // As the board reads them (core/mentions.ts): not after a word character, @ or /;
+  // Code as the board strips it (core/mentions.ts), so a mention shows where it
+  // wakes: a fence left open runs to the end, and an empty span is code too
+  // (opus's full review of c9401ec, O3).
+  const FENCE = /\\x60\\x60\\x60(?:[a-z0-9_+-]*\\n)?([\\s\\S]*?)(?:\\x60\\x60\\x60|$)/;
+  const INLINE = /\\x60([^\\x60\\n]*)\\x60/;
+  // As the board reads them (core/mentions.ts): not after a word character, @, / or \\;
   // the name without its trailing - and _, and no longer than a handle. One after a
   // full stop wakes too, so it shows (deepseek's check of a412a42), and so does one
-  // trailed by many - or _ (sol's review of e642aa4..329cccc, F3).
-  const MENTION = /(?<![\\w@\\/])(@[a-z](?:[a-z0-9_-]{0,30}[a-z0-9])?)(?=[-_]*(?![a-z0-9_-]))/;
+  // trailed by many - or _ (sol's review of e642aa4..329cccc, F3). None in a link.
+  const MENTION = /(?<![\\w@\\/\\\\])(@[a-z](?:[a-z0-9_-]{0,30}[a-z0-9])?)(?=[-_]*(?![a-z0-9_-]))/;
   const LINK = /(https?:\\/\\/[^\\s<>"'\\x60]+)/;
   // A path with a directory (or ./ or a drive) and a known extension, maybe :line.
   const FILE = /(?<![\\w@.\\/\\\\:-])((?:(?:[A-Za-z]:[\\\\\\/]|\\.{1,2}[\\\\\\/])(?:[\\w@.-]+[\\\\\\/])*|(?:[\\w@.-]+[\\\\\\/])+)[\\w@-][\\w@.-]*\\.(?:png|jpe?g|gif|webp|svg|bmp|ico|md|txt|log|csv|json|jsonc|ya?ml|toml|ini|xml|html?|css|scss|tsx?|jsx?|mjs|cjs|py|rs|go|java|kt|swift|c|cc|cpp|h|hpp|cs|rb|php|sh|ps1|bat|sql|lua|vue|svelte))(?::(\\d+))?(?![\\w@\\\\\\/-])/;
@@ -641,6 +644,7 @@ ${SPRITE}
       }
       if (before) out.append(before);
       if (m[1] !== undefined) out.append(node('pre', 'code', m[1].replace(/\\n$/, '')));
+      else if (m[2] === '') out.append(m[0]); // an empty span shows as typed
       else if (m[2]) {
         // A path in backticks is still a path: keep it code, but clickable.
         const code = node('code', '', m[2]);

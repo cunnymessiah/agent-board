@@ -398,9 +398,11 @@ export class OpencodeSync {
     // (argon's review of afcd135..e642aa4, R4). The listing may have been taken
     // after the call, so its times say which (the service runs on this machine,
     // on this clock); a use after it brings the session back (sol's review of
-    // e642aa4..329cccc, F5).
+    // e642aa4..329cccc, F5). A listing after the call counts a use from before it
+    // no more, though the last poll didn't see that use; one running now does count
+    // (opus's full review of c9401ec, O2).
     const retired = lastRetired.get(s.id);
-    if (retired !== undefined && retired >= polled && activity(s) <= retired) return;
+    if (retired !== undefined && activity(s) <= retired && (retired >= polled || !active(s.id))) return;
     const running = active(s.id);
     const used = running || s.time.updated > before.updated || viewed > before.viewed;
     // Unknown sessions join once used; a replaced or ended one rejoins only when
