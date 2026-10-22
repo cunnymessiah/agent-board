@@ -361,7 +361,7 @@ export class OpencodeSync {
       }
     }
     this.markGone((id) => byId.has(id) || calledSince(id, polled));
-    this.reclaimOverride(here, running);
+    this.reclaimOverride(here, running, polled);
     await this.deliver(running);
   }
 
@@ -369,17 +369,20 @@ export class OpencodeSync {
    * BOARD_AGENT, once no live session holds it, for the session here most
    * recently in use: as a tool call would give it, but while idle, so a
    * mention of it can wake one (deepseek's catch-up review of ac472e5, C1).
+   * One a tool call registered since the listing comes first, newest call
+   * first: the listing may not have it at all (sol's verification of 5d7c3df, R2).
    */
-  private reclaimOverride(here: OpencodeSession[], running: (id: string) => boolean): void {
+  private reclaimOverride(here: OpencodeSession[], running: (id: string) => boolean, polled: number): void {
     if (!this.override) return;
     const mine = (id: string) => {
       const r = this.board.session(id);
       return !!r && this.board.isLive(r) && this.sameService(r) && this.board.linkedTo(r, this.mcpPid);
     };
-    // Running ones first, then by activity: `here` is oldest first.
-    const order = [...here].reverse().sort((a, b) => Number(running(b.id)) - Number(running(a.id)));
-    const next = order.find((s) => mine(s.id));
-    if (next) this.board.reclaimOverride(next.id, this.override);
+    const called = [...lastCalls].filter(([, at]) => at >= polled).sort((a, b) => b[1] - a[1]).map(([id]) => id);
+    // Then running ones, then by activity: `here` is oldest first.
+    const listed = [...here].reverse().sort((a, b) => Number(running(b.id)) - Number(running(a.id))).map((s) => s.id);
+    const next = [...called, ...listed].find(mine);
+    if (next) this.board.reclaimOverride(next, this.override);
   }
 
   private async follow(s: OpencodeSession, active: (id: string) => boolean, byId: Map<string, OpencodeSession>, polled: number): Promise<void> {

@@ -432,6 +432,40 @@ describe("OpenCode under BOARD_AGENT (argon's review of afcd135..e642aa4, R3)", 
     expect(oc.prompts.map((p) => p.id)).toEqual(['ses_b']);
   });
 
+  it("a freed override goes to a newer tool caller the poll's listing doesn't have, not an older listed one (sol's verification of 5d7c3df, R2)", async () => {
+    const { board } = tempBoard();
+    const oc = new FakeOpencode();
+    const sync = new OpencodeSync(board, oc, DIR, oc.t, { windows: async () => [1], override: 'reviewer' });
+    // Another window holds @reviewer.
+    board.registerSession({ sessionId: 'elsewhere', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', harnessPid: process.ppid, state: 'idle' });
+    oc.session('older', 'glm-5.3');
+    oc.use('older');
+    await sync.tick();
+    expect(board.session('older')!.handle).toBe('glm');
+    // The next poll's listing is taken now, and answered only after what follows.
+    let release!: () => void;
+    const listed = new Promise<void>((r) => (release = r));
+    const list = oc.listSessions.bind(oc);
+    oc.listSessions = async () => {
+      const snapshot = structuredClone(await list());
+      await listed;
+      return snapshot;
+    };
+    const polling = sync.tick();
+    await new Promise((r) => setTimeout(r, 20));
+    oc.session('newer', 'gpt-6-astra');
+    oc.use('newer');
+    oc.running.add('newer');
+    expect(await identifyCall(board, oc, 'newer', process.pid, 'reviewer')).toEqual({ handle: 'astra', viaSubagent: false });
+    board.setSessionState('elsewhere', 'offline'); // that window closes
+    board.post({ author: 'user', body: '@reviewer over to you' });
+    release();
+    await polling;
+    expect(board.session('newer')!.handle).toBe('reviewer');
+    expect(board.session('older')!.handle).toBe('glm');
+    expect(oc.prompts.map((p) => [p.id, p.delivery])).toEqual([['newer', 'steer']]);
+  });
+
   it('but not a running one', async () => {
     const { board, oc } = setup();
     oc.session('ses_1', 'glm-5.3');

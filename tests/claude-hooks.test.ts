@@ -526,19 +526,27 @@ describe('a Claude session used again without SessionStart', () => {
     });
   });
 
-  it("a newer conversation's watcher registers it and ends the earlier one (sol's review of e642aa4..329cccc, F4)", async () => {
+  it("nor one resumed since, whatever its start; the conversation's own Stop registers it and ends the other (sol's verification of 5d7c3df, R1)", async () => {
     const { dir, env, board, start } = setup();
-    start('earlier'); // left without a SessionEnd
-    const transcript = join(dir, 'new.jsonl');
+    start('earlier');
+    sessionEnd({ session_id: 'earlier', cwd: dir }, env);
+    const transcript = join(dir, 'other.jsonl');
+    writeFileSync(transcript, '');
+    const watching = watch({ session_id: 'other', cwd: dir, transcript_path: transcript }, env, { pollMs: 20, maxMs: 1500, registerMs: 1000 });
+    await new Promise((r) => setTimeout(r, 60));
     writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n');
-    const ac = new AbortController();
-    const watching = watch({ session_id: 'newer', cwd: dir, transcript_path: transcript }, env, { pollMs: 20, maxMs: 3000, signal: ac.signal });
-    const end = Date.now() + 2000;
-    while (!withBoard(board, (b) => b.session('newer')) && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
-    ac.abort();
-    await watching;
+    sessionStart({ session_id: 'earlier', cwd: dir, model: 'claude-opus-5-5', source: 'resume' }, env); // the user resumes it
+    withBoard(board, (b) => b.post({ author: 'user', body: '@opus for the resumed one' }));
+    expect((await watching).exitCode).toBe(0);
     withBoard(board, (b) => {
-      expect(b.session('newer')).toMatchObject({ handle: 'opus' });
+      expect(b.session('earlier')!.state).toBe('idle');
+      expect(b.session('other')).toBeNull();
+      expect(b.claimableCount('opus')).toBe(1);
+    });
+    // Were 'other' the one in use after all, its Stop says so.
+    stop({ session_id: 'other', cwd: dir, transcript_path: transcript, stop_hook_active: false }, env);
+    withBoard(board, (b) => {
+      expect(b.session('other')).toMatchObject({ handle: 'opus' });
       expect(b.session('earlier')!.state).toBe('offline');
     });
   });

@@ -118,11 +118,8 @@ function otherConversations(board: Board, sessionId: string, harness: { pid: num
   );
 }
 
-/**
- * `state` null is the watcher, which started at `watchingSince`; otherwise a
- * hook, for the conversation in use.
- */
-function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.ProcessEnv, state: string | null, watchingSince = 0): SessionRow | null {
+/** `state` null is the watcher; otherwise a hook, for the conversation in use. */
+function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.ProcessEnv, state: string | null): SessionRow | null {
   if (!input.session_id) return null;
   const existing = board.session(input.session_id);
   // In use again without a SessionStart (after SessionEnd, or Claude's process
@@ -158,11 +155,12 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
     if (now) return now;
     // The watcher (state null) registers in the state the last hook saw: it can
     // learn the model after Stop has already run (sol's review of b10b59c, R1).
-    // The watcher of a conversation its Claude process has since left (the hooks
-    // registered another there after the watcher started) is the one that ended:
-    // it doesn't register it, nor end the one in use (sol's review of
-    // e642aa4..329cccc, F4). Otherwise the newer conversation is this one.
-    if (state === null && otherConversations(board, input.session_id!, harness).some((o) => o.started >= watchingSince)) return null;
+    // Which of two conversations of one Claude process is in use, only a hook can
+    // say: a watcher may be an old conversation's, learning its model late. So
+    // it doesn't register one beside another, nor end it; the conversation's
+    // next Stop does, and arms a watcher again (sol's review of e642aa4..329cccc,
+    // F4, and its verification, R1).
+    if (state === null && otherConversations(board, input.session_id!, harness).length) return null;
     const initial = state ?? board.getMeta(key) ?? 'idle';
     board.setMeta(key, null);
     endEarlierConversations(board, input.session_id!, harness);
@@ -433,7 +431,6 @@ export async function watch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
   const board = openFor(input, env);
   try {
     const mine = String(process.pid);
-    const since = board.now();
     // A reused pid alone doesn't hold it: the holder must keep beating (opus review).
     const acquired = board.tx(() => {
       if (board.lockedByOther(lockKey, mine)) return false;
@@ -458,7 +455,7 @@ export async function watch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
             if (!board.beatLock(lockKey, mine)) return ok();
             beaten = Date.now();
           }
-          const s = ensureSession(board, input, env, null, since);
+          const s = ensureSession(board, input, env, null);
           if ((!s || s.state === 'offline' || !board.isLive(s)) && Date.now() < registerBy) {
             await sleep(Math.min(pollMs, 250));
             continue;
