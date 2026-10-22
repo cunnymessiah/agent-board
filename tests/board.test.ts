@@ -903,6 +903,16 @@ describe('numbered handles stay valid and nobody else\'s (sol\'s final review, F
     expect(board.mentionsPending('astra-2')).toBe(1);
   });
 
+  it("doesn't give a session without a model one that another such session had, whose mentions wait (sol's review of e642aa4..329cccc, F1)", () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'p', harness: 'claude-code', handle: 'analyst-2', mcpPid: process.pid, state: 'idle' });
+    board.post({ author: 'user', body: '@analyst-2 for the manual reviewer' });
+    board.deleteSession('p');
+    board.registerSession({ sessionId: 'r1', harness: 'claude-code', handle: 'analyst', mcpPid: process.pid, state: 'idle' });
+    expect(board.registerSession({ sessionId: 'r2', harness: 'claude-code', handle: 'analyst', mcpPid: process.pid, state: 'idle' }).handle).toBe('analyst-3');
+    expect(board.mentionsPending('analyst-2')).toBe(1);
+  });
+
   it("skips them for a BOARD_AGENT session without a model too (sol's verification of the fixes, R1)", () => {
     const { board } = tempBoard();
     board.renameModelHandle('other-model', 'reviewer-2');

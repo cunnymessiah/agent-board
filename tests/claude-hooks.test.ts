@@ -506,6 +506,43 @@ describe('a Claude session used again without SessionStart', () => {
     });
   });
 
+  it("an old conversation's watcher learning its model late doesn't end the one now in use, nor take its wake (sol's review of e642aa4..329cccc, F4)", async () => {
+    const { dir, env, board } = setup();
+    const transcript = join(dir, 'old.jsonl');
+    writeFileSync(transcript, '');
+    // The old conversation: no model known yet, so nothing registered; its watcher waits.
+    const watching = watch({ session_id: 'old', cwd: dir, transcript_path: transcript }, env, { pollMs: 20, maxMs: 1500, registerMs: 1000 });
+    await new Promise((r) => setTimeout(r, 60));
+    // The same Claude process moves to another conversation, which registers.
+    sessionStart({ session_id: 'current', cwd: dir, model: 'claude-opus-5-5', source: 'resume' }, env);
+    withBoard(board, (b) => b.post({ author: 'user', body: '@opus for the current one' }));
+    // Only now does the old transcript name its model.
+    writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n');
+    expect((await watching).exitCode).toBe(0);
+    withBoard(board, (b) => {
+      expect(b.session('current')!.state).toBe('idle');
+      expect(b.session('old')).toBeNull();
+      expect(b.claimableCount('opus')).toBe(1); // left for the current conversation
+    });
+  });
+
+  it("a newer conversation's watcher registers it and ends the earlier one (sol's review of e642aa4..329cccc, F4)", async () => {
+    const { dir, env, board, start } = setup();
+    start('earlier'); // left without a SessionEnd
+    const transcript = join(dir, 'new.jsonl');
+    writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n');
+    const ac = new AbortController();
+    const watching = watch({ session_id: 'newer', cwd: dir, transcript_path: transcript }, env, { pollMs: 20, maxMs: 3000, signal: ac.signal });
+    const end = Date.now() + 2000;
+    while (!withBoard(board, (b) => b.session('newer')) && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+    ac.abort();
+    await watching;
+    withBoard(board, (b) => {
+      expect(b.session('newer')).toMatchObject({ handle: 'opus' });
+      expect(b.session('earlier')!.state).toBe('offline');
+    });
+  });
+
   it("ends the conversation its Claude process ran meanwhile, as SessionStart does (argon's review of afcd135..e642aa4, R5)", () => {
     const { dir, env, board, start } = setup();
     start('c1');

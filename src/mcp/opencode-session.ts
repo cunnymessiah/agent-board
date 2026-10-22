@@ -390,10 +390,14 @@ export class OpencodeSync {
     const before = this.seen.get(s.id) ?? { updated: this.startedAt, viewed: this.startedAt };
     const viewed = s.time.viewed ?? 0;
     this.seen.set(s.id, { updated: Math.max(before.updated, s.time.updated), viewed: Math.max(before.viewed, viewed) });
-    // Nor is one a call replaced since brought back by it: the use the listing
-    // shows came before that call, so it is seen, and only a later use counts
-    // (argon's review of afcd135..e642aa4, R4).
-    if ((lastRetired.get(s.id) ?? -Infinity) >= polled) return;
+    // Nor is one a call replaced since brought back by it, by a use the listing
+    // shows from before that call: that one is seen, and only a later use counts
+    // (argon's review of afcd135..e642aa4, R4). The listing may have been taken
+    // after the call, so its times say which (the service runs on this machine,
+    // on this clock); a use after it brings the session back (sol's review of
+    // e642aa4..329cccc, F5).
+    const retired = lastRetired.get(s.id);
+    if (retired !== undefined && retired >= polled && activity(s) <= retired) return;
     const running = active(s.id);
     const used = running || s.time.updated > before.updated || viewed > before.viewed;
     // Unknown sessions join once used; a replaced or ended one rejoins only when
@@ -407,7 +411,9 @@ export class OpencodeSync {
     };
     let row;
     try {
-      row = registerOpencodeSession(this.board, s, { servicePid: this.api.pid, mcpPid: this.mcpPid, state: running ? 'working' : 'idle', keep });
+      // Under BOARD_AGENT a quiet conversation holding it is replaced too, as on a
+      // tool call (sol's review of e642aa4..329cccc, F2).
+      row = registerOpencodeSession(this.board, s, { servicePid: this.api.pid, mcpPid: this.mcpPid, state: running ? 'working' : 'idle', keep, override: this.override });
     } catch (e) {
       // Not registered: its activity isn't seen yet, so the next tick tries again
       // (astra's subagent-fixes #4).

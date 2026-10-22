@@ -457,7 +457,7 @@ describe('mention highlighting', () => {
     const source = /const MENTION = \/(.+)\/;/.exec(PAGE)?.[1];
     expect(source).toBeTruthy();
     const mention = new RegExp(source!, 'gi');
-    const highlighted = (body: string) => [...new Set([...body.matchAll(mention)].map((m) => m[1].slice(1).toLowerCase().replace(/[-_]+$/, '')))];
+    const highlighted = (body: string) => [...new Set([...body.matchAll(mention)].map((m) => m[1].slice(1).toLowerCase()))];
     const cases = [
       'ask @opus.',
       'see.@opus',
@@ -465,6 +465,10 @@ describe('mention highlighting', () => {
       '(@sol) and @Kimi_, then @glm-',
       `@${'a'.repeat(32)} fits`,
       `@${'a'.repeat(33)} is too long`,
+      // Trailing - and _ aren't part of the name, so they don't make it too long (sol's review of e642aa4..329cccc, F3).
+      `@${'a'.repeat(32)}- fits`,
+      `@opus${'_'.repeat(30)} is opus`,
+      '@a-b-- and @x__y',
       'https://medium.com/@opus/x',
       'mail x@astra.dev',
       '@@opus',

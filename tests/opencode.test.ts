@@ -24,7 +24,8 @@ class FakeOpencode implements OpencodeApi {
   msgs = new Map<string, OpencodeMessage[]>();
   prompts: { id: string; text: string; delivery: Delivery }[] = [];
   promptError: Error | null = null;
-  t = 1_000_000;
+  // On the board's clock, as the real service (on this machine) is: retirement times compare with it.
+  t = Date.now();
 
   session(id: string, model: string, opts: { parentID?: string; dir?: string; updated?: number } = {}) {
     this.sessions.set(id, {
@@ -38,7 +39,7 @@ class FakeOpencode implements OpencodeApi {
   /** The user (or a wake) prompts a session: it runs and its updated time moves. */
   use(id: string, text?: string) {
     const s = this.sessions.get(id)!;
-    s.time.updated = ++this.t;
+    s.time.updated = this.t = Math.max(this.t + 1, Date.now());
     if (text !== undefined) this.msgs.set(id, [{ id: `m${this.t}`, type: 'user', text, time: { created: this.t } }, ...(this.msgs.get(id) ?? [])]);
   }
   switchModel(id: string, model: string) {
@@ -413,6 +414,24 @@ describe("OpenCode under BOARD_AGENT (argon's review of afcd135..e642aa4, R3)", 
     expect(board.session('ses_2')).toMatchObject({ handle: 'reviewer', pinned: 1 });
   });
 
+  it("the poll replaces a quiet conversation holding the override with a newer one in use, with no tool call (sol's review of e642aa4..329cccc, F2)", async () => {
+    const { board } = tempBoard();
+    const oc = new FakeOpencode();
+    const sync = new OpencodeSync(board, oc, DIR, oc.t, { windows: async () => [1], override: 'reviewer' });
+    oc.session('ses_a', 'glm-5.3');
+    oc.session('ses_b', 'glm-5.3');
+    oc.use('ses_a');
+    await sync.tick();
+    expect(board.session('ses_a')!.handle).toBe('reviewer');
+    oc.use('ses_b'); // the user moves to another conversation; both idle at the poll
+    await sync.tick();
+    expect(board.session('ses_a')!.state).toBe('offline');
+    expect(board.session('ses_b')).toMatchObject({ handle: 'reviewer', pinned: 1 });
+    board.post({ author: 'user', body: '@reviewer over to you' });
+    await sync.tick();
+    expect(oc.prompts.map((p) => p.id)).toEqual(['ses_b']);
+  });
+
   it('but not a running one', async () => {
     const { board, oc } = setup();
     oc.session('ses_1', 'glm-5.3');
@@ -524,6 +543,36 @@ describe("a poll older than a tool call (sol's final review, F7)", () => {
     await polling;
     expect(board.liveSessions().map((r) => [r.session_id, r.handle])).toEqual([['ses_b', 'astra']]);
     expect(board.session('ses_a')!.state).toBe('offline');
+  });
+
+  it("but one used after the call, in a listing taken after it, is back at once (sol's review of e642aa4..329cccc, F5)", async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_a', 'glm-5.3');
+    oc.session('ses_b', 'glm-5.3');
+    oc.use('ses_b');
+    await sync.tick();
+    expect(board.session('ses_b')!.handle).toBe('glm');
+    // The listing is asked for, but the service takes it only after what follows.
+    let release!: () => void;
+    const taken = new Promise<void>((r) => (release = r));
+    const list = oc.listSessions.bind(oc);
+    oc.listSessions = async () => {
+      await taken;
+      return structuredClone(await list());
+    };
+    const polling = sync.tick();
+    await new Promise((r) => setTimeout(r, 20));
+    oc.running.add('ses_a');
+    await identifyCall(board, oc, 'ses_a'); // A's call replaces the quiet B
+    expect(board.session('ses_b')!.state).toBe('offline');
+    oc.running.delete('ses_a');
+    await new Promise((r) => setTimeout(r, 5));
+    oc.use('ses_b'); // then B is used again, a short turn, before the listing is taken
+    release();
+    await polling;
+    oc.listSessions = list;
+    await sync.tick();
+    expect(board.isLive(board.session('ses_b')!)).toBe(true);
   });
 
   it("doesn't put back the model a call has since switched from (sol's verification of the fixes, R3)", async () => {
