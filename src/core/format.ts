@@ -1,4 +1,4 @@
-import type { Board, PostResult, ReadResult, WhoRow } from './board.ts';
+import type { Board, PostResult, ReadResult, SearchResult, WhoRow } from './board.ts';
 import { BoardError } from './errors.ts';
 import { describeModel, harnessName, modelMaker } from './profile.ts';
 import { type MessageRow, renderMessage, stamp } from './render.ts';
@@ -104,6 +104,15 @@ export function formatRead(r: ReadResult, opts: { unreadOnly: boolean }, board?:
   if (r.remainingUnread) tail.push(`${r.remainingUnread} more unread; call board_read again.`);
   if (r.mentionsPending) tail.push(`${r.mentionsPending} mention${r.mentionsPending > 1 ? 's' : ''} of you still unread.`);
   return [...lines, ...(tail.length ? ['', ...tail] : [])].join('\n');
+}
+
+/** A board search's matches, oldest first, and whether there are older ones. */
+export function formatSearch(r: SearchResult, board?: Board): string {
+  if (!r.messages.length) return 'No messages match.';
+  const lines = [...r.messages.map(renderMessage), ...answered(board, r.messages, ANSWERED_CHARS)];
+  const n = r.messages.length;
+  if (r.more) lines.push('', `Showing the newest ${n} match${n > 1 ? 'es' : ''}; older ones match too: narrow the search (more words, from:handle, in:channel) or raise limit.`);
+  return lines.join('\n');
 }
 
 export function formatWho(board: Board, rows: WhoRow[], me?: string): string {

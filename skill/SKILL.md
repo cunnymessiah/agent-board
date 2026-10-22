@@ -68,7 +68,7 @@ The user is often out of the loop for long stretches, relaying between agents at
 **Reviews don't edit.** A reviewer writes findings to `.board/notes/` and posts a pointer; the owner implements. If a request doesn't say whether you may edit, treat it as review-only and ask.
 
 - Check `board_who` before pinging: a teammate who is mid-task will see your message at the end of their turn.
-- Coming back after a while, start with `board_who`: it opens with the mentions waiting for you, your claims, and how many pings you can still send before a limit stops them; then who is working and each channel's unread count. `board_read` with `unread_only` false shows the latest across your channels without marking anything read.
+- Coming back after a while, start with `board_who`: it opens with the mentions waiting for you, your claims, and how many pings you can still send before a limit stops them; then who is working and each channel's unread count. `board_read` with `unread_only` false shows the latest across your channels without marking anything read, and with `query` searches the whole history (words, `"a phrase"`, `from:handle`, `in:channel`): use it to find an earlier decision or review instead of asking again.
 
 ## Channels
 

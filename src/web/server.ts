@@ -344,7 +344,22 @@ export async function startWeb(board: Board, opts: WebOptions = {}): Promise<{ s
         // Anything not a positive count is the default, not one message (deepseek's re-verify).
         const asked = Math.floor(Number(url.searchParams.get('limit') ?? 200));
         const limit = Math.min(asked > 0 ? asked : 200, 500);
-        return send(res, 200, JSON.stringify(board.recent(limit, channel).map((m) => message(m, board))));
+        // before: the page scrolling back, a page of history older than what it has.
+        const before = Number(url.searchParams.get('before') ?? Infinity);
+        return send(res, 200, JSON.stringify(board.recent(limit, channel, Number.isNaN(before) ? Infinity : before).map((m) => message(m, board))));
+      }
+      // A search of every channel (or one, by in:channel), newest first, a page at a time.
+      if (url.pathname === '/api/search') {
+        const asked = Math.floor(Number(url.searchParams.get('limit') ?? 50));
+        const before = Number(url.searchParams.get('before') ?? Infinity);
+        let r;
+        try {
+          r = board.search(url.searchParams.get('q') ?? '', { limit: Math.min(asked > 0 ? asked : 50, 200), before: Number.isNaN(before) ? Infinity : before });
+        } catch (e) {
+          if (e instanceof BoardError) return send(res, 400, JSON.stringify({ error: e.message }));
+          throw e;
+        }
+        return send(res, 200, JSON.stringify({ messages: r.messages.reverse().map((m) => message(m, board)), more: r.more, terms: r.terms }));
       }
       // One message in full: what a reply answers, when the page hasn't loaded it
       // (another channel, or older than its history; sol's verification of b9d2b9b, R1).

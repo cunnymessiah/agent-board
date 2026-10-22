@@ -2062,3 +2062,71 @@ describe('roles', () => {
     expect(board.roleOffer('opus')).toBeNull(); // its offer goes too
   });
 });
+
+describe('search', () => {
+  it('finds messages with every word and quoted phrase, case-insensitively, newest last', () => {
+    const { board } = tempBoard();
+    board.createChannel('auth', 'auth work');
+    board.post({ author: 'user', body: 'The Parser fails on tabs' });
+    board.post({ author: 'opus', body: 'parser fixed, tabs too', channel: 'auth' });
+    board.post({ author: 'user', body: 'tabs only' });
+    board.post({ author: 'user', body: 'fails on, then parser' });
+    expect(board.search('parser tabs').messages.map((m) => m.body)).toEqual(['The Parser fails on tabs', 'parser fixed, tabs too']);
+    expect(board.search('"fails on tabs"').messages.map((m) => m.body)).toEqual(['The Parser fails on tabs']);
+    expect(board.search('parser from:@opus').messages.map((m) => m.author)).toEqual(['opus']);
+    expect(board.search('tabs in:#general').messages.map((m) => m.body)).toEqual(['The Parser fails on tabs', 'tabs only']);
+    expect(board.search('tabs', { channel: 'auth' }).messages).toHaveLength(1);
+    expect(board.search('from:user').messages).toHaveLength(3); // a filter alone is a search
+    expect(board.search('parser tabs').terms).toEqual(['parser', 'tabs']);
+  });
+
+  it("reads LIKE's wildcards and its escape as plain text", () => {
+    const { board } = tempBoard();
+    board.post({ author: 'user', body: 'coverage at 100%' });
+    board.post({ author: 'user', body: 'coverage at 1000' });
+    board.post({ author: 'user', body: 'a_b and axb' });
+    board.post({ author: 'user', body: 'path src\\a.ts' });
+    expect(board.search('100%').messages.map((m) => m.body)).toEqual(['coverage at 100%']);
+    expect(board.search('a_b').messages.map((m) => m.body)).toEqual(['a_b and axb']);
+    expect(board.search('axb').messages).toHaveLength(1);
+    expect(board.search('src\\a').messages.map((m) => m.body)).toEqual(['path src\\a.ts']);
+    expect(board.search('srcxa').messages).toHaveLength(0);
+  });
+
+  it('pages back from the newest matches, and leaves out deleted messages', () => {
+    const { board } = tempBoard();
+    const ids = Array.from({ length: 5 }, (_, i) => board.post({ author: 'user', body: `deploy step ${i}` }).message.id);
+    board.deleteMessage(ids[4]);
+    const first = board.search('deploy', { limit: 2 });
+    expect(first.messages.map((m) => m.id)).toEqual([ids[2], ids[3]]);
+    expect(first.more).toBe(true);
+    const second = board.search('deploy', { limit: 2, before: ids[2] });
+    expect(second.messages.map((m) => m.id)).toEqual([ids[0], ids[1]]);
+    expect(second.more).toBe(false);
+  });
+
+  it('refuses an empty search', () => {
+    const { board } = tempBoard();
+    expect(() => board.search('  ""  ')).toThrow(/Search for something/);
+  });
+
+  it('board_read with a query searches every channel and marks nothing read', () => {
+    const { board } = tempBoard();
+    board.createChannel('auth', 'auth work');
+    board.post({ author: 'user', body: '@opus the token check fails' });
+    board.post({ author: 'user', body: 'token rotation is next', channel: 'auth' });
+    const out = readAction(board, 'opus', { query: 'token' });
+    expect(out).toMatch(/\[#general\] user → @opus: @opus the token check fails\n.*\[#auth\] user: token rotation is next$/);
+    expect(board.mentionsPending('opus')).toBe(1);
+    expect(readAction(board, 'opus', { query: 'nothing like this' })).toBe('No messages match.');
+    for (let i = 0; i < 3; i++) board.post({ author: 'user', body: `token ${i}` });
+    expect(readAction(board, 'opus', { query: 'token', limit: 2 })).toMatch(/Showing the newest 2 matches; older ones match too/);
+  });
+
+  it('recent() pages back before a message id', () => {
+    const { board } = tempBoard();
+    const ids = Array.from({ length: 5 }, (_, i) => board.post({ author: 'user', body: `m${i}` }).message.id);
+    expect(board.recent(2, 'general', ids[3]).map((m) => m.id)).toEqual([ids[1], ids[2]]);
+    expect(board.recent(2, undefined, ids[1]).map((m) => m.id)).toEqual([ids[0]]);
+  });
+});

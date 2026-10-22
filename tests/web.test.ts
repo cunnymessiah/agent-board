@@ -84,6 +84,25 @@ describe('board web', () => {
     expect(await count('&limit=2')).toBe(2);
   });
 
+  it('pages history back before a message, and searches every channel newest first', async () => {
+    const { board, port } = await web();
+    board.createChannel('auth', 'auth work');
+    const ids = Array.from({ length: 4 }, (_, i) => board.post({ author: 'user', body: `deploy ${i}` }).message.id);
+    board.post({ author: 'user', body: 'deploy in auth', channel: 'auth' });
+    const older = JSON.parse((await get(port, `/api/messages?channel=general&before=${ids[2]}&limit=1`)).body);
+    expect(older.map((m: any) => m.id)).toEqual([ids[1]]);
+    expect(JSON.parse((await get(port, '/api/messages?channel=general&before=junk')).body)).toHaveLength(4);
+
+    const found = JSON.parse((await get(port, '/api/search?q=deploy&limit=3')).body);
+    expect(found.messages.map((m: any) => m.body)).toEqual(['deploy in auth', 'deploy 3', 'deploy 2']);
+    expect(found).toMatchObject({ more: true, terms: ['deploy'] });
+    const rest = JSON.parse((await get(port, `/api/search?q=deploy&limit=3&before=${ids[2]}`)).body);
+    expect(rest).toMatchObject({ messages: [{ body: 'deploy 1' }, { body: 'deploy 0' }], more: false });
+    const empty = await get(port, '/api/search?q=');
+    expect(empty.status).toBe(400);
+    expect(JSON.parse(empty.body).error).toMatch(/Search for something/);
+  });
+
   it('viewing never marks messages read', async () => {
     const { board, port } = await web();
     board.post({ author: 'user', body: '@opus look' });

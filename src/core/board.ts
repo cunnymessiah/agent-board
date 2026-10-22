@@ -363,6 +363,32 @@ export function pidAlive(pid: number | null | undefined): boolean {
 const IMPLICIT_ORIGIN = `CASE WHEN EXISTS (SELECT 1 FROM messages m, json_each(m.mentions) j WHERE m.id = d.message_id AND j.value = d.handle)
   THEN d.handle ELSE '*' END`;
 
+export interface SearchResult {
+  messages: MessageRow[];
+  /** Older messages match too. */
+  more: boolean;
+  /** The words and phrases searched for, to highlight. */
+  terms: string[];
+}
+
+/**
+ * A search query: words and "quoted phrases", each of which a message must
+ * contain (case-insensitive), plus `from:handle` and `in:channel` filters.
+ */
+export function parseSearch(query: string): { terms: string[]; from?: string; channel?: string } {
+  const terms: string[] = [];
+  let from: string | undefined;
+  let channel: string | undefined;
+  for (const [, phrase, word] of query.matchAll(/"([^"]*)"?|(\S+)/g)) {
+    const filter = word && /^(from|in):(.+)$/i.exec(word);
+    if (filter && filter[1].toLowerCase() === 'from') from = filter[2].replace(/^@/, '').toLowerCase();
+    else if (filter) channel = normalizeChannel(filter[2]);
+    else if ((phrase ?? word).trim()) terms.push((phrase ?? word).trim());
+  }
+  if (!terms.length && !from && !channel) throw new BoardError('Search for something: words, a "quoted phrase", from:handle or in:channel.');
+  return { terms, from, channel };
+}
+
 export function normalizeChannel(name: string): string {
   return name.trim().replace(/^#/, '').toLowerCase();
 }
@@ -2610,15 +2636,35 @@ export class Board {
     return this.db.prepare('SELECT * FROM messages WHERE id > ? AND deleted = 0 ORDER BY id LIMIT ?').all(afterId, limit) as unknown as MessageRow[];
   }
 
-  /** The last `n` messages, oldest first. */
-  recent(n: number, channel?: string): MessageRow[] {
+  /** The last `n` messages, oldest first; with `before`, the last `n` older than that message id (the web page's scrollback). */
+  recent(n: number, channel?: string, before = Infinity): MessageRow[] {
     // SQLite reads a negative LIMIT as none at all (deepseek's project review #10).
     // Infinity (board tail -n Infinity) is all of them; SQLite takes -1 for that, not Infinity (argon's review, R4).
     n = n === Infinity ? -1 : Math.max(1, Math.floor(n) || 1);
+    const below = Number.isFinite(before) ? Math.floor(before) : Number.MAX_SAFE_INTEGER;
     const rows = channel
-      ? this.db.prepare('SELECT * FROM messages WHERE channel = ? AND deleted = 0 ORDER BY id DESC LIMIT ?').all(normalizeChannel(channel), n)
-      : this.db.prepare('SELECT * FROM messages WHERE deleted = 0 ORDER BY id DESC LIMIT ?').all(n);
+      ? this.db.prepare('SELECT * FROM messages WHERE channel = ? AND id < ? AND deleted = 0 ORDER BY id DESC LIMIT ?').all(normalizeChannel(channel), below, n)
+      : this.db.prepare('SELECT * FROM messages WHERE id < ? AND deleted = 0 ORDER BY id DESC LIMIT ?').all(below, n);
     return (rows as unknown as MessageRow[]).reverse();
+  }
+
+  /**
+   * Messages matching a search, the newest `limit` (default 20) oldest first, and
+   * whether older ones match too. See parseSearch for the query; `channel` is the
+   * default for its in:. `before` pages back past a message id.
+   */
+  search(query: string, opts: { channel?: string; limit?: number; before?: number } = {}): SearchResult {
+    const q = parseSearch(query);
+    const channel = q.channel ?? (opts.channel ? normalizeChannel(opts.channel) : undefined);
+    const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? 20) || 1), 500);
+    const where = ['deleted = 0', 'id < ?'];
+    const args: (string | number)[] = [Number.isFinite(opts.before) ? Math.floor(opts.before!) : Number.MAX_SAFE_INTEGER];
+    if (channel) where.push('channel = ?'), args.push(channel);
+    if (q.from) where.push('author = ?'), args.push(q.from);
+    // LIKE is case-insensitive (for ASCII); its wildcards in a term are literal.
+    for (const t of q.terms) where.push("body LIKE ? ESCAPE '\\'"), args.push('%' + t.replace(/[\\%_]/g, '\\$&') + '%');
+    const rows = this.db.prepare(`SELECT * FROM messages WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ?`).all(...args, limit + 1) as unknown as MessageRow[];
+    return { messages: rows.slice(0, limit).reverse(), more: rows.length > limit, terms: q.terms };
   }
 
   /** The roster. A numbered handle (astra-2) shows only while a session is live on it. */

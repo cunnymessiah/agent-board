@@ -763,12 +763,13 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         channel: str(read.params.channel),
         unread_only: bool(read.params.unread_only),
         limit: { type: 'integer', minimum: 1, maximum: 50, description: read.params.limit },
+        query: str(read.params.query),
       },
       additionalProperties: false,
     },
     output,
     async execute(args, exec) {
-      const a = check(args ?? {}, [], { channel: 'string', unread_only: 'boolean', limit: 'integer' });
+      const a = check(args ?? {}, [], { channel: 'string', unread_only: 'boolean', limit: 'integer', query: 'string' });
       if (typeof a.limit === 'number' && (a.limit < 1 || a.limit > 50)) throw new BoardError('limit must be between 1 and 50.');
       const { board, handle } = caller(exec.agent);
       return readAction(board, handle, a);

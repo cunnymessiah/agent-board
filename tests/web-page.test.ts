@@ -90,6 +90,8 @@ async function loadPage(
   const heldHistory: (() => void)[] = [];
   const heldCommands: (() => void)[] = [];
   let historyLoads = 0;
+  const historyFetches: string[] = [];
+  const searches: string[] = [];
   const byId = new Map<string, El>();
   El.active = null;
   const document = {
@@ -140,12 +142,26 @@ async function loadPage(
       const m = (opts.messages ?? {})[Number(url.split('=')[1])];
       return m ? json(m) : Promise.resolve({ ok: false, status: 404, json: async () => ({ error: 'no message' }) });
     }
+    if (url.startsWith('/api/search?')) {
+      // Every message containing q, newest first, 2 to a page.
+      const params = new URL(url, 'http://x').searchParams;
+      const q = params.get('q')!.toLowerCase();
+      const before = Number(params.get('before') ?? Infinity);
+      const hits = history.filter((m: any) => m.id < before && m.body.toLowerCase().includes(q)).reverse();
+      searches.push(url);
+      return json({ messages: hits.slice(0, 2), more: hits.length > 2, terms: [params.get('q')] });
+    }
     if (url.startsWith('/api/receipts?id=')) return json({ seenBy: ((opts.receipts ?? {}) as Record<string, string[]>)[url.split('=')[1]] ?? [] });
     if (opts.forbidPosts && init?.headers) return Promise.resolve({ ok: false, status: 403, json: async () => ({ error: 'forbidden' }) });
     if (url.startsWith('/api/messages')) {
       if (opts.failHistoryAfterFirst && historyLoads++ > 0) return Promise.reject(new TypeError('Failed to fetch'));
-      const wanted = new URL(url, 'http://x').searchParams.get('channel') ?? 'general';
-      if (!opts.holdHistory || historyLoads++ === 0) return json(history.filter((m: any) => (m.channel ?? 'general') === wanted));
+      const params = new URL(url, 'http://x').searchParams;
+      const wanted = params.get('channel') ?? 'general';
+      const before = Number(params.get('before') ?? Infinity);
+      // The newest `limit` (default 200) before `before`, as the server answers.
+      const page = history.filter((m: any) => (m.channel ?? 'general') === wanted && m.id < before).slice(-Number(params.get('limit') ?? 200));
+      historyFetches.push(url);
+      if (!opts.holdHistory || historyLoads++ === 0) return json(page);
       return new Promise((resolve) => heldHistory.push(() => resolve(json([]))));
     }
     if (url === '/api/edit' || url === '/api/delete') {
@@ -217,7 +233,7 @@ async function loadPage(
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
   const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
-  return { byId, document, posts, commands, edits, held, heldFiles, heldHistory, heldCommands, uploads, chimes, stored, shownIds, channelButton, emit, streams };
+  return { byId, document, posts, commands, edits, held, heldFiles, heldHistory, heldCommands, uploads, chimes, stored, shownIds, channelButton, emit, streams, historyFetches, searches };
 }
 
 describe('web page messages', () => {
@@ -617,6 +633,88 @@ describe('web page messages', () => {
     const { byId } = await loadPage([msg(1, 'opus', 'a'), msg(2, 'opus', 'b', 1_060_000), msg(3, 'astra', 'c', 1_120_000)]);
     const rows = byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined);
     expect(rows.map((r) => r.className)).toEqual(['msg head', 'msg cont', 'msg head']);
+  });
+});
+
+describe('web page history and search', () => {
+  const msg = (id: number, author: string, body: string, ts = 1_000_000) => ({ id, ts, channel: 'general', author, kind: 'chat', viaSubagent: false, body, mentions: [] });
+  const settle = async () => {
+    for (let i = 0; i < 8; i++) await flush();
+  };
+
+  it('scrolls back: reaching the top loads the page of history before it, until the channel starts', async () => {
+    const history = Array.from({ length: 450 }, (_, i) => msg(i + 1, 'astra', `m${i + 1}`, 1_000_000 + i));
+    const { byId, shownIds, historyFetches } = await loadPage(history);
+    const log = byId.get('log')!;
+    expect(shownIds()).toHaveLength(200);
+    expect(shownIds()[0]).toBe('251');
+    expect(log.querySelector('.older')!.textContent).toBe('Scroll up for older messages');
+    log.scrollTop = 0;
+    log.fire('scroll');
+    await settle();
+    expect(historyFetches.at(-1)).toBe('/api/messages?channel=general&before=251&limit=200');
+    expect(shownIds()).toHaveLength(400);
+    expect(shownIds()[0]).toBe('51');
+    log.fire('scroll');
+    await settle();
+    expect(shownIds()).toHaveLength(450);
+    expect(log.querySelector('.welcome')).not.toBeNull(); // the channel's start
+    expect(log.querySelector('.older')).toBeNull();
+    log.fire('scroll');
+    await settle();
+    expect(historyFetches).toHaveLength(3); // nothing older to ask for
+  });
+
+  it('searches from the header: results in the log\'s place, highlighted and paged; a click shows the message in its channel', async () => {
+    const history = [
+      ...Array.from({ length: 250 }, (_, i) => msg(i + 1, 'astra', i === 9 ? 'the Parser fails on tabs' : `m${i + 1}`)),
+      { ...msg(251, 'opus', 'parser fixed'), channel: 'auth' },
+      msg(252, 'user', 'is the parser done?'),
+    ];
+    const { byId, shownIds, searches } = await loadPage(history);
+    const box = byId.get('search')!;
+    const results = () => byId.get('results')!;
+    const log = byId.get('log')!;
+    const rows = () => results().elements().filter((e) => e.className === 'result');
+    box.value = 'parser';
+    box.fire('keydown', { key: 'Enter' });
+    await settle();
+    expect(searches).toEqual(['/api/search?q=parser']);
+    expect(results().style.display).toBe('block');
+    expect(log.style.display).toBe('none');
+    expect(rows().map((r) => String(r.dataset.id))).toEqual(['252', '251']);
+    expect(results().textContent).toContain('2 results so far for parser');
+    expect(rows()[1].querySelector('.where')!.textContent).toMatch(/^opus in #auth · /);
+    expect(rows()[0].elements().filter((e) => e.tag === 'mark').map((e) => e.textContent)).toEqual(['parser']);
+
+    results().elements().find((e) => e.className === 'more')!.fire('click');
+    await settle();
+    expect(searches.at(-1)).toBe('/api/search?q=parser&before=251');
+    expect(rows().map((r) => String(r.dataset.id))).toEqual(['252', '251', '10']);
+    expect(rows()[2].elements().find((e) => e.tag === 'mark')!.textContent).toBe('Parser'); // as written
+    expect(results().elements().find((e) => e.className === 'more')).toBeUndefined();
+
+    // #10 is older than the 200 messages loaded: the jump loads back until it's there.
+    expect(shownIds()).not.toContain('10');
+    rows()[2].fire('click');
+    await settle();
+    expect(results().style.display).toBe('none');
+    expect(log.style.display).toBe('');
+    expect(shownIds()).toContain('10');
+    expect(log.querySelector('[data-id="10"]')!.className.split(' ')).toContain('flash');
+
+    // One in another channel opens that channel; clearing the box closes the results.
+    box.fire('keydown', { key: 'Enter' });
+    await settle();
+    rows()[1].fire('click');
+    await settle();
+    expect(shownIds()).toEqual(['251']);
+    box.fire('keydown', { key: 'Enter' });
+    await settle();
+    box.value = '';
+    box.fire('input');
+    expect(results().style.display).toBe('none');
+    expect(log.style.display).toBe('');
   });
 });
 

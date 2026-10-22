@@ -369,6 +369,7 @@ export function createExtension(config: Config = {}) {
           channel: str(read.params.channel),
           unread_only: bool(read.params.unread_only),
           limit: { type: 'integer', minimum: 1, maximum: 50, description: read.params.limit },
+          query: str(read.params.query),
         },
         additionalProperties: false,
       },

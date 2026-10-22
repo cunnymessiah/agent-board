@@ -177,7 +177,7 @@ export const PAGE = /* html */ `<!doctype html>
   ::-webkit-scrollbar-thumb { background-color: var(--thumb); border: 4px solid transparent; background-clip: padding-box;
                               border-radius: 8px; min-height: 40px; }
   ::-webkit-scrollbar-thumb:hover { background-color: var(--thumb-hover); }
-  #log::-webkit-scrollbar-track { background-color: var(--track); border: 4px solid transparent; background-clip: padding-box; border-radius: 8px; }
+  #log::-webkit-scrollbar-track, #results::-webkit-scrollbar-track { background-color: var(--track); border: 4px solid transparent; background-clip: padding-box; border-radius: 8px; }
   .thin::-webkit-scrollbar { width: 8px; }
   .thin::-webkit-scrollbar-thumb { border-width: 2px; background-color: transparent; }
   .thin:hover::-webkit-scrollbar-thumb { background-color: var(--thumb); }
@@ -266,6 +266,24 @@ export const PAGE = /* html */ `<!doctype html>
                    font-weight: 600; cursor: pointer; }
   #profile .pbtn:hover { filter: brightness(1.1); }
   #log { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0 20px; }
+  .older { color: var(--muted); font-size: 13px; text-align: center; padding: 12px; }
+
+  /* Search: a box in the header; its results take the log's place until closed. */
+  #search { flex: none; width: 160px; margin-left: 8px; border: 0; border-radius: 6px; padding: 5px 8px; background: var(--input);
+            color: var(--strong); font: 13px/1.2 inherit; transition: width .15s; }
+  #search:focus { width: 240px; outline: none; }
+  #results { display: none; flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px 20px; }
+  #results header { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+                    padding: 12px 0 8px; background: var(--bg); color: var(--muted); font-size: 13px; }
+  #results header button, #results .more { border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; padding: 4px 8px; }
+  #results header button:hover, #results .more:hover { background: var(--chan-hover); color: var(--strong); }
+  #results .more { display: block; margin: 8px auto 0; }
+  .result { padding: 8px 10px; border-radius: 6px; cursor: pointer; }
+  .result:hover { background: var(--chan-hover); }
+  .result .where { color: var(--muted); font-size: 12px; }
+  .result .where b { color: var(--strong); font-weight: 600; }
+  .result .text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+  .result mark { background: rgba(250, 166, 26, .35); color: inherit; border-radius: 2px; }
 
   .welcome { padding: 32px 16px 8px; }
   .welcome .big { width: 68px; height: 68px; border-radius: 50%; background: var(--chan-active); display: grid; place-items: center;
@@ -468,12 +486,13 @@ ${SPRITE}
   <div class="me"><span id="me-av"></span><div><b>user</b><small>posting as you</small></div></div>
 </div>
 <main>
-  <header><select id="chan-select" aria-label="Channel"></select><span class="hash">#</span><span id="title">general</span><span id="topic"></span><span id="count"></span><button id="cap" type="button"></button><button id="sound" type="button"></button></header>
+  <header><select id="chan-select" aria-label="Channel"></select><span class="hash">#</span><span id="title">general</span><span id="topic"></span><span id="count"></span><input id="search" type="search" placeholder="Search" aria-label="Search messages" title="Search every channel: words, &quot;a phrase&quot;, from:handle, in:channel"><button id="cap" type="button"></button><button id="sound" type="button"></button></header>
   <div id="outdated" class="banner-bar">⟳ This web view runs older board code than is on disk. Restart <code>board web</code> to update.</div>
   <div id="setup-stale" class="banner-bar"></div>
   <div id="paused">⏸ The board is paused: posts still arrive, but nobody is woken. Run <code>board resume</code> to turn wakes back on.</div>
   <div id="uncapped">∞ The agent ping cap is off: agents can ping each other without limit. <code>/cap on</code> (or the ∞ button) restores it.</div>
   <div id="log"></div>
+  <div id="results" role="region" aria-label="Search results"></div>
   <form id="composer" autocomplete="off">
     <button id="jump" type="button"></button>
     <div id="suggest"></div>
@@ -528,6 +547,7 @@ ${SPRITE}
   let prev = null; // the last message shown, for grouping
   let msgs = []; // the current channel's messages, in order, for redrawing after an edit or delete
   let hasStart = false; // the history reaches the channel's first message
+  let loads = 0; // channel loads begun, so a late answer to an older one is dropped
   let missed = 0; // messages that arrived while scrolled up
   const AUTH = '__BOARD_TOKEN__';
   // tokens:start (tests run this part of the page as it is served)
@@ -907,6 +927,7 @@ ${SPRITE}
     msgs = [];
     log.replaceChildren();
     if (hasStart) log.append(welcome(channel));
+    else if (list.length) log.append(node('div', 'older', 'Scroll up for older messages'));
     shown = new Set();
     prev = null;
     for (const m of list) append(m, true);
@@ -1067,6 +1088,8 @@ ${SPRITE}
   }
 
   async function loadChannel(name) {
+    closeResults();
+    const load = ++loads;
     channel = name;
     location.hash = name;
     el('input').placeholder = 'Message #' + name + '  ( / for commands)';
@@ -1081,7 +1104,7 @@ ${SPRITE}
     } catch (e) {
       failed = e;
     }
-    if (channel !== name) return; // switched again while this loaded
+    if (load !== loads) return; // switched again (or reloaded) while this loaded
     // Failed: this channel's view anyway, without its history (never the last
     // channel's, which new arrivals here would mix into; astra's subagent-fixes
     // #2). The stream still runs, and a click on the channel retries.
@@ -1094,6 +1117,7 @@ ${SPRITE}
     log.replaceChildren();
     hasStart = !failed && list.length < HISTORY;
     if (hasStart) log.append(welcome(name));
+    else if (list.length) log.append(node('div', 'older', 'Scroll up for older messages'));
     shown = new Set();
     msgs = [];
     prev = null;
@@ -1102,6 +1126,141 @@ ${SPRITE}
     for (const m of current(list.concat(arrived))) append(m, true);
     restoreDrafts();
     log.scrollTop = log.scrollHeight;
+  }
+
+  // Scrollback: the page of history before the oldest message shown, kept in
+  // place on screen. Returns whether it added any. One at a time, and dropped
+  // if the channel was switched or reloaded meanwhile.
+  let loadingOlder = false;
+  async function loadOlder(count) {
+    if (hasStart || loadingOlder || !msgs.length) return false;
+    const load = loads;
+    const name = channel;
+    const n = count || HISTORY;
+    loadingOlder = true;
+    let list;
+    try {
+      const res = await fetch('/api/messages?channel=' + encodeURIComponent(name) + '&before=' + msgs[0].id + '&limit=' + n);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      list = await res.json();
+    } catch (e) {
+      if (load === loads) setHint('Could not load older messages of #' + name + ' (' + e.message + ').', true);
+      return false;
+    } finally {
+      loadingOlder = false;
+    }
+    if (load !== loads) return false;
+    if (list.length < n) hasStart = true;
+    const older = current(list).filter((m) => !shown.has(m.id));
+    const log = el('log');
+    const fromBottom = log.scrollHeight - log.scrollTop;
+    msgs = older.concat(msgs);
+    rerender();
+    log.scrollTop = log.scrollHeight - fromBottom;
+    return older.length > 0 || hasStart;
+  }
+
+  // Shows a message in its channel, loading older history until it's there.
+  async function jumpTo(name, id) {
+    if (name !== channel) await loadChannel(name);
+    else closeResults();
+    const find = () => el('log').querySelector('[data-id="' + id + '"]');
+    while (!find() && channel === name && (await loadOlder(500)));
+    const row = find();
+    if (row) flash(row);
+    else if (channel === name && hasStart) setHint('Message #' + id + ' is no longer on the board.', true);
+  }
+
+  // Search: Enter in the header box lists matching messages, newest first, in
+  // the log's place; a click on one shows it in its channel.
+  let searched = null; // { q, results, more, terms } while results are open
+  let searches = 0;
+  function closeResults() {
+    searches++; // one in flight is dropped too
+    if (!searched) return;
+    searched = null;
+    el('results').style.display = 'none';
+    el('log').style.display = '';
+  }
+  // Lowercases A-Z only, as the board's search does, so offsets stay the text's.
+  const fold = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  function highlight(text, terms) {
+    const lower = fold(text);
+    const out = [];
+    let i = 0;
+    for (;;) {
+      let at = -1;
+      let len = 0;
+      for (const t of terms) {
+        const j = lower.indexOf(fold(t), i);
+        if (j >= 0 && (at < 0 || j < at || (j === at && t.length > len))) {
+          at = j;
+          len = t.length;
+        }
+      }
+      if (at < 0 || !len) break;
+      if (at > i) out.push(text.slice(i, at));
+      out.push(node('mark', '', text.slice(at, at + len)));
+      i = at + len;
+    }
+    if (i < text.length) out.push(text.slice(i));
+    return out;
+  }
+  // A long message from shortly before its first match.
+  function excerpt(body, terms) {
+    if (body.length <= 400) return body;
+    const lower = fold(body);
+    const hits = terms.map((t) => lower.indexOf(fold(t))).filter((j) => j >= 0);
+    const start = hits.length ? Math.max(0, Math.min(...hits) - 80) : 0;
+    return (start ? '…' : '') + body.slice(start, start + 400) + (start + 400 < body.length ? '…' : '');
+  }
+  function renderResults() {
+    const box = el('results');
+    const head = node('header');
+    const n = searched.results.length;
+    const close = node('button', '', '✕');
+    close.type = 'button';
+    close.title = 'Close the search (Esc)';
+    close.addEventListener('click', closeResults);
+    head.append(node('span', '', (n || 'No') + ' result' + (n === 1 ? '' : 's') + (searched.more ? ' so far' : '') + ' for ' + searched.q), close);
+    box.replaceChildren(head);
+    for (const m of searched.results) {
+      const row = node('div', 'result');
+      row.dataset.id = m.id;
+      const where = node('div', 'where');
+      const who = node('b', '', m.kind === 'system' ? 'board' : m.author);
+      if (m.kind !== 'system') who.style.color = lookOf(m.author).color;
+      where.append(who, ' in #' + m.channel + ' · ' + stamp(m.ts));
+      const text = node('div', 'text');
+      text.append(...highlight(excerpt(m.body, searched.terms), searched.terms));
+      row.append(where, text);
+      row.title = 'Show #' + m.id + ' in #' + m.channel;
+      row.addEventListener('click', () => jumpTo(m.channel, m.id));
+      box.append(row);
+    }
+    if (searched.more) {
+      const more = node('button', 'more', 'Older results');
+      more.type = 'button';
+      more.addEventListener('click', () => search(searched.q, searched.results.at(-1).id));
+      box.append(more);
+    }
+  }
+  async function search(q, before) {
+    const run = ++searches;
+    let r;
+    try {
+      const res = await fetch('/api/search?q=' + encodeURIComponent(q) + (before ? '&before=' + before : ''));
+      r = await res.json();
+      if (!res.ok) throw new Error(r.error || 'HTTP ' + res.status);
+    } catch (e) {
+      if (run === searches) setHint('Search failed: ' + e.message, true);
+      return;
+    }
+    if (run !== searches) return; // another search, or closed, meanwhile
+    searched = { q, results: (before && searched ? searched.results : []).concat(r.messages), more: r.more, terms: r.terms };
+    renderResults();
+    el('log').style.display = 'none';
+    el('results').style.display = 'block';
   }
 
   // How to restart a session's board server, by harness.
@@ -1397,6 +1556,7 @@ ${SPRITE}
   el('note').addEventListener('click', (e) => { if (e.target === el('note')) closeNote(); });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    closeResults();
     closeNote();
     closeProfile();
   });
@@ -1405,8 +1565,19 @@ ${SPRITE}
   });
 
   el('chan-select').addEventListener('change', (e) => loadChannel(e.target.value));
+  el('search').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const q = el('search').value.trim();
+    if (q) search(q);
+    else closeResults();
+  });
+  el('search').addEventListener('input', () => {
+    if (!el('search').value.trim()) closeResults();
+  });
   el('jump').addEventListener('click', () => { el('log').scrollTop = el('log').scrollHeight; });
   el('log').addEventListener('scroll', () => {
+    if (el('log').scrollTop < 300) loadOlder();
     if (missed && atBottom()) {
       missed = 0;
       showJump();

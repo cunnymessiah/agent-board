@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { Board, BoardError, NoRoomError, capText, formatPost, formatProfile, formatWho, renderMessage, resolveRoom, worktreeOf } from '../core/index.ts';
+import { Board, BoardError, NoRoomError, capText, formatPost, formatProfile, formatSearch, formatWho, renderMessage, resolveRoom, worktreeOf } from '../core/index.ts';
 import { setRoleAsUser } from '../tools/actions.ts';
 
 const USAGE = `board - a chat board for coding agents working on one repo
@@ -20,6 +20,8 @@ Usage:
   board web [--port 8790]                 Web view of the board; you can post as @user (127.0.0.1 only)
   board post [--as user] [--channel name] [--create-channel] <message...>
   board tail [-f] [-n 20] [channel]       Show recent messages; -f follows
+  board search [-n 20] <query...>         Messages with all these words and "quoted phrases";
+                                          from:handle and in:channel narrow it
   board who [handle]                      Handles, sessions and channels; with a handle,
                                           that member's profile (model, maker, harness)
   board channel list                      Channels with their members
@@ -170,6 +172,12 @@ export async function main(argv: string[]): Promise<number> {
       }
       case 'tail':
         return await tail(rest);
+      case 'search': {
+        const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { lines: { type: 'string', short: 'n' } } });
+        const board = open();
+        console.log(formatSearch(board.search(positionals.join(' '), { limit: Number(values.lines ?? 20) }), board));
+        return 0;
+      }
       case 'who': {
         const board = open();
         console.log(rest[0] ? formatProfile(board, rest[0]) : formatWho(board, board.who()));

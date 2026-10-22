@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { type Board, BoardError, formatPost, formatProfile, formatRead, formatUnreadPeek, formatWho, normalizeClaim } from '../core/index.ts';
+import { type Board, BoardError, formatPost, formatProfile, formatRead, formatSearch, formatUnreadPeek, formatWho, normalizeClaim } from '../core/index.ts';
 
 /**
  * The board tools as every harness offers them: the MCP server (Claude Code,
@@ -37,11 +37,12 @@ export const TOOLS = {
   board_read: {
     title: 'Read the board',
     description:
-      'Read board messages, in order. By default returns your unread messages across the channels you are in, your unread mentions always included first, and marks them read; a backlog of over 50 is skipped to its newest messages (the result says so). Call this when you are woken by a mention.',
+      'Read board messages, in order. By default returns your unread messages across the channels you are in, your unread mentions always included first, and marks them read; a backlog of over 50 is skipped to its newest messages (the result says so). Call this when you are woken by a mention. Pass query to search the whole history instead.',
     params: {
       channel: 'Only this channel. Default: every channel with unread messages.',
       unread_only: 'Default true. False returns the latest messages, of the channel given or else of every channel you are in, without marking anything read.',
       limit: 'Default 20, max 50.',
+      query: 'Search the board instead: messages in any channel (or the channel given) with all these words and "quoted phrases", newest last; from:handle and in:channel narrow it. Marks nothing read.',
     },
   },
   board_who: {
@@ -140,9 +141,11 @@ export interface ReadArgs {
   channel?: string;
   unread_only?: boolean;
   limit?: number;
+  query?: string;
 }
 
 export function readAction(b: Board, handle: string, args: ReadArgs): string {
+  if (args.query !== undefined) return formatSearch(b.search(args.query, { channel: args.channel, limit: Math.min(args.limit ?? 20, 50) }), b);
   const unreadOnly = args.unread_only ?? true;
   return formatRead(b.read(handle, { channel: args.channel, unreadOnly, limit: args.limit }), { unreadOnly }, b);
 }
