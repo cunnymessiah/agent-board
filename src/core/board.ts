@@ -1007,13 +1007,17 @@ export class Board {
   /**
    * A board server's stand-in session (board_join's, before the harness said
    * which session it serves) goes once the real one is known: that one settles
-   * its handle and gets what the stand-in left on its own. Returns the handle,
-   * or null when there was no stand-in.
+   * its handle and gets what the stand-in left on its own. A BOARD_AGENT handle
+   * (`override`) it takes first, once the stand-in no longer holds it, so what the
+   * stand-in left there stays there (argon's review of c9401ec..02f40bd, R1).
+   * Returns the handle, or null when there was no stand-in.
    */
-  replaceStandIn(standInId: string, sessionId: string): string | null {
+  replaceStandIn(standInId: string, sessionId: string, override: string | null = null): string | null {
     return this.tx(() => {
       const standIn = this.takeStandIn(standInId);
-      return standIn ? this.inheritStandIn(sessionId, standIn) || null : null;
+      if (!standIn) return null;
+      if (override) this.takeHandle(sessionId, override);
+      return this.inheritStandIn(sessionId, standIn) || null;
     });
   }
 
@@ -1022,13 +1026,16 @@ export class Board {
    * for inheritStandIn, in the same transaction. The claims are kept from before
    * anything settles a session onto that handle, which replaces the claims there
    * (an ended session's, as a rule): these are the conversation's own (sol's
-   * review of 414023f, R2, and verification of 0b60b76).
+   * review of 414023f, R2, and verification of 0b60b76). Only those made while it
+   * stood in: older ones are an ended session's (argon's review of c9401ec..02f40bd, R2).
    */
   takeStandIn(standInId: string): StandIn | null {
     return this.tx(() => {
       const row = this.session(standInId);
       if (!row) return null;
-      const claims = this.db.prepare('SELECT path, note, since FROM claims WHERE handle = ?').all(row.handle) as StandIn['claims'];
+      const claims = this.db
+        .prepare('SELECT path, note, since FROM claims WHERE handle = ? AND since >= ?')
+        .all(row.handle, row.joined ?? row.started) as StandIn['claims'];
       this.deleteSession(standInId);
       return { row, claims };
     });
@@ -1042,7 +1049,9 @@ export class Board {
    * nobody, and later a new session given that handle (opus's full review of
    * c9401ec, O1). Not when another live session holds the handle, whose inbox it
    * is too; an offline one's leftovers there were the stand-in's while it held it
-   * (sol's review of 414023f, R1). Returns the session's handle.
+   * (sol's review of 414023f, R1), unless the stand-in never used the handle
+   * while an ended session had it too: as in takeHandle, those are that one's
+   * (argon's review of c9401ec..02f40bd, R2). Returns the session's handle.
    */
   inheritStandIn(sessionId: string, standIn: StandIn): string {
     return this.tx(() => {
@@ -1052,12 +1061,21 @@ export class Board {
       if (!s) return handle;
       if (s.handle !== row.handle) {
         if (this.heldByOther(row.handle, sessionId)) return s.handle;
-        const used = this.usedSince(row.handle, row.started);
-        this.moveInbox(row.handle, s.handle, true);
+        const since = row.joined ?? row.started;
+        const others = this.sessions().some((o) => o.session_id !== sessionId && o.handle === row.handle);
+        const read = !!this.db.prepare('SELECT 1 FROM receipts WHERE handle = ? AND read_at >= ? LIMIT 1').get(row.handle, since);
+        const used = this.usedSince(row.handle, since);
+        if (others && !read && !row.known && !used && !claims.length) return s.handle;
+        this.moveInbox(row.handle, s.handle, false);
         if (used) this.announce(sessionId, `${s.handle} took over ${row.handle}'s ${harnessName(s.harness)} session (its harness registered it).`);
       }
+      // Its own claims, made while it stood in; older ones there stay an ended session's.
       const add = this.db.prepare('INSERT OR IGNORE INTO claims (handle, path, note, since) VALUES (?, ?, ?, ?)');
-      for (const c of claims) add.run(s.handle, c.path, c.note, c.since);
+      const drop = this.db.prepare('DELETE FROM claims WHERE handle = ? AND path = ?');
+      for (const c of claims) {
+        add.run(s.handle, c.path, c.note, c.since);
+        if (s.handle !== row.handle) drop.run(row.handle, c.path);
+      }
       return s.handle;
     });
   }
@@ -1239,7 +1257,7 @@ export class Board {
    * destination keeps its own unread mentions: `read` returns every undelivered
    * mention even behind the cursor, so taking the newer cursor strands nothing.
    */
-  private moveInbox(from: string, to: string, keepClaims = false): void {
+  private moveInbox(from: string, to: string, moveClaims = true): void {
     const unread = "status IN ('pending', 'sent', 'suppressed', 'failed')";
     const moving = `SELECT message_id FROM deliveries WHERE handle = $from AND ${unread}`;
     // Which mentions each wake stands for travels with it, so an edit that drops
@@ -1319,10 +1337,12 @@ export class Board {
     this.db.prepare('DELETE FROM channel_members WHERE handle = ?').run(from);
     // Its claims too: the work goes on under the new handle. Claims already on
     // it are an ended session's, and would come back to life as this one's
-    // (argon's review of 798479c, R2), unless they are this session's own (keepClaims).
-    if (!keepClaims) this.db.prepare('DELETE FROM claims WHERE handle = ?').run(to);
-    this.db.prepare('INSERT OR IGNORE INTO claims (handle, path, note, since) SELECT ?, path, note, since FROM claims WHERE handle = ?').run(to, from);
-    this.db.prepare('DELETE FROM claims WHERE handle = ?').run(from);
+    // (argon's review of 798479c, R2). Unless the caller moves claims itself (moveClaims false).
+    if (moveClaims) {
+      this.db.prepare('DELETE FROM claims WHERE handle = ?').run(to);
+      this.db.prepare('INSERT OR IGNORE INTO claims (handle, path, note, since) SELECT ?, path, note, since FROM claims WHERE handle = ?').run(to, from);
+      this.db.prepare('DELETE FROM claims WHERE handle = ?').run(from);
+    }
     // What the conversation has read, it has read under its new handle too.
     this.db.prepare('INSERT OR IGNORE INTO receipts (message_id, handle, read_at) SELECT message_id, ?, read_at FROM receipts WHERE handle = ?').run(to, from);
   }
@@ -1578,8 +1598,10 @@ export class Board {
       const drop = this.db.prepare('DELETE FROM claims WHERE handle = ? AND path = ?');
       for (const c of taken) drop.run(c.handle, c.path);
       const add = this.db.prepare(
-        'INSERT INTO claims (handle, path, note, since) VALUES (?, ?, ?, ?) ON CONFLICT(handle, path) DO UPDATE SET note = excluded.note',
+        'INSERT INTO claims (handle, path, note, since) VALUES (?, ?, ?, ?) ON CONFLICT(handle, path) DO UPDATE SET note = excluded.note, since = excluded.since',
       );
+      // Claimed again, it dates from now: one an ended session left on the handle
+      // becomes this one's (see takeStandIn; argon's review of c9401ec..02f40bd, R2).
       // One time for the whole claim: listed by time, then path, paths claimed
       // together keep one order. Per path, a millisecond clock (Linux CI)
       // listed them in the order given.

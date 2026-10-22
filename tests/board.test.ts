@@ -1360,6 +1360,48 @@ describe('settling handles (settleHandle)', () => {
     expect(board.claims().map((c) => [c.handle, c.path]).sort()).toEqual([['astra', 'src/real.ts'], ['astra', 'src/stand.ts']]);
   });
 
+  it("a stand-in hands over only claims made while it stood in (argon's review of c9401ec..02f40bd, R2)", () => {
+    const { board, clock } = tempBoard();
+    reg(board, 'yesterday');
+    board.claim('astra', ['src/old.ts', 'src/again.ts'], null);
+    board.setSessionState('yesterday', 'offline');
+    clock.t += 3600_000;
+    expect(reg(board, 'mcp-1').handle).toBe('astra');
+    clock.t += 1000;
+    board.claim('astra', ['src/again.ts'], null); // claimed again while standing in
+    // The real session turns out to be another model's.
+    board.registerSession({ sessionId: 'real', harness: 'codex', model: 'gpt-6.1-sol', mcpPid: process.pid, state: 'idle' });
+    expect(board.replaceStandIn('mcp-1', 'real')).toBe('sol');
+    expect(board.claims().map((c) => [c.handle, c.path]).sort()).toEqual([['astra', 'src/old.ts'], ['sol', 'src/again.ts']]);
+  });
+
+  it("an ended session's inbox a stand-in never used stays on the handle (argon's review of c9401ec..02f40bd, R2)", () => {
+    const { board, clock } = tempBoard();
+    reg(board, 'yesterday');
+    board.post({ author: 'user', body: '@astra for yesterday' });
+    board.setSessionState('yesterday', 'offline');
+    clock.t += 3600_000;
+    expect(reg(board, 'mcp-1').handle).toBe('astra'); // takes the free handle, never uses it
+    board.registerSession({ sessionId: 'real', harness: 'codex', model: 'gpt-6.1-sol', mcpPid: process.pid, state: 'idle' });
+    expect(board.replaceStandIn('mcp-1', 'real')).toBe('sol');
+    expect(board.unreadMentions('astra').map((m) => m.body)).toEqual(['@astra for yesterday']);
+    expect(board.mentionsPending('sol')).toBe(0);
+  });
+
+  it("a stand-in's session takes its BOARD_AGENT handle first, so what the stand-in left there stays (argon's review of c9401ec..02f40bd, R1)", () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'old', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.setSessionState('old', 'offline');
+    board.registerSession({ sessionId: 'mcp-1', harness: 'codex', handle: 'reviewer', mcpPid: process.pid, state: 'idle' });
+    board.post({ author: 'reviewer', body: 'standing in' });
+    board.post({ author: 'user', body: '@reviewer over to you' });
+    reg(board, 'real');
+    expect(board.session('real')!.handle).toBe('astra');
+    expect(board.replaceStandIn('mcp-1', 'real', 'reviewer')).toBe('reviewer');
+    expect(board.unreadMentions('reviewer').map((m) => m.body)).toEqual(['@reviewer over to you']);
+    expect(board.recent(5).map((m) => m.body).filter((b) => /took over/.test(b))).toEqual([]);
+  });
+
   it('a returning session whose handle another took gets a free one and leaves that inbox alone', () => {
     const { board } = tempBoard();
     reg(board, 'a');

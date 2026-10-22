@@ -178,6 +178,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   /** The thread adopted by startup discovery, until a tool call confirms or corrects it. */
   let discovered: { id: string; created: boolean } | null = null;
 
+  /** The OpenCode session whose call made this server's stand-in session, as the call said (see opencodeCaller). */
+  let standInFor: string | null = null;
+
   /** Undoes a startup adoption that a tool call's metadata showed was wrong (review #1). */
   function dropWrongDiscovery(b: Board, actual: string): void {
     if (!discovered || discovered.id === actual) return;
@@ -201,7 +204,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
    * handle, or null when there was none.
    */
   function dropProvisional(b: Board, sessionId: string): string | null {
-    return b.replaceStandIn(identity.provisionalId, sessionId);
+    return b.replaceStandIn(identity.provisionalId, sessionId, env.BOARD_AGENT || null);
   }
 
   /** Whether each thread a call came from is a subagent's, as the daemon said; asked once per thread. */
@@ -293,8 +296,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             const standIn = b.takeStandIn(identity.provisionalId);
             const row = registerThread(b, thread, process.pid, process.ppid, env.BOARD_AGENT || null);
             if (!row) throw new NotRegistered();
-            if (standIn) b.inheritStandIn(row.session_id, standIn);
+            // BOARD_AGENT first, so what the stand-in left on it stays there (argon's review of c9401ec..02f40bd, R1).
             overrideHandle(b, row.session_id);
+            if (standIn) b.inheritStandIn(row.session_id, standIn);
             return row;
           });
         } catch (e) {
@@ -341,8 +345,12 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const who = await identifyCall(b, api, sessionId, process.pid, env.BOARD_AGENT || null);
     if (who?.viaSubagent) return who; // refused by the caller; nothing changes for it
     if (who && b.session(identity.provisionalId)) {
-      b.deleteSession(identity.provisionalId);
       identity.sessionId = null;
+      // The session whose call made it gets what it left (argon's review of
+      // c9401ec..02f40bd, R3). This server serves every session in the directory,
+      // so another session's call only ends it.
+      if (standInFor === sessionId) return { ...who, handle: dropProvisional(b, sessionId) ?? who.handle };
+      b.deleteSession(identity.provisionalId);
     }
     return who;
   }
@@ -395,10 +403,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         b.takeHandle(real.session_id, env.BOARD_AGENT);
         return { board: b, handle: b.session(real.session_id)!.handle };
       }
-      const existing = b.session(identity.provisionalId);
-      const s =
-        existing ??
-        b.registerSession({
+      let s = b.session(identity.provisionalId);
+      if (!s) {
+        s = b.registerSession({
           sessionId: identity.provisionalId,
           harness,
           handle: env.BOARD_AGENT || null,
@@ -406,6 +413,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
           cwd: process.cwd(),
           mcpPid: process.pid,
         });
+        standInFor = opencodeSessionOf(extra);
+      }
       identity.sessionId = s.session_id;
       return { board: b, handle: s.handle };
     }
@@ -620,6 +629,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         } else {
           handle = b.registerSession({ sessionId: identity.provisionalId, harness, model, cwd: process.cwd(), mcpPid: process.pid }).handle;
           identity.sessionId = identity.provisionalId;
+          standInFor = opencodeSessionOf(extra);
         }
         return ok(`You are @${handle}${note}.`);
       } catch (e) {

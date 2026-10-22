@@ -514,6 +514,24 @@ describe('MCP server', () => {
       b.close();
     });
 
+    it("under BOARD_AGENT, the conversation takes it from the stand-in with what was sent to it, and no takeover notice (argon's review of c9401ec..02f40bd, R1)", async () => {
+      const dir = tempDir();
+      const env = { ...process.env, BOARD_ROOM_DIR: dir, CLAUDE_PID: String(process.pid) };
+      const b = Board.open(resolveRoom(dir, env));
+      // An ended conversation on @opus, so a move back from it would strand the mention.
+      b.registerSession({ sessionId: 'old', harness: 'claude-code', model: 'claude-opus-5-5', cwd: dir, harnessPid: process.pid, state: 'idle' });
+      b.setSessionState('old', 'offline');
+      claudeHooks.sessionStart({ session_id: 'fresh', cwd: dir, source: 'startup', transcript_path: join(dir, 'none.jsonl') }, env);
+      const c = await connect(dir, { BOARD_HARNESS: 'claude-code', CLAUDE_PID: String(process.pid), BOARD_AGENT: 'reviewer' }, dir);
+      expect((await call(c, 'board_post', { body: 'standing in' })).text).toMatch(/reviewer: standing in/);
+      b.post({ author: 'user', body: '@reviewer over to you' });
+      claudeHooks.stop({ session_id: 'fresh', cwd: dir, model: 'claude-opus-5-5' }, env); // registers it as @opus
+      await until(() => !standIn(b) && b.session('fresh')?.handle === 'reviewer');
+      expect(b.unreadMentions('reviewer').map((m) => m.body)).toEqual(['@reviewer over to you']);
+      expect(b.recent(10).map((m) => m.body).filter((body) => /took over/.test(body))).toEqual([]);
+      b.close();
+    });
+
     it('gives the conversation its handle back when the stand-in held it, with no tool call', async () => {
       const dir = tempDir();
       const env = { ...process.env, BOARD_ROOM_DIR: dir, CLAUDE_PID: String(process.pid) };
