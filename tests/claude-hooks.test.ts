@@ -597,6 +597,71 @@ describe('a Claude session used again without SessionStart', () => {
     });
   });
 
+  describe("only the conversation its process's hooks last ran for is registered or woken by its watcher (sol's verification of a8c7cc5)", () => {
+    const model = JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n';
+    const watchFor = (dir: string, env: NodeJS.ProcessEnv, id: string, transcript: string) =>
+      watch({ session_id: id, cwd: dir, transcript_path: transcript }, env, { pollMs: 20, maxMs: 1500, registerMs: 1000 });
+
+    it('R1: not an old one, also with neither registered', async () => {
+      const { dir, env, board } = setup();
+      const old = join(dir, 'old.jsonl');
+      writeFileSync(old, '');
+      sessionStart({ session_id: 'old', cwd: dir, source: 'startup', transcript_path: old }, env);
+      const watching = watchFor(dir, env, 'old', old);
+      await new Promise((r) => setTimeout(r, 60));
+      sessionStart({ session_id: 'current', cwd: dir, source: 'resume', transcript_path: join(dir, 'none.jsonl') }, env);
+      withBoard(board, (b) => b.post({ author: 'user', body: '@opus hello' }));
+      writeFileSync(old, model);
+      expect((await watching).exitCode).toBe(0);
+      withBoard(board, (b) => {
+        expect(b.session('old')).toBeNull();
+        expect(b.claimableCount('opus')).toBe(1);
+      });
+    });
+
+    it("R2: not one left behind by a hook of a registered conversation, which isn't ended by it", async () => {
+      const { dir, env, board, start } = setup();
+      start('registered');
+      const left = join(dir, 'left.jsonl');
+      writeFileSync(left, '');
+      sessionStart({ session_id: 'left', cwd: dir, source: 'startup', transcript_path: left }, env);
+      promptSubmit({ session_id: 'registered', cwd: dir, prompt: 'back here' }, env); // the user is in 'registered' again
+      const watching = watchFor(dir, env, 'left', left);
+      await new Promise((r) => setTimeout(r, 60));
+      writeFileSync(left, model);
+      expect((await watching).exitCode).toBe(0);
+      withBoard(board, (b) => {
+        expect(b.session('left')).toBeNull();
+        expect(b.session('registered')!.state).toBe('working');
+      });
+    });
+
+    it('R3: not one that ended unregistered', async () => {
+      const { dir, env, board } = setup();
+      const ended = join(dir, 'ended.jsonl');
+      writeFileSync(ended, '');
+      sessionStart({ session_id: 'ended', cwd: dir, source: 'startup', transcript_path: ended }, env);
+      sessionEnd({ session_id: 'ended', cwd: dir }, env);
+      const watching = watchFor(dir, env, 'ended', ended);
+      await new Promise((r) => setTimeout(r, 60));
+      writeFileSync(ended, model);
+      expect((await watching).exitCode).toBe(0);
+      withBoard(board, (b) => expect(b.session('ended')).toBeNull());
+    });
+
+    it("and a registered one's watcher doesn't wake it once its process has moved to another conversation", async () => {
+      const { dir, env, board, start } = setup();
+      start('first');
+      sessionStart({ session_id: 'second', cwd: dir, source: 'startup', transcript_path: join(dir, 'none.jsonl') }, env); // no model yet
+      withBoard(board, (b) => {
+        expect(b.session('first')!.state).toBe('idle'); // not ended: 'second' isn't registered
+        b.post({ author: 'user', body: '@opus for whoever is here' });
+      });
+      expect((await watchFor(dir, env, 'first', join(dir, 'none.jsonl'))).exitCode).toBe(0);
+      withBoard(board, (b) => expect(b.claimableCount('opus')).toBe(1));
+    });
+  });
+
   it("ends the conversation its Claude process ran meanwhile, as SessionStart does (argon's review of afcd135..e642aa4, R5)", () => {
     const { dir, env, board, start } = setup();
     start('c1');
