@@ -803,6 +803,32 @@ describe("web page jumps racing other loads (sol's review of 3fb1aea)", () => {
     expect(heldOlder).toHaveLength(0); // and it stopped asking
   });
 
+  it("Jump to present supersedes a jump to a result still loading, and the bar hides over search results (sol's review of 8853b34..93c52f1)", async () => {
+    const { byId, heldOlder } = await loadPage(history, { holdOlder: true });
+    const log = byId.get('log')!;
+    const bar = byId.get('jump')!;
+    log.scrollHeight = 5000;
+    log.clientHeight = 500;
+    log.scrollTop = 3400;
+    log.fire('scroll');
+    expect(bar.style.display).toBe('flex');
+    // R2: over the results it's hidden; closing them brings it back.
+    await searchFor(byId, 'needle');
+    expect(bar.style.display).toBe('none');
+    byId.get('search')!.value = '';
+    byId.get('search')!.fire('input');
+    expect(bar.style.display).toBe('flex');
+    // R1: a result jump waiting on history, then Jump to present.
+    (await searchFor(byId, 'needle')).find((r: any) => String(r.dataset.id) === '10')!.fire('click');
+    await settle();
+    byId.get('jump-go')!.fire('click');
+    expect(log.scrollTop).toBe(5000);
+    heldOlder.shift()!();
+    await settle();
+    expect(log.querySelector('[data-id="10"]')?.scrolledTo ?? false).toBe(false);
+    expect(heldOlder).toHaveLength(0);
+  });
+
   it("R2: a jump into another channel is dropped when that channel is reloaded before its history arrives (sol's verification of 11289ed)", async () => {
     const two = [
       ...Array.from({ length: 700 }, (_, i) => ({ ...msg(i + 1, i + 1 === 10 ? 'needle 10' : 'a' + (i + 1)), channel: 'auth' })),

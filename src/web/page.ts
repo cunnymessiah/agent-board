@@ -1056,7 +1056,7 @@ ${SPRITE}
   function showJump() {
     const log = el('log');
     const far = log.scrollHeight - log.scrollTop - log.clientHeight > 2 * log.clientHeight;
-    const text = missed ? missed + ' new message' + (missed === 1 ? '' : 's') : far ? "You're viewing older messages" : '';
+    const text = searched ? '' : missed ? missed + ' new message' + (missed === 1 ? '' : 's') : far ? "You're viewing older messages" : '';
     const display = text ? 'flex' : 'none';
     if (el('jump-text').textContent !== text) el('jump-text').textContent = text;
     if (el('jump').style.display !== display) el('jump').style.display = display;
@@ -1222,6 +1222,7 @@ ${SPRITE}
     searched = null;
     el('results').style.display = 'none';
     el('log').style.display = '';
+    showJump();
   }
   // Lowercases A-Z only, as the board's search does, so offsets stay the text's.
   const fold = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
@@ -1303,6 +1304,7 @@ ${SPRITE}
     renderResults();
     el('log').style.display = 'none';
     el('results').style.display = 'block';
+    showJump(); // hidden over the results, which aren't the log it scrolls (sol's review of 8853b34..93c52f1, R2)
   }
 
   // How to restart a session's board server, by harness.
@@ -1617,7 +1619,10 @@ ${SPRITE}
   el('search').addEventListener('input', () => {
     if (!el('search').value.trim()) closeResults();
   });
+  // Navigation: it supersedes a jump to a result still loading (sol's review of 8853b34..93c52f1, R1).
   el('jump-go').addEventListener('click', () => {
+    jumps++;
+    closeResults();
     el('log').scrollTop = el('log').scrollHeight;
     missed = 0;
     showJump();
