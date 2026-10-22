@@ -410,7 +410,8 @@ export function modelSwitch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
 export function sessionEnd(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
   const board = openFor(input, env);
   try {
-    const harness = input.session_id ? claudeProc(env) : null;
+    // Its Claude process, looked up (outside the write lock) only with no row to name it (deepseek's review of c9401ec..247070f, N2).
+    const harness = input.session_id && !sessionOf(board, input) ? claudeProc(env) : null;
     // Checked and cleared in one transaction: a newer conversation's SessionStart
     // in the same process may write its record meanwhile (opus's full review of c9401ec, O5).
     board.tx(() => {

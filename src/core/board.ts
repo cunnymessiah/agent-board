@@ -1060,6 +1060,9 @@ export class Board {
       const s = this.session(sessionId);
       if (!s) return handle;
       if (s.handle !== row.handle) {
+        // Not reached while one live session holds a handle (the stand-in held this
+        // one); should two ever, its claims stay with that inbox too (deepseek's
+        // review of c9401ec..247070f, N1).
         if (this.heldByOther(row.handle, sessionId)) return s.handle;
         const since = row.joined ?? row.started;
         const others = this.sessions().some((o) => o.session_id !== sessionId && o.handle === row.handle);
