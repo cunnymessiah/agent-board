@@ -1947,6 +1947,53 @@ describe('roles', () => {
     expect(() => setRoleAsUser(board, 'user', 'boss')).toThrow(/isn't an agent/);
   });
 
+  it("a conversation that changes handle takes its role and offers along, unless the new handle has its own (argon's review of the roles feature, R1)", () => {
+    const { board } = setup();
+    const first = board.sessions().find((s) => s.handle === 'opus')!.session_id;
+    const second = join_(board, 'claude-opus-5-5');
+    expect(board.session(second)!.handle).toBe('opus-2');
+    roleAction(board, 'opus-2', { action: 'set', role: 'tester' });
+    roleAction(board, 'opus-2', { action: 'offer', handle: 'astra', role: 'reviewer' });
+    board.setSessionState(first, 'offline');
+    expect(board.settleHandle(second)).toBe('opus');
+    expect(board.role('opus')).toMatchObject({ role: 'tester', set_by: 'opus' });
+    expect(board.roleOffer('astra')).toMatchObject({ offered_by: 'opus' });
+    expect(roleAction(board, 'astra', { action: 'accept' })).toContain(`@opus I've taken the role "reviewer" you offered.`);
+    expect(board.role('astra')).toMatchObject({ set_by: 'opus' });
+    // A model switch onto a handle with a role of its own: that one stays, as does the old handle's.
+    board.setRole('opus', 'lead', 'user');
+    board.setRole('sol', 'planner', 'user');
+    board.setSessionModel(second, 'gpt-6.1-sol');
+    expect(board.session(second)!.handle).toBe('sol');
+    expect([board.role('sol')!.role, board.role('opus')!.role]).toEqual(['planner', 'lead']);
+  });
+
+  it("an answer goes where the offer was made, and the user's role change where the user is (argon's review of the roles feature, R2)", () => {
+    const { board } = setup();
+    board.createChannel('test');
+    roleAction(board, 'opus', { action: 'offer', handle: 'astra', role: 'reviewer', channel: 'test' });
+    roleAction(board, 'astra', { action: 'accept' });
+    expect(board.recent(1)[0]).toMatchObject({ channel: 'test', author: 'astra' });
+    roleAction(board, 'opus', { action: 'offer', handle: 'astra', role: 'lead', channel: 'test' });
+    roleAction(board, 'astra', { action: 'decline', channel: 'general' }); // told otherwise
+    expect(board.recent(1)[0]).toMatchObject({ channel: 'general', author: 'astra' });
+    setRoleAsUser(board, 'astra', 'tester', 'test');
+    expect(board.recent(1)[0]).toMatchObject({ channel: 'test', author: 'user' });
+  });
+
+  it("a role the user sets, or the offered one the agent sets itself, settles a pending offer (argon's review of the roles feature, R3)", () => {
+    const { board } = setup();
+    roleAction(board, 'opus', { action: 'offer', handle: 'astra', role: 'reviewer' });
+    roleAction(board, 'astra', { action: 'set', role: 'something else' });
+    expect(board.roleOffer('astra')).not.toBeNull(); // still open
+    roleAction(board, 'astra', { action: 'set', role: 'Reviewer' });
+    expect(board.roleOffer('astra')).toBeNull();
+    roleAction(board, 'opus', { action: 'offer', handle: 'astra', role: 'lead' });
+    setRoleAsUser(board, 'astra', 'tester');
+    expect(board.roleOffer('astra')).toBeNull();
+    expect(formatWho(board, board.who(), 'astra')).not.toMatch(/offered you/);
+  });
+
   it('a role stays with its handle: renamed with it, dropped when it is forgotten', () => {
     const { board } = setup();
     roleAction(board, 'astra', { action: 'set', role: 'reviewer' });

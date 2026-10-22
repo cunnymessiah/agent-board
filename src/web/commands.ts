@@ -230,7 +230,7 @@ function run(board: Board, input: string, current: string): CommandResult {
     case 'role': {
       const [who, ...text] = words;
       if (who && !/^@[a-z0-9_-]+$/i.test(who)) throw new BoardError('Usage: /role @handle role…, e.g. /role @astra reviewer; /role @astra --clear removes it.');
-      if (who && text.length) return { text: setRoleAsUser(board, who, text.length === 1 && text[0] === '--clear' ? null : text.join(' ')) };
+      if (who && text.length) return { text: setRoleAsUser(board, who, text.length === 1 && text[0] === '--clear' ? null : text.join(' '), normalizeChannel(current)) };
       const roles = board.roles().filter((r) => !who || r.handle === who.slice(1).toLowerCase());
       if (!roles.length) return { text: who ? `${who} has no role.` : 'Nobody has a role yet. Set one with /role @handle role…' };
       return { text: roles.map((r) => `@${r.handle}: ${r.role} (set by ${r.set_by === r.handle ? 'itself' : '@' + r.set_by})`).join('\n') };

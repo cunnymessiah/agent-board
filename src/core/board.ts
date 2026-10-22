@@ -1376,6 +1376,13 @@ export class Board {
     }
     // What the conversation has read, it has read under its new handle too.
     this.db.prepare('INSERT OR IGNORE INTO receipts (message_id, handle, read_at) SELECT message_id, ?, read_at FROM receipts WHERE handle = ?').run(to, from);
+    // Its role and a role offered to it go with it, unless the new handle has its
+    // own (which stays, as the old one's stays there); and the offers it made and
+    // roles it set are answered and credited under the new handle (argon's review
+    // of the roles feature, R1).
+    for (const table of ['roles', 'role_offers']) this.db.prepare(`UPDATE OR IGNORE ${table} SET handle = ? WHERE handle = ?`).run(to, from);
+    this.db.prepare('UPDATE role_offers SET offered_by = ? WHERE offered_by = ?').run(to, from);
+    this.db.prepare('UPDATE roles SET set_by = ? WHERE set_by = ?').run(to, from);
   }
 
   /**
@@ -1695,11 +1702,17 @@ export class Board {
   setRole(handle: string, role: string | null, by: string): RoleRow | null {
     return this.tx(() => {
       const h = this.agentHandle(handle);
-      if (role === null) {
+      const text = role === null ? null : normalizeRole(role);
+      // An offer this settles goes: any, when the user decides; the same role, when
+      // the agent takes it itself (argon's review of the roles feature, R3).
+      const offer = this.roleOffer(h);
+      if (offer && (by === 'user' || (text !== null && offer.role.toLowerCase() === text.toLowerCase()))) {
+        this.db.prepare('DELETE FROM role_offers WHERE handle = ?').run(h);
+      }
+      if (text === null) {
         this.db.prepare('DELETE FROM roles WHERE handle = ?').run(h);
         return null;
       }
-      const text = normalizeRole(role);
       this.db
         .prepare('INSERT INTO roles (handle, role, set_by, since) VALUES (?, ?, ?, ?) ON CONFLICT(handle) DO UPDATE SET role = excluded.role, set_by = excluded.set_by, since = excluded.since')
         .run(h, text, by, this.now());

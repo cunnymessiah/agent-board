@@ -306,9 +306,12 @@ export function roleAction(b: Board, handle: string, { action, role, handle: to,
       return formatPost(posted);
     }
     const offer = b.answerRoleOffer(handle, action === 'accept');
-    const replyTo = offer.message_id !== null && b.message(offer.message_id) && !b.message(offer.message_id)!.deleted ? offer.message_id : undefined;
+    const asked = offer.message_id !== null ? b.message(offer.message_id) : null;
+    const replyTo = asked && !asked.deleted ? asked.id : undefined;
+    // Answered where it was asked, unless told otherwise or that channel is archived (argon's review of the roles feature, R2).
+    const where = channel ?? (asked && !b.channel(asked.channel)?.archived ? asked.channel : undefined);
     const body = action === 'accept' ? `@${offer.offered_by} I've taken the role ${quoteRole(offer.role)} you offered.` : `@${offer.offered_by} I'm declining the role ${quoteRole(offer.role)} you offered.`;
-    return formatPost(b.post({ author: handle, body, channel, replyTo }));
+    return formatPost(b.post({ author: handle, body, channel: where, replyTo }));
   });
   return text + unreadPeek(b, handle);
 }
@@ -317,14 +320,14 @@ export function roleAction(b: Board, handle: string, { action, role, handle: to,
  * The user setting (or with null clearing) an agent's role, from the CLI or the
  * web view: it applies at once, and a post from the user tells the agent, waking it.
  */
-export function setRoleAsUser(b: Board, handle: string, role: string | null): string {
+export function setRoleAsUser(b: Board, handle: string, role: string | null, channel?: string): string {
   return b.tx(() => {
     const h = handle.trim().replace(/^@/, '').toLowerCase();
     const had = b.role(h);
     const set = b.setRole(h, role, 'user');
     if (!set && !had) return `@${h} has no role.`;
     const body = set ? `@${h} your role is now ${quoteRole(set.role)}.` : `@${h} I've cleared your role (was ${quoteRole(had!.role)}).`;
-    b.post({ author: 'user', body });
+    b.post({ author: 'user', body, channel });
     return set ? `@${h}'s role is now "${set.role}".` : `Cleared @${h}'s role.`;
   });
 }
