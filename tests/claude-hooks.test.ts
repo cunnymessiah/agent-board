@@ -573,6 +573,30 @@ describe('a Claude session used again without SessionStart', () => {
     expect(r.stderr).toMatch(/@opus: new mention from the user/);
   });
 
+  it("and when its model shows only after idle_prompt, its watcher registers it: a hook ran for it last (sol's verification of 48c5e2b)", async () => {
+    const { dir, env, board, start } = setup();
+    start('earlier', 'claude-fable-5-1'); // left without a SessionEnd
+    const transcript = join(dir, 'current.jsonl');
+    writeFileSync(transcript, '');
+    sessionStart({ session_id: 'current', cwd: dir, source: 'startup', transcript_path: transcript }, env);
+    promptSubmit({ session_id: 'current', cwd: dir, prompt: 'hi', transcript_path: transcript }, env);
+    idle({ session_id: 'current', cwd: dir, hook_event_name: 'Notification', transcript_path: transcript }, env); // interrupted: no Stop
+    withBoard(board, (b) => {
+      expect(b.session('current')).toBeNull();
+      b.post({ author: 'user', body: '@opus are you there?' });
+    });
+    const watching = watch({ session_id: 'current', cwd: dir, transcript_path: transcript }, env, { pollMs: 20, maxMs: 3000 });
+    await new Promise((r) => setTimeout(r, 60));
+    writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n'); // only now
+    const r = await watching;
+    expect(r.exitCode).toBe(2);
+    expect(r.stderr).toMatch(/@opus: new mention from the user/);
+    withBoard(board, (b) => {
+      expect(b.session('current')!.handle).toBe('opus');
+      expect(b.session('earlier')!.state).toBe('offline');
+    });
+  });
+
   it("ends the conversation its Claude process ran meanwhile, as SessionStart does (argon's review of afcd135..e642aa4, R5)", () => {
     const { dir, env, board, start } = setup();
     start('c1');

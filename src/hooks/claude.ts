@@ -89,6 +89,21 @@ function unregisteredKey(sessionId: string): string {
 }
 
 /**
+ * Which conversation a Claude process's hooks last ran for, registered or not
+ * (its model may be unknown yet): the one in use there. A watcher registers its
+ * conversation beside another of the process only when it is this one: an old
+ * conversation's watcher learning its model late isn't, and a new one's whose
+ * model turns up after its interrupted first turn is (sol's verification of 48c5e2b).
+ */
+function currentKey(pid: number): string {
+  return `claude-current:${pid}`;
+}
+
+function markCurrent(board: Board, sessionId: string, harness: { pid: number } | null): void {
+  if (harness && board.getMeta(currentKey(harness.pid)) !== sessionId) board.setMeta(currentKey(harness.pid), sessionId);
+}
+
+/**
  * Returns the session, registering it first if no hook has yet (SessionStart
  * without a model after --resume, or hooks installed mid-session). Null when the
  * model can't be determined yet.
@@ -132,6 +147,7 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
   if (existing && state !== null && back) {
     const harness = claudeProc(env);
     return board.tx(() => {
+      markCurrent(board, existing.session_id, harness);
       endEarlierConversations(board, existing.session_id, harness);
       board.restartSession(existing.session_id, harness?.pid ?? null, harness?.started ?? null);
       board.setSessionState(existing.session_id, state);
@@ -157,10 +173,12 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
     // learn the model after Stop has already run (sol's review of b10b59c, R1).
     // Which of two conversations of one Claude process is in use, only a hook can
     // say: a watcher may be an old conversation's, learning its model late. So
-    // it doesn't register one beside another, nor end it; the conversation's
-    // next Stop does, and arms a watcher again (sol's review of e642aa4..329cccc,
-    // F4, and its verification, R1).
-    if (state === null && otherConversations(board, input.session_id!, harness).length) return null;
+    // it registers one beside another only when a hook last ran for it (see
+    // currentKey) (sol's review of e642aa4..329cccc, F4, and its verifications).
+    if (state === null && harness && otherConversations(board, input.session_id!, harness).length && board.getMeta(currentKey(harness.pid)) !== input.session_id) {
+      return null;
+    }
+    if (state !== null) markCurrent(board, input.session_id!, harness);
     const initial = state ?? board.getMeta(key) ?? 'idle';
     board.setMeta(key, null);
     endEarlierConversations(board, input.session_id!, harness);
@@ -182,8 +200,11 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
  * yet): noted for whichever hook registers it, or applied to the row if one
  * registered it meanwhile, in one transaction with that check (sol's R4).
  */
-function deferState(board: Board, sessionId: string, state: string): void {
+function deferState(board: Board, sessionId: string, state: string, env: NodeJS.ProcessEnv): void {
+  // The conversation in use, though not registered: its watcher may register it.
+  const harness = claudeProc(env);
   board.tx(() => {
+    markCurrent(board, sessionId, harness);
     if (board.session(sessionId)) board.setSessionState(sessionId, state);
     else board.setMeta(unregisteredKey(sessionId), state);
   });
@@ -244,11 +265,14 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
     const model = input.model ?? existing?.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
     if (!model && !existing && !env.BOARD_AGENT) {
       // A fresh session (or /clear) has no transcript yet; the Stop hook registers it after the first response.
+      // It is the conversation in use now, so its watcher may register it sooner.
+      markCurrent(board, input.session_id, claudeProc(env));
       const notes = notesHint(board.room, input.cwd || process.cwd()); // argon's review of 798479c..035e94d, R3
       return ok(context('SessionStart', `Agent Board: this repo has a board shared with other agents and the user (tools: board_read, board_post, board_who, board_channel, board_claim). You will be registered on it after your first response.${notes ? ` ${notes}` : ''}`));
     }
     const harness = claudeProc(env);
     const s = board.tx(() => {
+      markCurrent(board, input.session_id!, harness);
       endEarlierConversations(board, input.session_id!, harness);
       return board.registerSession({
       sessionId: input.session_id!,
@@ -292,7 +316,7 @@ export function promptSubmit(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
     if (human) board.noteHumanPrompt();
     const s = ensureSession(board, input, env, 'working');
     if (!s) {
-      if (input.session_id) deferState(board, input.session_id, 'working');
+      if (input.session_id) deferState(board, input.session_id, 'working', env);
       return ok();
     }
     board.setSessionState(s.session_id, 'working');
@@ -316,7 +340,7 @@ export function stop(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.en
     const s = ensureSession(board, input, env, 'working');
     if (!s) {
       // A watcher that registers it meanwhile is left an idle row to wake.
-      if (input.session_id) deferState(board, input.session_id, 'idle');
+      if (input.session_id) deferState(board, input.session_id, 'idle', env);
       return ok();
     }
     // Already continuing because of a Stop hook: don't chain another
@@ -356,6 +380,7 @@ export function sessionEnd(input: ClaudeHookInput, env: NodeJS.ProcessEnv = proc
   try {
     const s = sessionOf(board, input);
     if (s) board.setSessionState(s.session_id, 'offline');
+    if (s?.harness_pid && board.getMeta(currentKey(s.harness_pid)) === s.session_id) board.setMeta(currentKey(s.harness_pid), null);
     return ok();
   } finally {
     board.close();
@@ -379,9 +404,13 @@ export function idle(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.en
     // model, as Stop would, and ends the others of its Claude process; its watcher
     // won't (sol's verification of 79c1e59, R1).
     if (!sessionOf(board, input) && ensureSession(board, input, env, 'idle')) return ok();
+    const harness = sessionOf(board, input) ? null : claudeProc(env);
     board.tx(() => {
       const s = sessionOf(board, input);
-      if (!s) board.setMeta(unregisteredKey(input.session_id!), 'idle');
+      if (!s) {
+        markCurrent(board, input.session_id!, harness);
+        board.setMeta(unregisteredKey(input.session_id!), 'idle');
+      }
       else if (s.state === 'working' && board.isLive(s)) board.setSessionState(s.session_id, 'idle');
     });
     return ok();
