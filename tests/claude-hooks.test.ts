@@ -673,6 +673,60 @@ describe('a Claude session used again without SessionStart', () => {
       });
     }
 
+    it("R1 (argon's review of ac472e5..a8c2708): the board server doesn't take one its process left for the conversation in use", () => {
+      const { dir, env, board, start } = setup();
+      start('first');
+      withBoard(board, (b) => expect(b.sessionForHarnessPids('claude-code', [process.pid])!.session_id).toBe('first'));
+      sessionStart({ session_id: 'second', cwd: dir, source: 'startup', transcript_path: join(dir, 'none.jsonl') }, env); // no model yet
+      withBoard(board, (b) => expect(b.sessionForHarnessPids('claude-code', [process.pid])).toBeNull());
+    });
+
+    it("R2 (argon's review of ac472e5..a8c2708): a left conversation's watcher doesn't take a freed handle", async () => {
+      const { dir, env, other, board, start } = setup();
+      start('w1', undefined, other); // another window holds @opus
+      start('first'); // so this one is @opus-2
+      withBoard(board, (b) => expect(b.session('first')!.handle).toBe('opus-2'));
+      sessionStart({ session_id: 'second', cwd: dir, source: 'startup', transcript_path: join(dir, 'none.jsonl') }, env);
+      sessionEnd({ session_id: 'w1', cwd: dir }, other);
+      withBoard(board, (b) => b.post({ author: 'user', body: '@opus hello' }));
+      expect((await watchFor(dir, env, 'first', join(dir, 'none.jsonl'))).exitCode).toBe(0);
+      withBoard(board, (b) => {
+        expect(b.session('first')!.handle).toBe('opus-2');
+        expect(b.claimableCount('opus')).toBe(1);
+      });
+    });
+
+    for (const [hook, run] of [
+      ['idle_prompt', (dir: string, env: NodeJS.ProcessEnv) => idle({ session_id: 'a', cwd: dir, hook_event_name: 'Notification' }, env)],
+      ['PostModelSwitch', (dir: string, env: NodeJS.ProcessEnv) => modelSwitch({ session_id: 'a', cwd: dir, to_model: 'claude-fable-5-1' }, env)],
+    ] as const) {
+      it(`R3 (argon's review of ac472e5..a8c2708): ${hook} in a conversation the process went back to brings it back and ends the other`, () => {
+        const { dir, env, board, start } = setup();
+        start('a');
+        start('b'); // the process moved to b: a ended
+        withBoard(board, (b) => expect(b.session('a')!.state).toBe('offline'));
+        run(dir, env); // back in a, no SessionStart seen
+        withBoard(board, (b) => {
+          expect(b.isLive(b.session('a')!)).toBe(true);
+          expect(b.session('a')!.state).toBe('idle');
+          expect(b.session('b')!.state).toBe('offline');
+        });
+      });
+    }
+
+    it("R3 (argon's review of ac472e5..a8c2708): a hook in one of two live conversations of a process ends the other", () => {
+      const { dir, env, other, board, start } = setup();
+      start('a');
+      start('b', undefined, other);
+      // As if both ran in one Claude process.
+      withBoard(board, (b) => b.db.prepare("UPDATE sessions SET harness_pid = ?, harness_proc = NULL WHERE session_id IN ('a', 'b')").run(process.pid));
+      promptSubmit({ session_id: 'a', cwd: dir, prompt: 'here' }, env);
+      withBoard(board, (b) => {
+        expect(b.session('a')!.state).toBe('working');
+        expect(b.session('b')!.state).toBe('offline');
+      });
+    });
+
     it("and a registered one's watcher doesn't wake it once its process has moved to another conversation", async () => {
       const { dir, env, board, start } = setup();
       start('first');

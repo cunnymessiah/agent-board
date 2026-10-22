@@ -969,6 +969,19 @@ describe("one BOARD_AGENT in two windows (sol's and opus's final reviews, F3 and
     expect(board.reclaimOverride('w3', 'reviewer')).toBe(false);
   });
 
+  it("one retaking its override brings the mentions it got meanwhile, though an earlier session had its handle (argon's review of ac472e5..a8c2708, R4)", () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'yesterday', harness: 'claude-code', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' });
+    board.setSessionState('yesterday', 'offline');
+    board.registerSession({ sessionId: 'w1', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' });
+    expect(board.registerSession({ sessionId: 'w2', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' }).handle).toBe('opus');
+    board.post({ author: 'user', body: '@opus please check X' });
+    board.setSessionState('w1', 'offline');
+    expect(board.reclaimOverride('w2', 'reviewer')).toBe(true);
+    expect(board.mentionsPending('reviewer')).toBe(1);
+    expect(board.mentionsPending('opus')).toBe(0);
+  });
+
   it('a pinned session back on a handle another live session took meanwhile gives way', () => {
     const { board } = tempBoard();
     board.registerSession({ sessionId: 'old', harness: 'claude-code', handle: 'reviewer', model: 'claude-opus-5-5', mcpPid: process.pid, state: 'idle' });

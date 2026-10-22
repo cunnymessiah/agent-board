@@ -748,7 +748,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       try {
         const b = board ?? (await getBoard());
         const cur = identity.sessionId ? b.session(identity.sessionId) : null;
-        if (cur && cur.session_id !== identity.provisionalId && b.isLive(cur)) {
+        // One its Claude process has left is looked for again (argon's review of ac472e5..a8c2708, R1).
+        if (cur && cur.session_id !== identity.provisionalId && b.isLive(cur) && !b.leftBehind(cur)) {
           // One that gave way while another window held the override takes it once
           // that one has gone (argon's review of afcd135..e642aa4, R2).
           if (env.BOARD_AGENT) b.reclaimOverride(cur.session_id, env.BOARD_AGENT);

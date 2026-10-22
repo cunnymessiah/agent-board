@@ -265,6 +265,14 @@ export async function reconcileRooms(boards: Board[], owner: string = String(pro
  * A process instance as stored: `pid@started`, or null when its start time is
  * unknown. Our own process's is known without asking the OS.
  */
+/**
+ * Board meta naming the conversation a Claude Code process's hooks last ran for
+ * (see hooks/claude.ts, markCurrent): the one in use there; '' once it ended.
+ */
+export function claudeCurrentKey(pid: number): string {
+  return `claude-current:${pid}`;
+}
+
 export function procOf(pid: number | null | undefined, started?: number | null): string | null {
   if (!pid) return null;
   const at = started ?? (pid === process.pid ? SELF_STARTED : null);
@@ -747,11 +755,23 @@ export class Board {
    */
   sessionForHarnessPids(harness: string, pids: number[]): SessionRow | null {
     const set = new Set(pids);
-    const matches = this.liveSessions().filter((s) => s.harness === harness && s.harness_pid !== null && set.has(s.harness_pid));
+    // Not a conversation its Claude process has since left: the one in use there
+    // may not be registered yet, and its calls aren't the old one's (argon's
+    // review of ac472e5..a8c2708, R1).
+    const matches = this.liveSessions().filter((s) => s.harness === harness && s.harness_pid !== null && set.has(s.harness_pid) && !this.leftBehind(s));
     return matches.sort((a, b) => b.updated - a.updated || b.started - a.started)[0] ?? null;
   }
 
-  /** Records which board MCP server process serves a session. */
+  /**
+   * Whether a Claude Code session's process has moved to another conversation
+   * since (its hooks last ran for that one), or the session ended.
+   */
+  leftBehind(s: SessionRow): boolean {
+    if (s.harness !== 'claude-code' || s.harness_pid === null) return false;
+    const current = this.getMeta(claudeCurrentKey(s.harness_pid));
+    return current !== null && current !== s.session_id;
+  }
+
   /**
    * Whether a session is linked to the MCP server `mcpPid` as it runs now, not to
    * an earlier process that had its pid: that one's instance would later be
@@ -762,6 +782,7 @@ export class Board {
     return s.mcp_pid === mcpPid && (s.mcp_proc ?? null) === procOf(mcpPid);
   }
 
+  /** Records which board MCP server process serves a session. */
   linkMcp(sessionId: string, mcpPid: number): void {
     this.db.prepare('UPDATE sessions SET mcp_pid = ?, mcp_proc = ?, updated = ? WHERE session_id = ?').run(mcpPid, procOf(mcpPid), this.now(), sessionId);
   }
@@ -1273,7 +1294,12 @@ export class Board {
       }
       if (!HANDLE_RE.test(to) || RESERVED.has(to) || this.heldByOther(to, sessionId)) return false;
       this.db.prepare("INSERT OR IGNORE INTO handles (handle, model, kind) VALUES (?, ?, 'agent')").run(to, s.model);
-      const moving = !this.sessions().some((o) => o.session_id !== sessionId && o.handle === s.handle);
+      // As on a model switch: its inbox goes with it unless another session's,
+      // an earlier one on the handle not counting once this one used it (argon's
+      // review of ac472e5..a8c2708, R4).
+      const others = this.sessions().some((o) => o.session_id !== sessionId && o.handle === s.handle);
+      const read = !!this.db.prepare('SELECT 1 FROM receipts WHERE handle = ? AND read_at >= ? LIMIT 1').get(s.handle, s.joined ?? s.started);
+      const moving = !this.heldByOther(s.handle, sessionId) && (!others || read || !!s.known || this.usedSince(s.handle, s.joined ?? s.started));
       if (!moving) this.startInbox(to);
       this.db.prepare('UPDATE sessions SET handle = ?, pinned = 1, updated = ? WHERE session_id = ?').run(to, this.now(), sessionId);
       if (moving) this.moveInbox(s.handle, to);
