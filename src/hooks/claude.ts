@@ -104,6 +104,15 @@ function markCurrent(board: Board, sessionId: string, harness: { pid: number } |
   if (harness && board.getMeta(currentKey(harness.pid)) !== sessionId) board.setMeta(currentKey(harness.pid), sessionId);
 }
 
+/**
+ * markCurrent for a registered conversation, by the Claude pid on its row (no
+ * process lookup). Every hook that runs for a conversation calls one or the
+ * other (sol's verifications of a8c7cc5, R2, and 1051ae2).
+ */
+function markRowCurrent(board: Board, s: SessionRow): void {
+  if (s.harness_pid !== null) markCurrent(board, s.session_id, { pid: s.harness_pid });
+}
+
 /** Whether a hook has since run for another conversation of the Claude process `pid`, or this one ended. */
 function leftBehind(board: Board, sessionId: string, pid: number | null): boolean {
   const current = pid === null ? null : board.getMeta(currentKey(pid));
@@ -165,7 +174,7 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
   // A numbered session (opus-2) takes its base handle once the session holding it
   // has gone, at its next hook or watcher poll, as Codex's do (argon's review of e517965..bc1b329, R2).
   // A hook running for it says it is the conversation in use (sol's verification of a8c7cc5, R2).
-  if (existing && state !== null && existing.harness_pid !== null) markCurrent(board, existing.session_id, { pid: existing.harness_pid });
+  if (existing && state !== null) markRowCurrent(board, existing);
   if (existing) return board.settleHandle(existing.session_id) === existing.handle ? existing : board.session(existing.session_id);
   const model = input.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
   if (!model && !env.BOARD_AGENT) return null;
@@ -376,6 +385,7 @@ export function modelSwitch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
   try {
     const s = sessionOf(board, input);
     if (!s) return sessionStart({ ...input, model: input.to_model }, env);
+    markRowCurrent(board, s);
     if (env.BOARD_AGENT) board.takeHandle(s.session_id, env.BOARD_AGENT);
     const r = board.setSessionModel(s.session_id, input.to_model);
     if (!r.previous) return ok();
@@ -425,7 +435,10 @@ export function idle(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.en
         markCurrent(board, input.session_id!, harness);
         board.setMeta(unregisteredKey(input.session_id!), 'idle');
       }
-      else if (s.state === 'working' && board.isLive(s)) board.setSessionState(s.session_id, 'idle');
+      else {
+        markRowCurrent(board, s);
+        if (s.state === 'working' && board.isLive(s)) board.setSessionState(s.session_id, 'idle');
+      }
     });
     return ok();
   } finally {

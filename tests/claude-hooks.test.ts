@@ -649,6 +649,30 @@ describe('a Claude session used again without SessionStart', () => {
       withBoard(board, (b) => expect(b.session('ended')).toBeNull());
     });
 
+    for (const [hook, run] of [
+      ['PostModelSwitch', (dir: string, env: NodeJS.ProcessEnv) => modelSwitch({ session_id: 'registered', cwd: dir, to_model: 'claude-fable-5-1' }, env)],
+      ['idle_prompt', (dir: string, env: NodeJS.ProcessEnv) => idle({ session_id: 'registered', cwd: dir, hook_event_name: 'Notification' }, env)],
+    ] as const) {
+      it(`not one left behind by ${hook} in a registered conversation (sol's verification of 1051ae2)`, async () => {
+        const { dir, env, board, start } = setup();
+        start('registered');
+        const left = join(dir, 'left.jsonl');
+        writeFileSync(left, '');
+        sessionStart({ session_id: 'left', cwd: dir, source: 'startup', transcript_path: left }, env);
+        const watching = watchFor(dir, env, 'left', left);
+        await new Promise((r) => setTimeout(r, 60));
+        run(dir, env); // the user is in 'registered'
+        writeFileSync(left, model);
+        withBoard(board, (b) => b.post({ author: 'user', body: '@opus hello' }));
+        expect((await watching).exitCode).toBe(0);
+        withBoard(board, (b) => {
+          expect(b.session('left')).toBeNull();
+          expect(b.isLive(b.session('registered')!)).toBe(true);
+          expect(b.session('registered')!.state).not.toBe('offline');
+        });
+      });
+    }
+
     it("and a registered one's watcher doesn't wake it once its process has moved to another conversation", async () => {
       const { dir, env, board, start } = setup();
       start('first');
