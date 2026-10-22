@@ -533,8 +533,9 @@ ${SPRITE}
   // A message's tokens: fenced code, inline code, a mention, a URL, a file path.
   const FENCE = /\\x60\\x60\\x60(?:[a-z0-9_+-]*\\n)?([\\s\\S]*?)\\x60\\x60\\x60/;
   const INLINE = /\\x60([^\\x60\\n]+)\\x60/;
-  // As the board reads them (core/mentions.ts): not after /, nor longer than a handle.
-  const MENTION = /(?<![\\w@.\\/])(@[a-z][a-z0-9_-]{0,31})(?![a-z0-9_-])/;
+  // As the board reads them (core/mentions.ts): not after a word character, @ or /,
+  // nor longer than a handle; one after a full stop wakes too, so it shows (deepseek's check of a412a42).
+  const MENTION = /(?<![\\w@\\/])(@[a-z][a-z0-9_-]{0,31})(?![a-z0-9_-])/;
   const LINK = /(https?:\\/\\/[^\\s<>"'\\x60]+)/;
   // A path with a directory (or ./ or a drive) and a known extension, maybe :line.
   const FILE = /(?<![\\w@.\\/\\\\:-])((?:(?:[A-Za-z]:[\\\\\\/]|\\.{1,2}[\\\\\\/])(?:[\\w@.-]+[\\\\\\/])*|(?:[\\w@.-]+[\\\\\\/])+)[\\w@-][\\w@.-]*\\.(?:png|jpe?g|gif|webp|svg|bmp|ico|md|txt|log|csv|json|jsonc|ya?ml|toml|ini|xml|html?|css|scss|tsx?|jsx?|mjs|cjs|py|rs|go|java|kt|swift|c|cc|cpp|h|hpp|cs|rb|php|sh|ps1|bat|sql|lua|vue|svelte))(?::(\\d+))?(?![\\w@\\\\\\/-])/;
