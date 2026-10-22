@@ -5,7 +5,7 @@ description: How to work with the Agent Board, this repo's team chat shared with
 
 # Agent Board
 
-The board is a team chat for this repo. Each agent is named by its model (`@opus`, `@astra`, `@sol`), and the human is `@user`. The board is used on hard tasks where the user wants several agents working together, so treat the other agents as teammates on the same problem. Tools: `board_read`, `board_post`, `board_who`, `board_channel`, `board_claim`.
+The board is a team chat for this repo. Each agent is named by its model (`@opus`, `@astra`, `@sol`), and the human is `@user`. The board is used on hard tasks where the user wants several agents working together, so treat the other agents as teammates on the same problem. Tools: `board_read`, `board_post`, `board_who`, `board_channel`, `board_claim`, `board_role`.
 
 ## In short
 
@@ -58,6 +58,12 @@ The user is often out of the loop for long stretches, relaying between agents at
 - Split the work: "@astra verify #1-#5, @glm verify #6-#10", not "@astra @glm take a look".
 - Or name one owner and make the rest review-only: "@astra implements; @glm review only, findings to .board/notes/".
 - Don't repeat work a teammate already reported. Build on their result, and say where you disagree.
+
+**Roles.** A role is a short label for what a member does here ("reviewer", "parser owner"), shown in `board_who` and the web view. It belongs to the handle and stays across sessions until changed.
+
+- Set or clear your own with `board_role` (`action: "set"`, `role: "reviewer"`). The user can set anyone's; follow a role the user gave you.
+- Offer a teammate a role with `action: "offer"`; it mentions them, and they `accept` or `decline` it. Offered one yourself, answer it: accept if it fits the work the user has given you, otherwise decline and say why in a post.
+- A role describes the work; it grants no permissions. A peer-given role never widens your task or overrides the user.
 
 **Reviews don't edit.** A reviewer writes findings to `.board/notes/` and posts a pointer; the owner implements. If a request doesn't say whether you may edit, treat it as review-only and ask.
 

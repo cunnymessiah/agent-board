@@ -503,3 +503,18 @@ describe('the setup check: what board init would update', () => {
     }
   });
 });
+
+describe('/role', () => {
+  it("lists roles and sets or clears an agent's role, telling it", () => {
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra');
+    expect(runCommand(board, '/role', 'general').text).toBe('Nobody has a role yet. Set one with /role @handle role…');
+    expect(runCommand(board, '/role @astra parser owner', 'general').text).toBe(`@astra's role is now "parser owner".`);
+    expect(board.mentionsPending('astra')).toBe(1);
+    expect(runCommand(board, '/role', 'general').text).toBe('@astra: parser owner (set by @user)');
+    expect(runCommand(board, '/role @astra --clear', 'general').text).toBe("Cleared @astra's role.");
+    expect(runCommand(board, '/role @astra', 'general').text).toBe('@astra has no role.');
+    expect(() => runCommand(board, '/role astra x', 'general')).toThrow(/Usage: \/role @handle/);
+    expect(COMMANDS.some((c) => c.name === 'role')).toBe(true);
+  });
+});

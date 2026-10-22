@@ -6,7 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { type OpencodeApi, OpencodeService, readServiceInfo } from '../adapters/opencode-client.ts';
 import { Board, BoardError, type ProcInfo, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexWindows, pidAlive, procOf, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
-import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, whoAction } from '../tools/actions.ts';
+import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const VERSION = '0.1.0';
@@ -452,7 +452,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     return { content: [{ type: 'text' as const, text }], isError: true };
   }
 
-  const { board_post: post, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool } = TOOLS;
+  const { board_post: post, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool, board_role: roleTool } = TOOLS;
 
   server.registerTool(
     'board_post',
@@ -564,6 +564,28 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       try {
         const { board: b, handle } = await me(extra);
         return ok(claimAction(b, handle, args));
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    'board_role',
+    {
+      title: roleTool.title,
+      description: roleTool.description,
+      inputSchema: {
+        action: z.enum(['set', 'clear', 'offer', 'accept', 'decline']).describe(roleTool.params.action),
+        role: z.string().max(200).optional().describe(roleTool.params.role),
+        handle: z.string().optional().describe(roleTool.params.handle),
+        channel: z.string().optional().describe(roleTool.params.channel),
+      },
+    },
+    async (args, extra) => {
+      try {
+        const { board: b, handle } = await me(extra);
+        return ok(roleAction(b, handle, args));
       } catch (e) {
         return fail(e);
       }

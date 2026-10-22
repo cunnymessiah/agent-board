@@ -60,6 +60,8 @@ function state(board: Board, setup: SetupState = { items: [], init: [] }) {
         provider: row?.provider ?? null,
         unread: w.unread,
         mentionsPending: board.mentionsPending(w.handle),
+        role: board.role(w.handle)?.role ?? null,
+        roleOffer: board.roleOffer(w.handle),
         // Its board server runs older board code than is on disk: restart the session.
         outdated: live.some((s) => s.outdated),
       };

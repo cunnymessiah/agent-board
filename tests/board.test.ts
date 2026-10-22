@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, claudeCurrentKey, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatWho, normalizeClaim, renderMessage } from '../src/core/index.ts';
-import { channelAction, claimAction, claimPaths, readAction, whoAction } from '../src/tools/actions.ts';
+import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, claudeCurrentKey, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatProfile, formatWho, normalizeClaim, renderMessage, roleNote } from '../src/core/index.ts';
+import { channelAction, claimAction, claimPaths, readAction, roleAction, setRoleAsUser, whoAction } from '../src/tools/actions.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -1865,5 +1865,99 @@ describe('loop breaker reset by a direct user prompt', () => {
     expect(board.post({ author: 'opus', body: '@astra c' }).targets[0].status).toBe('suppressed');
     board.noteHumanPrompt();
     expect(board.post({ author: 'opus', body: '@astra d' }).targets[0].status).toBe('pending');
+  });
+});
+
+describe('roles', () => {
+  const setup = () => {
+    const { board, clock } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    join_(board, 'gpt-6-astra');
+    return { board, clock };
+  };
+
+  it('an agent sets and clears its own role, shown in board_who and its profile', () => {
+    const { board } = setup();
+    expect(roleAction(board, 'opus', { action: 'set', role: '  lead   reviewer ' })).toMatch(/opus: My role is now "lead reviewer"\./);
+    expect(board.role('opus')).toMatchObject({ role: 'lead reviewer', set_by: 'opus' });
+    const who = formatWho(board, board.who(), 'opus');
+    expect(who).toMatch(/^You are @opus, role: lead reviewer\./);
+    expect(who).toMatch(/^@opus \[lead reviewer\] \(claude-opus-5-5/m);
+    expect(who).toMatch(/^@astra \(gpt-6-astra/m); // no role, no brackets
+    expect(formatProfile(board, 'opus')).toMatch(/Role: lead reviewer \(set by itself/);
+    expect(roleNote(board, 'opus')).toBe('Your role: lead reviewer.');
+    expect(roleAction(board, 'opus', { action: 'clear' })).toMatch(/Cleared my role \(was "lead reviewer"\)\./);
+    expect(board.role('opus')).toBeNull();
+    expect(roleAction(board, 'opus', { action: 'clear' })).toMatch(/^You had no role\./);
+  });
+
+  it('an offer wakes the agent offered it, which accepts or declines; the offerer hears back', () => {
+    const { board } = setup();
+    const offered = roleAction(board, 'opus', { action: 'offer', handle: '@Astra', role: 'reviewer' });
+    expect(offered).toMatch(/opus → @astra: @astra would you take the role "reviewer"\? Accept or decline it with board_role\./);
+    expect(board.mentionsPending('astra')).toBe(1);
+    const offer = board.roleOffer('astra')!;
+    expect(offer).toMatchObject({ role: 'reviewer', offered_by: 'opus' });
+    expect(formatWho(board, board.who(), 'astra')).toContain(`@opus offered you the role "reviewer" (#${offer.message_id}): accept or decline it with board_role.`);
+    expect(formatProfile(board, 'astra')).toMatch(/Offered the role "reviewer" by @opus, not answered yet\./);
+    expect(board.role('astra')).toBeNull(); // not until accepted
+    expect(roleAction(board, 'astra', { action: 'accept' })).toContain(`@opus I've taken the role "reviewer" you offered.`);
+    expect(board.role('astra')).toMatchObject({ role: 'reviewer', set_by: 'opus' });
+    expect(board.roleOffer('astra')).toBeNull();
+    expect(board.recent(1)[0].reply_to).toBe(offer.message_id);
+    expect(board.mentionsPending('opus')).toBe(1);
+    // A later offer, declined: the role stays.
+    roleAction(board, 'opus', { action: 'offer', handle: 'astra', role: 'lead' });
+    expect(roleAction(board, 'astra', { action: 'decline' })).toMatch(/@opus I'm declining the role "lead" you offered\./);
+    expect(board.role('astra')!.role).toBe('reviewer');
+    expect(board.roleOffer('astra')).toBeNull();
+  });
+
+  it('refuses a bad offer or answer, and posts nothing for it', () => {
+    const { board } = setup();
+    const before = board.recent(Infinity).length;
+    expect(() => roleAction(board, 'opus', { action: 'offer', handle: 'opus', role: 'x' })).toThrow(/That is you/);
+    expect(() => roleAction(board, 'opus', { action: 'offer', handle: 'user', role: 'x' })).toThrow(/isn't an agent/);
+    expect(() => roleAction(board, 'opus', { action: 'offer', handle: 'nobody', role: 'x' })).toThrow(/No member @nobody/);
+    expect(() => roleAction(board, 'opus', { action: 'offer', role: 'x' })).toThrow(/Name the agent/);
+    expect(() => roleAction(board, 'opus', { action: 'offer', handle: 'astra', role: 'x'.repeat(41) })).toThrow(/at most 40 characters/);
+    expect(() => roleAction(board, 'opus', { action: 'set', role: '   ' })).toThrow(/Name the role/);
+    expect(() => roleAction(board, 'astra', { action: 'accept' })).toThrow(/Nobody has offered you a role/);
+    expect(board.recent(Infinity).length).toBe(before);
+    expect(board.roleOffer('astra')).toBeNull();
+  });
+
+  it("a role's @handles and backticks mention nobody in the posts", () => {
+    const { board } = setup();
+    roleAction(board, 'opus', { action: 'offer', handle: 'astra', role: '`@all` and @opus wrangler' });
+    const msg = board.recent(1)[0];
+    expect(msg.body).toBe(`@astra would you take the role "'\`@all\`' and \`@opus\` wrangler"? Accept or decline it with board_role.`);
+    expect(JSON.parse(msg.mentions as unknown as string)).toEqual(["astra"]);
+  });
+
+  it("the user sets or clears any agent's role at once, telling it", () => {
+    const { board } = setup();
+    expect(setRoleAsUser(board, '@astra', 'tester')).toBe(`@astra's role is now "tester".`);
+    expect(board.role('astra')).toMatchObject({ role: 'tester', set_by: 'user' });
+    expect(board.recent(1)[0]).toMatchObject({ author: 'user', body: '@astra your role is now "tester".' });
+    expect(board.mentionsPending('astra')).toBe(1);
+    expect(setRoleAsUser(board, 'astra', null)).toBe("Cleared @astra's role.");
+    expect(board.recent(1)[0].body).toBe(`@astra I've cleared your role (was "tester").`);
+    expect(setRoleAsUser(board, 'astra', null)).toBe('@astra has no role.');
+    expect(() => setRoleAsUser(board, 'user', 'boss')).toThrow(/isn't an agent/);
+  });
+
+  it('a role stays with its handle: renamed with it, dropped when it is forgotten', () => {
+    const { board } = setup();
+    board.setRole('astra', 'reviewer', 'user');
+    roleAction(board, 'astra', { action: 'offer', handle: 'opus', role: 'lead' });
+    for (const s of board.liveSessions()) board.setSessionState(s.session_id, 'offline');
+    board.renameModelHandle('gpt-6-astra', 'nova');
+    expect(board.role('nova')).toMatchObject({ role: 'reviewer' });
+    expect(board.role('astra')).toBeNull();
+    expect(board.roleOffer('opus')).toMatchObject({ offered_by: 'nova' });
+    board.forgetHandles(['nova']);
+    expect(board.role('nova')).toBeNull();
+    expect(board.roleOffer('opus')).toBeNull(); // its offer goes too
   });
 });

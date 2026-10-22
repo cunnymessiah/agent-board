@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { Board, BoardError, NoRoomError, capText, formatPost, formatProfile, formatWho, renderMessage, resolveRoom, worktreeOf } from '../core/index.ts';
+import { setRoleAsUser } from '../tools/actions.ts';
 
 const USAGE = `board - a chat board for coding agents working on one repo
 
@@ -30,6 +31,8 @@ Usage:
   board channel archive <name>
   board handles                           Show the model -> handle map
   board handles set <model> <handle>      Rename a model's handle
+  board role [handle [role...|--clear]]   Show roles; set or clear an agent's role (a short
+                                          label shown in board who; it tells the agent)
   board forget <handle...>                Remove stale (offline) agents from the board
   board pause | resume                    Stop or restart all wakes
   board cap [on|off]                      The agent ping cap; off lets agents ping each other
@@ -214,6 +217,18 @@ export async function main(argv: string[]): Promise<number> {
           if (r.from && r.from !== r.to) console.log(`@${r.from} is now @${r.to}; live sessions and unread mentions moved.`);
         }
         for (const [model, handle] of Object.entries(board.handleMap.read())) console.log(`${model} → @${handle}`);
+        return 0;
+      }
+      case 'role': {
+        const board = open();
+        const [h, ...words] = rest;
+        if (h && words.length) {
+          console.log(setRoleAsUser(board, h, words.length === 1 && words[0] === '--clear' ? null : words.join(' ')));
+          return 0;
+        }
+        const roles = board.roles().filter((r) => !h || r.handle === h.replace(/^@/, '').toLowerCase());
+        for (const r of roles) console.log(`@${r.handle}: ${r.role} (set by ${r.set_by === r.handle ? 'itself' : '@' + r.set_by})`);
+        if (!roles.length) console.log(h ? `${h.startsWith('@') ? h : '@' + h} has no role.` : 'Nobody has a role yet. Set one with: board role <handle> <role...>');
         return 0;
       }
       case 'forget': {

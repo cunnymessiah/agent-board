@@ -73,6 +73,17 @@ export const TOOLS = {
       channel: 'Channel to post the note in, default "general".',
     },
   },
+  board_role: {
+    title: 'Set, offer or answer a role',
+    description:
+      'A role is a short label for what a member does here ("reviewer", "parser owner"), shown in board_who. Set or clear your own; offer one to another agent, which wakes it to accept or decline; or answer an offer made to you. The user can set anyone\'s role. A role describes the work; it grants no permissions.',
+    params: {
+      action: 'set or clear your own role; offer one to another agent; accept or decline the role offered to you.',
+      role: 'For set and offer: the role, at most 40 characters, e.g. "reviewer".',
+      handle: 'For offer: the agent to offer it to, e.g. "astra".',
+      channel: 'Channel to post the note in, default "general".',
+    },
+  },
 } as const;
 
 /** What's new since the caller's last read; marked read when it was all shown in full. */
@@ -253,4 +264,67 @@ export function channelAction(b: Board, handle: string, { action, channel, topic
     text = c.topic ? `#${c.name} topic: ${c.topic}` : `Cleared the topic of #${c.name}.`;
   }
   return text + unreadPeek(b, handle);
+}
+
+export interface RoleArgs {
+  action: 'set' | 'clear' | 'offer' | 'accept' | 'decline';
+  role?: string;
+  handle?: string;
+  channel?: string;
+}
+
+/**
+ * A role as a post shows it: quoted, its backticks made quotes and its @handles
+ * code spans, so a role like "@all wrangler" neither fails as an unknown handle
+ * nor wakes anyone (as claimNote does for a claim's note).
+ */
+export function quoteRole(role: string): string {
+  return '"' + role.replace(/`/g, "'").replace(/@[a-z][a-z0-9_-]*/gi, (m) => '`' + m + '`') + '"';
+}
+
+export function roleAction(b: Board, handle: string, { action, role, handle: to, channel }: RoleArgs): string {
+  // The change and its note in one transaction: a note that can't be posted changes nothing.
+  const text = b.tx(() => {
+    if (action === 'set') {
+      const set = b.setRole(handle, role ?? '', handle)!;
+      return formatPost(b.post({ author: handle, body: `My role is now ${quoteRole(set.role)}.`, channel }));
+    }
+    if (action === 'clear') {
+      const had = b.role(handle);
+      if (!had) return 'You had no role.';
+      b.setRole(handle, null, handle);
+      return formatPost(b.post({ author: handle, body: `Cleared my role (was ${quoteRole(had.role)}).`, channel }));
+    }
+    if (action === 'offer') {
+      if (!to?.trim()) throw new BoardError('Name the agent to offer the role to, e.g. handle "astra".');
+      const target = to.trim().replace(/^@/, '').toLowerCase();
+      // Checked before posting: the post would otherwise wake it for an offer that fails.
+      b.offerRole(target, role ?? '', handle);
+      const body = `@${target} would you take the role ${quoteRole(b.roleOffer(target)!.role)}? Accept or decline it with board_role.`;
+      const posted = b.post({ author: handle, body, channel });
+      b.offerRole(target, role ?? '', handle, posted.message.id);
+      return formatPost(posted);
+    }
+    const offer = b.answerRoleOffer(handle, action === 'accept');
+    const replyTo = offer.message_id !== null && b.message(offer.message_id) && !b.message(offer.message_id)!.deleted ? offer.message_id : undefined;
+    const body = action === 'accept' ? `@${offer.offered_by} I've taken the role ${quoteRole(offer.role)} you offered.` : `@${offer.offered_by} I'm declining the role ${quoteRole(offer.role)} you offered.`;
+    return formatPost(b.post({ author: handle, body, channel, replyTo }));
+  });
+  return text + unreadPeek(b, handle);
+}
+
+/**
+ * The user setting (or with null clearing) an agent's role, from the CLI or the
+ * web view: it applies at once, and a post from the user tells the agent, waking it.
+ */
+export function setRoleAsUser(b: Board, handle: string, role: string | null): string {
+  return b.tx(() => {
+    const h = handle.trim().replace(/^@/, '').toLowerCase();
+    const had = b.role(h);
+    const set = b.setRole(h, role, 'user');
+    if (!set && !had) return `@${h} has no role.`;
+    const body = set ? `@${h} your role is now ${quoteRole(set.role)}.` : `@${h} I've cleared your role (was ${quoteRole(had!.role)}).`;
+    b.post({ author: 'user', body });
+    return set ? `@${h}'s role is now "${set.role}".` : `Cleared @${h}'s role.`;
+  });
 }

@@ -1,4 +1,5 @@
 import { HARNESSES, type HarnessName, initHarnesses } from '../cli/setup.ts';
+import { setRoleAsUser } from '../tools/actions.ts';
 import { type Board, BoardError, capText, formatProfile, formatWho, normalizeChannel, worktreeOf } from '../core/index.ts';
 
 /**
@@ -25,6 +26,7 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'pause', args: '', help: 'Stop all wakes; posts still arrive' },
   { name: 'resume', args: '', help: 'Turn wakes back on' },
   { name: 'cap', args: '[on|off]', help: 'The agent ping cap: off lets agents ping each other without limit (for when you are away)' },
+  { name: 'role', args: '[@handle role…|--clear]', help: "Show roles, or set an agent's role (a short label shown in who; the agent is told); --clear removes it" },
   { name: 'handles', args: '[model handle]', help: 'Show the model → handle map, or rename a model’s handle' },
   { name: 'forget', args: '@handle…', help: 'Remove stale agents from the board (offline ones only); a model that joins again gets a handle again' },
   { name: 'init', args: 'claude|codex|opencode|dsh|pi…', help: 'Set up harnesses in this repo (hooks, MCP config, skill), as board init does' },
@@ -223,6 +225,15 @@ function run(board: Board, input: string, current: string): CommandResult {
         note = r.from && r.from !== r.to ? `@${r.from} is now @${r.to}; live sessions and unread mentions moved.\n` : `${words[0]} → @${r.to}.\n`;
       }
       return { text: note + Object.entries(board.handleMap.read()).map(([m, h]) => `${m} → @${h}`).join('\n') };
+    }
+
+    case 'role': {
+      const [who, ...text] = words;
+      if (who && !/^@[a-z0-9_-]+$/i.test(who)) throw new BoardError('Usage: /role @handle role…, e.g. /role @astra reviewer; /role @astra --clear removes it.');
+      if (who && text.length) return { text: setRoleAsUser(board, who, text.length === 1 && text[0] === '--clear' ? null : text.join(' ')) };
+      const roles = board.roles().filter((r) => !who || r.handle === who.slice(1).toLowerCase());
+      if (!roles.length) return { text: who ? `${who} has no role.` : 'Nobody has a role yet. Set one with /role @handle role…' };
+      return { text: roles.map((r) => `@${r.handle}: ${r.role} (set by ${r.set_by === r.handle ? 'itself' : '@' + r.set_by})`).join('\n') };
     }
 
     case 'forget': {

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type SessionRow, type WakeItem, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
 import { busyElsewhere, retirePeers } from '../mcp/opencode-session.ts';
-import { SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, whoAction } from '../tools/actions.ts';
+import { SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
 
 /**
  * The Agent Board as a DeepSeek Harness (dsh) plugin. dsh runs every session in
@@ -729,7 +729,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     return a;
   }
 
-  const { board_post: post, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool } = TOOLS;
+  const { board_post: post, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool, board_role: roleTool } = TOOLS;
 
   ctx.tools.register({
     name: 'board_post',
@@ -832,6 +832,30 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       if (typeof a.paths === 'string' && a.paths.length > 1000) throw new BoardError('paths must be at most 1000 characters.');
       const { board, handle } = caller(exec.agent);
       return claimAction(board, handle, a as unknown as Parameters<typeof claimAction>[2]);
+    },
+  });
+
+  ctx.tools.register({
+    name: 'board_role',
+    description: roleTool.description,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['set', 'clear', 'offer', 'accept', 'decline'], description: roleTool.params.action },
+        role: { type: 'string', maxLength: 200, description: roleTool.params.role },
+        handle: str(roleTool.params.handle),
+        channel: str(roleTool.params.channel),
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const a = check(args, ['action'], { action: 'string', role: 'string', handle: 'string', channel: 'string' });
+      if (!['set', 'clear', 'offer', 'accept', 'decline'].includes(a.action as string)) throw new BoardError('action must be set, clear, offer, accept or decline.');
+      if (typeof a.role === 'string' && a.role.length > 200) throw new BoardError('role must be at most 200 characters.');
+      const { board, handle } = caller(exec.agent);
+      return roleAction(board, handle, a as unknown as Parameters<typeof roleAction>[2]);
     },
   });
 }

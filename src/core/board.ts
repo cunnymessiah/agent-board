@@ -191,6 +191,34 @@ export interface ClaimRow {
   since: number;
 }
 
+/** A member's role: a short label saying what it does here, and who set it (the agent itself, the user, or the agent that offered it). */
+export interface RoleRow {
+  handle: string;
+  role: string;
+  set_by: string;
+  since: number;
+}
+
+/** A role another agent offered, waiting for its answer. */
+export interface RoleOffer {
+  handle: string;
+  role: string;
+  offered_by: string;
+  message_id: number | null;
+  since: number;
+}
+
+/** The longest role, in characters: a label, not a job description. */
+export const ROLE_MAX = 40;
+
+/** A role as stored: one line, spaces collapsed, within ROLE_MAX. */
+export function normalizeRole(role: string): string {
+  const text = role.replace(/\s+/g, ' ').trim();
+  if (!text) throw new BoardError('Name the role, e.g. "reviewer"; to clear yours, use action "clear".');
+  if (text.length > ROLE_MAX) throw new BoardError(`A role is a short label, at most ${ROLE_MAX} characters ("reviewer", "parser owner"); put the details in a post.`);
+  return text;
+}
+
 /**
  * A claimed path as stored: `/`-separated, with `.` and `..` resolved, so
  * `src/./waker/x.ts` can't slip past a claim on `src/waker/**` (sol's review of
@@ -1521,6 +1549,12 @@ export class Board {
       if (!this.sessions().some((x) => x.handle === from)) {
         this.moveInbox(from, to);
         this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(from);
+        // A role belongs to the name, so it is renamed with it, with any offer to or from it.
+        for (const table of ['roles', 'role_offers']) {
+          this.db.prepare(`UPDATE OR IGNORE ${table} SET handle = ? WHERE handle = ?`).run(to, from);
+          this.db.prepare(`DELETE FROM ${table} WHERE handle = ?`).run(from);
+        }
+        this.db.prepare('UPDATE role_offers SET offered_by = ? WHERE offered_by = ?').run(to, from);
         // Its past pings still count toward the loop and rate budgets: the budget
         // queries take a deleted handle for an agent, and the rate limit follows
         // the author's earlier names (sol's project review #1). Messages sent
@@ -1567,6 +1601,8 @@ export class Board {
         this.db.prepare("DELETE FROM deliveries WHERE handle = ? AND status IN ('pending', 'sent', 'suppressed', 'failed')").run(h);
         this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(h);
         this.db.prepare('DELETE FROM claims WHERE handle = ?').run(h);
+        this.db.prepare('DELETE FROM roles WHERE handle = ?').run(h);
+        this.db.prepare('DELETE FROM role_offers WHERE handle = ? OR offered_by = ?').run(h, h);
       }
       const models = this.handleMap.unset(names);
       return names.map((handle) => ({ handle, models: models[handle] ?? [] }));
@@ -1624,6 +1660,80 @@ export class Board {
       const drop = this.db.prepare('DELETE FROM claims WHERE handle = ? AND path = ?');
       for (const p of gone) drop.run(handle, p);
       return gone;
+    });
+  }
+
+  // --- roles --------------------------------------------------------------
+
+  /** Every member's role, by handle. */
+  roles(): RoleRow[] {
+    return this.db.prepare('SELECT handle, role, set_by, since FROM roles ORDER BY handle').all() as unknown as RoleRow[];
+  }
+
+  role(handle: string): RoleRow | null {
+    return (this.db.prepare('SELECT handle, role, set_by, since FROM roles WHERE handle = ?').get(handle.toLowerCase()) as RoleRow | undefined) ?? null;
+  }
+
+  /** The role another member offered `handle`, until it accepts or declines. */
+  roleOffer(handle: string): RoleOffer | null {
+    return (
+      (this.db.prepare('SELECT handle, role, offered_by, message_id, since FROM role_offers WHERE handle = ?').get(handle.toLowerCase()) as RoleOffer | undefined) ?? null
+    );
+  }
+
+  /** An agent's handle, or an error naming the members. */
+  private agentHandle(handle: string): string {
+    const h = handle.replace(/^@/, '').toLowerCase();
+    const row = this.handle(h);
+    if (row?.kind === 'agent') return h;
+    if (row) throw new BoardError(`@${h} isn't an agent; only agents have roles.`);
+    throw new BoardError(`No member @${h}. Members: ${this.handles().map((x) => '@' + x.handle).join(', ')}.`);
+  }
+
+  /** Sets an agent's role, or with null clears it. `by` is who did: the agent itself or the user. */
+  setRole(handle: string, role: string | null, by: string): RoleRow | null {
+    return this.tx(() => {
+      const h = this.agentHandle(handle);
+      if (role === null) {
+        this.db.prepare('DELETE FROM roles WHERE handle = ?').run(h);
+        return null;
+      }
+      const text = normalizeRole(role);
+      this.db
+        .prepare('INSERT INTO roles (handle, role, set_by, since) VALUES (?, ?, ?, ?) ON CONFLICT(handle) DO UPDATE SET role = excluded.role, set_by = excluded.set_by, since = excluded.since')
+        .run(h, text, by, this.now());
+      return this.role(h);
+    });
+  }
+
+  /**
+   * Records `by`'s offer of a role to another agent, replacing any earlier offer
+   * to it; it takes effect only once that agent accepts. `messageId` is the post
+   * that made it.
+   */
+  offerRole(to: string, role: string, by: string, messageId: number | null = null): RoleOffer {
+    return this.tx(() => {
+      const h = this.agentHandle(to);
+      if (h === by) throw new BoardError('That is you: set your own role with action "set".');
+      const text = normalizeRole(role);
+      this.db
+        .prepare(
+          `INSERT INTO role_offers (handle, role, offered_by, message_id, since) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(handle) DO UPDATE SET role = excluded.role, offered_by = excluded.offered_by, message_id = excluded.message_id, since = excluded.since`,
+        )
+        .run(h, text, by, messageId, this.now());
+      return this.roleOffer(h)!;
+    });
+  }
+
+  /** Accepts (the role becomes `handle`'s) or declines the role offered to `handle`. Returns the offer. */
+  answerRoleOffer(handle: string, accept: boolean): RoleOffer {
+    return this.tx(() => {
+      const offer = this.roleOffer(handle);
+      if (!offer) throw new BoardError('Nobody has offered you a role.');
+      this.db.prepare('DELETE FROM role_offers WHERE handle = ?').run(offer.handle);
+      if (accept) this.setRole(offer.handle, offer.role, offer.offered_by);
+      return offer;
     });
   }
 

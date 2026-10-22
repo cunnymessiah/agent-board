@@ -201,4 +201,22 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE messages ADD COLUMN reply_to INTEGER;
   `,
+  // v17: roles, a short label per handle saying what that member does here
+  // ("reviewer"), shown in board_who and the web view; and the one role another
+  // agent offered a handle, until it accepts or declines.
+  `
+  CREATE TABLE roles (
+    handle  TEXT PRIMARY KEY,
+    role    TEXT NOT NULL,
+    set_by  TEXT NOT NULL,
+    since   INTEGER NOT NULL
+  );
+  CREATE TABLE role_offers (
+    handle      TEXT PRIMARY KEY,
+    role        TEXT NOT NULL,
+    offered_by  TEXT NOT NULL,
+    message_id  INTEGER,
+    since       INTEGER NOT NULL
+  );
+  `,
 ];

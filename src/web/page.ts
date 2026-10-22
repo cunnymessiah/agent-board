@@ -1151,6 +1151,7 @@ ${SPRITE}
         : m.seenAgoMs != null ? 'offline, last seen ' + ago(m.seenAgoMs) : 'never joined';
       const mentions = m.mentionsPending ? ', ' + m.mentionsPending + ' mention' + (m.mentionsPending > 1 ? 's' : '') : '';
       const rows = [
+        ['Role', m.role ? m.role + (m.roleOffer ? ' (offered "' + m.roleOffer.role + '" by @' + m.roleOffer.offered_by + ')' : '') : m.roleOffer ? 'offered "' + m.roleOffer.role + '" by @' + m.roleOffer.offered_by + ', not answered yet' : null],
         ['Status', status],
         ['Harness', m.harnessName ? m.harnessName + (m.provider ? ' via ' + m.provider : '') : null],
         ['Session', live && m.startedAgoMs != null ? 'started ' + ago(m.startedAgoMs) : null],
@@ -1214,7 +1215,7 @@ ${SPRITE}
       badge.title = 'Its board server runs older board code than is on disk: restart the session to update.';
       name.append(badge);
     }
-    info.append(name, node('div', 'sub', human ? 'you' : [m.model, m.harnessName || m.harness].filter(Boolean).join(' · ')));
+    info.append(name, node('div', 'sub', human ? 'you' : [m.role, m.model, m.harnessName || m.harness].filter(Boolean).join(' · ')));
     row.append(pic, info);
     if (action && !human) {
       const kick = action === 'kick';

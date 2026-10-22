@@ -67,6 +67,18 @@ describe('Claude Code hooks', () => {
     });
   });
 
+  it('SessionStart tells the agent its role, and a role offered to it', () => {
+    const { board, start } = setup();
+    start();
+    withBoard(board, (b) => {
+      b.setRole('opus', 'reviewer', 'user');
+      b.registerSession({ sessionId: 'peer', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      b.offerRole('opus', 'lead', 'astra');
+    });
+    const ctx = JSON.parse(start().stdout!).hookSpecificOutput;
+    expect(ctx.additionalContext).toContain('Your role: reviewer. @astra offered you the role "lead": accept or decline it with board_role.');
+  });
+
   it('SessionStart without a model or transcript defers registration to the first Stop', () => {
     const { dir, env, board } = setup();
     const r = sessionStart({ session_id: 's', cwd: dir, source: 'clear' }, env);

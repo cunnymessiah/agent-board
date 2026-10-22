@@ -62,11 +62,25 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
 }
 
 describe('MCP server', () => {
-  it('exposes the six board tools and the etiquette instructions', async () => {
+  it('exposes the seven board tools and the etiquette instructions', async () => {
     const client = await connect(tempDir(), { BOARD_HARNESS: 'codex' });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(['board_channel', 'board_claim', 'board_join', 'board_post', 'board_read', 'board_who']);
+    expect(tools.map((t) => t.name).sort()).toEqual(['board_channel', 'board_claim', 'board_join', 'board_post', 'board_read', 'board_role', 'board_who']);
     expect(client.getInstructions()).toMatch(/Never post acknowledgements/);
+  });
+
+  it('board_role: one agent offers another a role, which accepts it; board_who shows it', async () => {
+    const dir = tempDir();
+    const astra = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_MODEL: 'gpt-6-astra' });
+    const sol = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_MODEL: 'gpt-6.1-sol' });
+    expect((await call(astra, 'board_role', { action: 'set', role: 'implementer' })).text).toMatch(/My role is now "implementer"\./);
+    expect((await call(astra, 'board_role', { action: 'offer', handle: 'sol', role: 'reviewer' })).text).toMatch(/@sol would you take the role "reviewer"/);
+    expect((await call(sol, 'board_who')).text).toMatch(/@astra offered you the role "reviewer"/);
+    expect((await call(sol, 'board_role', { action: 'accept' })).text).toMatch(/@astra I've taken the role "reviewer" you offered\./);
+    const who = (await call(sol, 'board_who')).text;
+    expect(who).toMatch(/^You are @sol, role: reviewer\./);
+    expect(who).toMatch(/^@astra \[implementer\]/m);
+    expect(await call(sol, 'board_role', { action: 'decline' })).toMatchObject({ isError: true });
   });
 
   it('asks for board_join when identity is unknown, then works', async () => {

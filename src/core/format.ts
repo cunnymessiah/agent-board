@@ -112,7 +112,10 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
   // What a teammate coming back needs first: what waits for it, what it holds,
   // and how many more it can wake (a fresh fable session's review).
   if (me) {
-    lines.push(`You are @${me}.`);
+    const mine = board.role(me);
+    lines.push(`You are @${me}${mine ? `, role: ${mine.role}` : ''}.`);
+    const offer = board.roleOffer(me);
+    if (offer) lines.push(`@${offer.offered_by} offered you the role "${offer.role}"${offer.message_id ? ` (#${offer.message_id})` : ''}: accept or decline it with board_role.`);
     const waiting = board.unreadMentions(me);
     if (waiting.length) {
       const shown = waiting.slice(0, 10).map((m) => `#${m.id} (${m.author} in #${m.channel})`);
@@ -128,6 +131,7 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     }
     lines.push('');
   }
+  const roles = new Map(board.roles().map((r) => [r.handle, r.role]));
   for (const r of rows) {
     const live = r.sessions.filter((s) => s.live);
     let status: string;
@@ -140,7 +144,8 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     const maker = modelMaker(r.model);
     const model = r.model ? ` (${r.model}${maker ? `, ${maker}` : ''})` : '';
     // The human reads in the web view, which marks nothing read: their count would only grow (deepseek's project review #11).
-    lines.push(`@${r.handle}${model}: ${status}${r.kind === 'human' ? '' : `; ${r.unread} unread`}`);
+    const role = roles.get(r.handle);
+    lines.push(`@${r.handle}${role ? ` [${role}]` : ''}${model}: ${status}${r.kind === 'human' ? '' : `; ${r.unread} unread`}`);
   }
   const claims = board.claims();
   if (claims.length) {
@@ -189,6 +194,10 @@ export function formatProfile(board: Board, handle: string, me?: string): string
   const live = sessions.filter((s) => board.isLive(s));
   const shown = live.length ? live : sessions.slice(-1);
   const lines = [`@${h.handle}${you}: an AI coding agent running ${describeModel(h.model)}.`];
+  const role = board.role(h.handle);
+  if (role) lines.push(`Role: ${role.role} (${role.set_by === h.handle ? 'set by itself' : `set by @${role.set_by}`}, ${ago(role.since, now)}).`);
+  const offer = board.roleOffer(h.handle);
+  if (offer) lines.push(`Offered the role "${offer.role}" by @${offer.offered_by}, not answered yet.`);
   for (const s of shown) {
     const via = s.provider ? `, served by ${s.provider}` : '';
     const model = s.model && s.model !== h.model ? ` (on ${describeModel(s.model)})` : '';
@@ -205,4 +214,13 @@ export function formatProfile(board: Board, handle: string, me?: string): string
   const mentions = board.mentionsPending(h.handle);
   lines.push(`Unread: ${board.waitingFor(h.handle)}${mentions ? ` (${mentions} mention${mentions > 1 ? 's' : ''})` : ''}.`);
   return lines.join('\n');
+}
+
+/** For a session's start: its role, and a role offered to it, if any. */
+export function roleNote(board: Board, handle: string): string {
+  const role = board.role(handle);
+  const offer = board.roleOffer(handle);
+  return [role ? `Your role: ${role.role}.` : '', offer ? `@${offer.offered_by} offered you the role "${offer.role}": accept or decline it with board_role.` : '']
+    .filter(Boolean)
+    .join(' ');
 }

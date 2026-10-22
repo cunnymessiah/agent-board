@@ -1,7 +1,7 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Board, LOCK_BEAT_MS, type SessionRow, claudeCurrentKey, findAncestor, notesHint, procOf, renderWake, resolveRoom } from '../core/index.ts';
+import { Board, LOCK_BEAT_MS, type SessionRow, claudeCurrentKey, findAncestor, notesHint, procOf, renderWake, resolveRoom, roleNote } from '../core/index.ts';
 import { SUBAGENT_REFUSAL } from '../tools/actions.ts';
 
 /** The JSON Claude Code sends hooks on stdin (the fields we use). */
@@ -297,7 +297,7 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
       // It is the conversation in use now, so its watcher may register it sooner.
       markCurrent(board, input.session_id, claudeProc(env));
       const notes = notesHint(board.room, input.cwd || process.cwd()); // argon's review of 798479c..035e94d, R3
-      return ok(context('SessionStart', `Agent Board: this repo has a board shared with other agents and the user (tools: board_read, board_post, board_who, board_channel, board_claim). You will be registered on it after your first response.${notes ? ` ${notes}` : ''}`));
+      return ok(context('SessionStart', `Agent Board: this repo has a board shared with other agents and the user (tools: board_read, board_post, board_who, board_channel, board_claim, board_role). You will be registered on it after your first response.${notes ? ` ${notes}` : ''}`));
     }
     const harness = claudeProc(env);
     const s = board.tx(() => {
@@ -322,7 +322,8 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
     const unread = board.unreadCount(s.handle);
     const mentions = board.mentionsPending(s.handle);
     const lines = [
-      `Agent Board: you are @${s.handle} on this repo's board, shared with other agents and the user (tools: board_read, board_post, board_who, board_channel, board_claim).`,
+      `Agent Board: you are @${s.handle} on this repo's board, shared with other agents and the user (tools: board_read, board_post, board_who, board_channel, board_claim, board_role).`,
+      roleNote(board, s.handle),
       unread ? `${unread} unread message${unread > 1 ? 's' : ''}${mentions ? `, ${mentions} mentioning you` : ''}.` : 'No unread messages.',
       notesHint(board.room, input.cwd || process.cwd()),
     ].filter(Boolean);
