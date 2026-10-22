@@ -1087,7 +1087,16 @@ ${SPRITE}
     return w;
   }
 
-  async function loadChannel(name) {
+  // Until a channel load's history arrives, what's shown is still the last
+  // channel's: scrollback waits, and a jump waits for it (argon's review of
+  // d6b51da..8853b34, R1).
+  let opened = 0; // the channel load the view shows
+  let channelLoad = Promise.resolve(); // the latest channel load
+  function loadChannel(name) {
+    channelLoad = openChannel(name);
+    return channelLoad;
+  }
+  async function openChannel(name) {
     closeResults();
     const load = ++loads;
     channel = name;
@@ -1105,6 +1114,7 @@ ${SPRITE}
       failed = e;
     }
     if (load !== loads) return; // switched again (or reloaded) while this loaded
+    opened = load;
     // Failed: this channel's view anyway, without its history (never the last
     // channel's, which new arrivals here would mix into; astra's subagent-fixes
     // #2). The stream still runs, and a click on the channel retries.
@@ -1135,7 +1145,7 @@ ${SPRITE}
   // switched or reloaded meanwhile.
   let older = null; // { load, promise }: the page being fetched, for which channel load
   function loadOlder(count) {
-    if (hasStart || !msgs.length) return Promise.resolve(false);
+    if (hasStart || !msgs.length || opened !== loads) return Promise.resolve(false);
     if (older && older.load === loads) return older.promise;
     const mine = { load: loads, promise: null };
     mine.promise = fetchOlder(count || HISTORY, loads).finally(() => {
@@ -1182,6 +1192,7 @@ ${SPRITE}
     } else {
       closeResults();
       load = loads;
+      if (opened !== load) await channelLoad; // this channel's history is still on its way
     }
     const live = () => jump === jumps && load === loads && channel === name;
     const find = () => el('log').querySelector('[data-id="' + id + '"]');

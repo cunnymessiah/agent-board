@@ -791,6 +791,29 @@ describe("web page jumps racing other loads (sol's review of 3fb1aea)", () => {
     expect(historyFetches.filter((u) => u.includes('before='))).toEqual([]);
     expect(shownIds()).not.toContain('10');
   });
+
+  it("argon's review of d6b51da..8853b34, R1: while a channel's history loads, scrollback waits and a jump there waits for it", async () => {
+    const two = [
+      ...Array.from({ length: 700 }, (_, i) => ({ ...msg(i + 1, i + 1 === 10 ? 'needle 10' : 'a' + (i + 1)), channel: 'auth' })),
+      ...Array.from({ length: 700 }, (_, i) => msg(i + 701, 'g' + (i + 701))),
+    ];
+    const { byId, shownIds, heldChannels, historyFetches, channelButton } = await loadPage(two, { holdChannels: true });
+    const log = byId.get('log')!;
+    channelButton('auth').fire('click'); // held: the view still shows #general's latest 200
+    await settle();
+    log.scrollTop = 0;
+    log.fire('scroll');
+    await settle();
+    expect(historyFetches.filter((u) => u.includes('before='))).toEqual([]); // nothing asked from #general's oldest id
+    (await searchFor(byId, 'needle')).find((r: any) => String(r.dataset.id) === '10')!.fire('click');
+    await settle();
+    expect(historyFetches.filter((u) => u.includes('before='))).toEqual([]);
+    heldChannels[0]();
+    await settle();
+    expect(historyFetches.filter((u) => u.includes('before='))).toEqual(['/api/messages?channel=auth&before=501&limit=500']);
+    expect(shownIds()).toContain('10');
+    expect(log.querySelector('[data-id="10"]')!.className.split(' ')).toContain('flash');
+  });
 });
 
 describe('web page composer', () => {

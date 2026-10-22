@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, claudeCurrentKey, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatProfile, formatWho, normalizeClaim, renderMessage, roleNote } from '../src/core/index.ts';
 import { channelAction, claimAction, claimPaths, readAction, roleAction, setRoleAsUser, whoAction } from '../src/tools/actions.ts';
+import { searchQuery } from '../src/cli/main.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 describe('posting', () => {
@@ -2108,6 +2109,9 @@ describe('search', () => {
   it('refuses an empty search', () => {
     const { board } = tempBoard();
     expect(() => board.search('  ""  ')).toThrow(/Search for something/);
+    // A filter naming nothing is refused, not read as no filter (argon's review of d6b51da..8853b34, R3).
+    expect(() => board.search('parser in:#', { channel: 'auth' })).toThrow(/"in:#" names no channel/);
+    expect(() => board.search('parser from:@')).toThrow(/"from:@" names no handle/);
   });
 
   it('board_read with a query searches every channel and marks nothing read', () => {
@@ -2121,6 +2125,12 @@ describe('search', () => {
     expect(readAction(board, 'opus', { query: 'nothing like this' })).toBe('No messages match.');
     for (let i = 0; i < 3; i++) board.post({ author: 'user', body: `token ${i}` });
     expect(readAction(board, 'opus', { query: 'token', limit: 2 })).toMatch(/Showing the newest 2 matches; older ones match too/);
+  });
+
+  it("board search reads an argument with spaces as a phrase, its quotes taken by the shell (argon's review of d6b51da..8853b34, R2)", () => {
+    expect(searchQuery(['fails on tabs', 'from:sol'])).toBe('"fails on tabs" from:sol');
+    expect(searchQuery(['parser', 'tabs'])).toBe('parser tabs');
+    expect(searchQuery(['say "hi" there'])).toBe('say "hi" there');
   });
 
   it('recent() pages back before a message id', () => {

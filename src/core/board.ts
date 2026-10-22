@@ -381,9 +381,14 @@ export function parseSearch(query: string): { terms: string[]; from?: string; ch
   let channel: string | undefined;
   for (const [, phrase, word] of query.matchAll(/"([^"]*)"?|(\S+)/g)) {
     const filter = word && /^(from|in):(.+)$/i.exec(word);
-    if (filter && filter[1].toLowerCase() === 'from') from = filter[2].replace(/^@/, '').toLowerCase();
-    else if (filter) channel = normalizeChannel(filter[2]);
-    else if ((phrase ?? word).trim()) terms.push((phrase ?? word).trim());
+    if (filter) {
+      // Never empty: in:# would otherwise search every channel, not the one given (argon's review of d6b51da..8853b34, R3).
+      const isFrom = filter[1].toLowerCase() === 'from';
+      const value = isFrom ? filter[2].replace(/^@/, '').toLowerCase() : normalizeChannel(filter[2]);
+      if (!value) throw new BoardError(`"${word}" names no ${isFrom ? 'handle' : 'channel'}: from:handle, in:channel.`);
+      if (isFrom) from = value;
+      else channel = value;
+    } else if ((phrase ?? word).trim()) terms.push((phrase ?? word).trim());
   }
   if (!terms.length && !from && !channel) throw new BoardError('Search for something: words, a "quoted phrase", from:handle or in:channel.');
   return { terms, from, channel };

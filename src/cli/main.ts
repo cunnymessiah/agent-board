@@ -125,6 +125,15 @@ async function tail(args: string[]): Promise<number> {
   }
 }
 
+/**
+ * `board search`'s arguments as one query. An argument with spaces was quoted
+ * on the command line, and is a phrase: the shell has taken its quotes off
+ * (argon's review of d6b51da..8853b34, R2).
+ */
+export function searchQuery(args: string[]): string {
+  return args.map((a) => (/\s/.test(a) && !a.includes('"') ? `"${a}"` : a)).join(' ');
+}
+
 async function doctor(): Promise<number> {
   const { doctorReport } = await import('./doctor.ts');
   // It reports on a board; making one where there is none would hide that (deepseek's project review #9).
@@ -175,7 +184,7 @@ export async function main(argv: string[]): Promise<number> {
       case 'search': {
         const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { lines: { type: 'string', short: 'n' } } });
         const board = open();
-        console.log(formatSearch(board.search(positionals.join(' '), { limit: Number(values.lines ?? 20) }), board));
+        console.log(formatSearch(board.search(searchQuery(positionals), { limit: Number(values.lines ?? 20) }), board));
         return 0;
       }
       case 'who': {
