@@ -92,6 +92,12 @@ function tierHandle(model: string): string | null {
 /** The `.board/handles.json` file: model id -> handle. The human may edit it. */
 export class HandleMap {
   readonly path: string;
+  /**
+   * Whether a handle is someone's outside this file, for a model uid=197609(based) gid=197121 groups=197121 new to it
+   * (the board sets this: a roster entry or session of another model, as a
+   * BOARD_AGENT handle is). An automatic handle never takes one (sol's full review, R1).
+   */
+  reserved: (handle: string, id: string) => boolean = () => false;
 
   constructor(boardDir: string) {
     this.path = join(boardDir, 'handles.json');
@@ -175,7 +181,8 @@ export class HandleMap {
       }
       return h;
     }
-    const taken = new Set(Object.values(map));
+    const values = new Set(Object.values(map));
+    const taken = { has: (h: string) => values.has(h) || this.reserved(h, id) };
     const base = deriveHandle(id);
     let handle = [DEFAULT_HANDLES[id], base, tierHandle(id)].find((h) => h && !taken.has(h)) ?? base;
     for (let n = 2; taken.has(handle); n++) handle = numberedHandle(base, n, '');

@@ -881,6 +881,30 @@ describe('numbered handles stay valid and nobody else\'s (sol\'s final review, F
     expect(board.handleMap.handleFor(`y-${word}`)).toBe(`${'b'.repeat(31)}2`);
   });
 
+  it("gives a new model an automatic handle no BOARD_AGENT session has, offline or gone, nor its inbox, role and claims (sol's full review, R1)", () => {
+    for (const gone of [false, true]) {
+      const { board } = tempBoard();
+      board.registerSession({ sessionId: 'old', harness: 'codex', model: 'gpt-6.1-sol', handle: 'aurora', mcpPid: process.pid, state: 'idle' });
+      board.setRole('aurora', 'reviewer', 'user');
+      board.claim('aurora', ['src/owned.ts'], null);
+      board.post({ author: 'user', body: '@aurora for the old session' });
+      board.setSessionState('old', 'offline');
+      if (gone) board.takeStandIn('old'); // its row dropped; the roster and inbox stay
+      const fresh = board.registerSession({ sessionId: 'fresh', harness: 'codex', model: 'vendor-aurora-3', mcpPid: process.pid, state: 'idle' });
+      expect(fresh.handle, `gone: ${gone}`).not.toBe('aurora');
+      expect(board.handleMap.read()['vendor-aurora-3']).toBe(fresh.handle);
+      expect(board.handle('aurora')!.model).toBe('gpt-6.1-sol');
+      expect(board.mentionsPending('aurora')).toBe(1);
+      expect(board.role(fresh.handle)).toBeNull();
+      expect(board.claims().filter((c) => c.handle === fresh.handle)).toEqual([]);
+    }
+    // Its own handle a model's later session still reuses.
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'vendor-aurora-3', mcpPid: process.pid, state: 'idle' });
+    board.setSessionState('a', 'offline');
+    expect(board.registerSession({ sessionId: 'b', harness: 'codex', model: 'vendor-aurora-3', mcpPid: process.pid, state: 'idle' }).handle).toBe('aurora');
+  });
+
   it("skips another model's mapped handle, offline or not, and a BOARD_AGENT one", () => {
     const { board } = tempBoard();
     board.renameModelHandle('other-model', 'astra-2');

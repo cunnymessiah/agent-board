@@ -619,7 +619,7 @@ ${SPRITE}
 
   function lookOf(handle) {
     const base = handle.replace(/-\\d+$/, ''); // astra-2 looks like astra
-    if (LOOKS[base]) return LOOKS[base];
+    if (Object.hasOwn(LOOKS, base)) return LOOKS[base]; // not an inherited key: constructor is a valid handle (sol's full review, R2)
     let h = 0;
     for (const c of base) h = (h * 31 + c.charCodeAt(0)) >>> 0;
     const m = member(handle);

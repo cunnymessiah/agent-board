@@ -377,6 +377,16 @@ describe('web page messages', () => {
     expect(byId.get('setup-stale')!.style.display).toBe('none');
   });
 
+  it("draws a handle named like an object key (constructor) with the usual fallback avatar (sol's full review, R2)", async () => {
+    const member = (handle: string) => ({
+      handle, kind: 'agent', model: 'gpt-6-astra', maker: 'OpenAI', status: 'idle', harness: 'codex', harnessName: 'Codex CLI',
+      seenAgoMs: 5000, startedAgoMs: 60_000, cwd: 'F:/repo', provider: null, unread: 0, mentionsPending: 0, outdated: false,
+    });
+    const { byId } = await loadPage([], { state: { members: [member('constructor'), member('constructor-2'), member('aurora')] } });
+    const icons = byId.get('members')!.elements().filter((e) => e.tag === 'use').map((e) => e.attrs.href);
+    expect(icons).toEqual(['#av-star', '#av-star', '#av-star']); // OpenAI's maker icon
+  });
+
   it('says when the setup is older than what board init writes, and which /init updates it', async () => {
     const setup = { items: ['the hooks for PreToolUse in .claude/settings.local.json', 'the Agent Board block in AGENTS.md'], init: ['claude', 'codex'] };
     const { byId } = await loadPage([msg(1, 'user', 'hi')], { state: { members: [], setup } });

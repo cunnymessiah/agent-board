@@ -385,6 +385,12 @@ export class Board {
     this.now = opts.now ?? Date.now;
     mkdirSync(join(room.dir, 'notes'), { recursive: true });
     this.handleMap = new HandleMap(room.dir);
+    // A handle someone holds outside handles.json, online or not: a roster entry or
+    // a session of another model (BOARD_AGENT's), or a human's. A new model's
+    // automatic handle never takes it, nor its inbox, role and claims (sol's full review, R1).
+    this.handleMap.reserved = (h, id) =>
+      !!this.db.prepare("SELECT 1 FROM handles WHERE handle = ? AND (kind <> 'agent' OR model IS NULL OR model <> ?)").get(h, id) ||
+      (this.db.prepare('SELECT model FROM sessions WHERE handle = ?').all(h) as { model: string | null }[]).some((s) => !s.model || normalizeModel(s.model) !== id);
     this.db = new DatabaseSync(join(room.dir, 'board.db'));
     this.db.exec('PRAGMA busy_timeout = 5000');
     this.enableWal();
