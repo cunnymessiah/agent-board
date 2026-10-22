@@ -374,6 +374,11 @@ export function idle(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.en
   if (!input.session_id) return ok();
   const board = openFor(input, env);
   try {
+    // An interrupted turn runs no Stop: this hook is the one saying which
+    // conversation is in use, so it registers one whose transcript now names its
+    // model, as Stop would, and ends the others of its Claude process; its watcher
+    // won't (sol's verification of 79c1e59, R1).
+    if (!sessionOf(board, input) && ensureSession(board, input, env, 'idle')) return ok();
     board.tx(() => {
       const s = sessionOf(board, input);
       if (!s) board.setMeta(unregisteredKey(input.session_id!), 'idle');
