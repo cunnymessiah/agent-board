@@ -93,7 +93,7 @@ function tierHandle(model: string): string | null {
 export class HandleMap {
   readonly path: string;
   /**
-   * Whether a handle is someone's outside this file, for a model uid=197609(based) gid=197121 groups=197121 new to it
+   * Whether a handle is someone's outside this file, for a model `id` new to it
    * (the board sets this: a roster entry or session of another model, as a
    * BOARD_AGENT handle is). An automatic handle never takes one (sol's full review, R1).
    */
