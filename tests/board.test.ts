@@ -1968,6 +1968,24 @@ describe('roles', () => {
     expect([board.role('sol')!.role, board.role('opus')!.role]).toEqual(['planner', 'lead']);
   });
 
+  it("a move leaves no offer to itself, no role on a numbered handle nobody holds, and the old handle's own role credited to it (argon's verification of bf58d7b, R1a)", () => {
+    const { board } = setup();
+    const first = board.sessions().find((s) => s.handle === 'opus')!.session_id;
+    const second = join_(board, 'claude-opus-5-5');
+    board.setRole('opus', 'lead', 'user');
+    roleAction(board, 'opus-2', { action: 'set', role: 'tester' }); // @opus has its own: this one can't move
+    board.setSessionState(first, 'offline');
+    expect(board.settleHandle(second)).toBe('opus');
+    expect(board.roles().map((r) => [r.handle, r.role])).toEqual([['opus', 'lead']]);
+    // Opus offers sol a role, then switches to sol's model.
+    roleAction(board, 'opus', { action: 'set', role: 'lead' });
+    board.setRole('sol', 'planner', 'user');
+    roleAction(board, 'opus', { action: 'offer', handle: 'sol', role: 'reviewer' });
+    board.setSessionModel(second, 'gpt-6.1-sol');
+    expect(board.roleOffer('sol')).toBeNull(); // not an offer to itself
+    expect(board.role('opus')).toMatchObject({ role: 'lead', set_by: 'opus' }); // stayed, still its own
+  });
+
   it("an answer goes where the offer was made, and the user's role change where the user is (argon's review of the roles feature, R2)", () => {
     const { board } = setup();
     board.createChannel('test');

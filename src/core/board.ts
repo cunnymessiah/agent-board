@@ -1382,7 +1382,15 @@ export class Board {
     // of the roles feature, R1).
     for (const table of ['roles', 'role_offers']) this.db.prepare(`UPDATE OR IGNORE ${table} SET handle = ? WHERE handle = ?`).run(to, from);
     this.db.prepare('UPDATE role_offers SET offered_by = ? WHERE offered_by = ?').run(to, from);
-    this.db.prepare('UPDATE roles SET set_by = ? WHERE set_by = ?').run(to, from);
+    // Not the old handle's own role, which stayed there: it set that as itself (argon's verification of bf58d7b, R1a).
+    this.db.prepare('UPDATE roles SET set_by = ? WHERE set_by = ? AND handle <> ?').run(to, from, from);
+    // An offer it made to the handle it moved to is one to itself now: moot.
+    this.db.prepare('DELETE FROM role_offers WHERE handle = offered_by').run();
+    // A numbered handle nobody holds any more is hidden and never answers: what
+    // stayed on it (the new handle had its own) goes.
+    if (this.isNumberedHandle(from) && !this.sessions().some((s) => s.handle === from)) {
+      for (const table of ['roles', 'role_offers']) this.db.prepare(`DELETE FROM ${table} WHERE handle = ?`).run(from);
+    }
   }
 
   /**
