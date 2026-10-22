@@ -1172,9 +1172,17 @@ ${SPRITE}
   let jumps = 0;
   async function jumpTo(name, id) {
     const jump = ++jumps;
-    if (name !== channel) await loadChannel(name);
-    else closeResults();
-    const load = loads;
+    let load;
+    if (name !== channel) {
+      // The generation this load takes (loadChannel counts it before its first
+      // wait), so a reload meanwhile supersedes the jump too (sol's verification of 11289ed).
+      const loading = loadChannel(name);
+      load = loads;
+      await loading;
+    } else {
+      closeResults();
+      load = loads;
+    }
     const live = () => jump === jumps && load === loads && channel === name;
     const find = () => el('log').querySelector('[data-id="' + id + '"]');
     while (live() && !find() && (await loadOlder(500)));

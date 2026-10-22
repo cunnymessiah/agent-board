@@ -75,6 +75,8 @@ async function loadPage(
     holdHistory?: boolean;
     /** Hold scrollback pages (history before a message) until released, then answer them in full. */
     holdOlder?: boolean;
+    /** Hold channel loads after the first until released, then answer them in full. */
+    holdChannels?: boolean;
     /** Hold /api/command answers until released. */
     holdCommands?: boolean;
     /** Every history load after the first fails (a network error). */
@@ -91,6 +93,8 @@ async function loadPage(
   const heldFiles: (() => void)[] = [];
   const heldHistory: (() => void)[] = [];
   const heldOlder: (() => void)[] = [];
+  const heldChannels: (() => void)[] = [];
+  let channelLoads = 0;
   const heldCommands: (() => void)[] = [];
   let historyLoads = 0;
   const historyFetches: string[] = [];
@@ -165,6 +169,7 @@ async function loadPage(
       const page = history.filter((m: any) => (m.channel ?? 'general') === wanted && m.id < before).slice(-Number(params.get('limit') ?? 200));
       historyFetches.push(url);
       if (opts.holdOlder && params.has('before')) return new Promise((resolve) => heldOlder.push(() => resolve(json(page))));
+      if (opts.holdChannels && !params.has('before') && channelLoads++ > 0) return new Promise((resolve) => heldChannels.push(() => resolve(json(page))));
       if (!opts.holdHistory || historyLoads++ === 0) return json(page);
       return new Promise((resolve) => heldHistory.push(() => resolve(json([]))));
     }
@@ -237,7 +242,7 @@ async function loadPage(
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
   const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
-  return { byId, document, posts, commands, edits, held, heldFiles, heldHistory, heldOlder, heldCommands, uploads, chimes, stored, shownIds, channelButton, emit, streams, historyFetches, searches };
+  return { byId, document, posts, commands, edits, held, heldFiles, heldHistory, heldOlder, heldChannels, heldCommands, uploads, chimes, stored, shownIds, channelButton, emit, streams, historyFetches, searches };
 }
 
 describe('web page messages', () => {
@@ -766,6 +771,25 @@ describe("web page jumps racing other loads (sol's review of 3fb1aea)", () => {
     const ten = log.querySelector('[data-id="10"]');
     expect(ten?.scrolledTo ?? false).toBe(false);
     expect(heldOlder).toHaveLength(0); // and it stopped asking
+  });
+
+  it("R2: a jump into another channel is dropped when that channel is reloaded before its history arrives (sol's verification of 11289ed)", async () => {
+    const two = [
+      ...Array.from({ length: 700 }, (_, i) => ({ ...msg(i + 1, i + 1 === 10 ? 'needle 10' : 'a' + (i + 1)), channel: 'auth' })),
+      ...Array.from({ length: 700 }, (_, i) => msg(i + 701, 'g' + (i + 701))),
+    ];
+    const { byId, shownIds, heldChannels, historyFetches, channelButton } = await loadPage(two, { holdChannels: true });
+    (await searchFor(byId, 'needle')).find((r: any) => String(r.dataset.id) === '10')!.fire('click'); // auth's history, held
+    await settle();
+    channelButton('auth').fire('click'); // a reload, held too
+    await settle();
+    heldChannels[1](); // the newer answer first
+    await settle();
+    expect(shownIds()[0]).toBe('501');
+    heldChannels[0]();
+    await settle();
+    expect(historyFetches.filter((u) => u.includes('before='))).toEqual([]);
+    expect(shownIds()).not.toContain('10');
   });
 });
 
