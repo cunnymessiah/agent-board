@@ -222,6 +222,8 @@ export function claimPaths(paths: string): string[] {
 }
 
 export function claimAction(b: Board, handle: string, { action, paths, note, channel }: ClaimArgs): string {
+  // Not a release for a typo (as roleAction).
+  if (action !== 'claim' && action !== 'release') throw new BoardError('action must be claim or release.');
   const list = claimPaths(paths ?? '');
   // The claim and its note in one transaction: a note that can't be posted claims nothing.
   const text = b.tx(() => {
@@ -283,6 +285,8 @@ export function quoteRole(role: string): string {
 }
 
 export function roleAction(b: Board, handle: string, { action, role, handle: to, channel }: RoleArgs): string {
+  // Not a decline for a typo: every other action ends up answering the offer (deepseek's review of the roles feature, F1).
+  if (!['set', 'clear', 'offer', 'accept', 'decline'].includes(action)) throw new BoardError('action must be set, clear, offer, accept or decline.');
   // The change and its note in one transaction: a note that can't be posted changes nothing.
   const text = b.tx(() => {
     if (action === 'set') {

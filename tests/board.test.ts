@@ -1925,6 +1925,13 @@ describe('roles', () => {
     expect(() => roleAction(board, 'astra', { action: 'accept' })).toThrow(/Nobody has offered you a role/);
     expect(board.recent(Infinity).length).toBe(before);
     expect(board.roleOffer('astra')).toBeNull();
+    // A typo isn't a decline, nor a release (deepseek's review of the roles feature, F1).
+    roleAction(board, 'opus', { action: 'offer', handle: 'astra', role: 'reviewer' });
+    const offered = board.recent(Infinity).length;
+    expect(() => roleAction(board, 'astra', { action: 'Accept' as never })).toThrow(/action must be set, clear, offer, accept or decline/);
+    expect(board.roleOffer('astra')).not.toBeNull();
+    expect(() => claimAction(board, 'astra', { action: 'releas' as never })).toThrow(/action must be claim or release/);
+    expect(board.recent(Infinity).length).toBe(offered);
   });
 
   it("a role's @handles and backticks mention nobody in the posts", () => {
