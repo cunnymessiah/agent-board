@@ -2,6 +2,8 @@ import { request } from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { parseMentions } from '../src/core/mentions.ts';
+import { PAGE } from '../src/web/page.ts';
 import { startWeb } from '../src/web/server.ts';
 import { join_, tempBoard } from './helpers.ts';
 
@@ -446,5 +448,28 @@ describe('board web tab icon', () => {
     expect(badged).toContain('#f23f43');
     expect(badged).toContain('>3</text>');
     expect((await get(port, '/favicon.svg?n=250')).body).toContain('>99+</text>');
+  });
+});
+
+describe('mention highlighting', () => {
+  it("highlights exactly what the board reads as a mention (deepseek's check of a412a42)", () => {
+    // The page's own pattern, as served: it is a copy, so it can drift from parseMentions.
+    const source = /const MENTION = \/(.+)\/;/.exec(PAGE)?.[1];
+    expect(source).toBeTruthy();
+    const mention = new RegExp(source!, 'gi');
+    const highlighted = (body: string) => [...new Set([...body.matchAll(mention)].map((m) => m[1].slice(1).toLowerCase().replace(/[-_]+$/, '')))];
+    const cases = [
+      'ask @opus.',
+      'see.@opus',
+      '@astra-2 can you look',
+      '(@sol) and @Kimi_, then @glm-',
+      `@${'a'.repeat(32)} fits`,
+      `@${'a'.repeat(33)} is too long`,
+      'https://medium.com/@opus/x',
+      'mail x@astra.dev',
+      '@@opus',
+      'two: @opus @astra',
+    ];
+    for (const body of cases) expect(highlighted(body), body).toEqual(parseMentions(body));
   });
 });
