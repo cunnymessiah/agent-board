@@ -1138,6 +1138,30 @@ describe('Codex thread discovery (MCP server startup)', () => {
     }
   });
 
+  it("a thread coming back onto its stand-in's handle keeps the stand-in's claims (sol's verification of 0b60b76)", () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      registerThread(b, thread('th-0', b.room.root), process.pid);
+      expect(registerThread(b, thread('th-1', b.room.root), process.pid)!.handle).toBe('astra-2');
+      b.setSessionState('th-0', 'offline');
+      b.setSessionState('th-1', 'offline');
+      // board_join's stand-in, while the daemon couldn't say which thread this is.
+      b.registerSession({ sessionId: 'mcp-1', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      b.claim('astra', ['src/stand.ts'], null);
+      // As adoptCodexThread does: the thread's return settles it onto astra before the handoff.
+      b.tx(() => {
+        const standIn = b.takeStandIn('mcp-1')!;
+        const row = registerThread(b, thread('th-1', b.room.root), process.pid)!;
+        b.inheritStandIn(row.session_id, standIn);
+      });
+      expect(b.session('th-1')!.handle).toBe('astra');
+      expect(b.claims().map((c) => [c.handle, c.path])).toEqual([['astra', 'src/stand.ts']]);
+    } finally {
+      b.close();
+    }
+  });
+
   it("registers a thread under the board server's BOARD_AGENT, pinned, so it is woken under it (argon's review of 22a591f..ecb12ce, R1)", () => {
     const { open } = setup();
     const b = open();

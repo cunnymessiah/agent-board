@@ -95,6 +95,12 @@ export interface ChannelRow {
   archived: number;
 }
 
+/** A deleted stand-in session, as takeStandIn returns it for inheritStandIn. */
+export interface StandIn {
+  row: SessionRow;
+  claims: { path: string; note: string | null; since: number }[];
+}
+
 export interface StandbyRow {
   harness: string;
   mcpPid: number;
@@ -1006,41 +1012,52 @@ export class Board {
    */
   replaceStandIn(standInId: string, sessionId: string): string | null {
     return this.tx(() => {
-      const standIn = this.session(standInId);
-      if (!standIn) return null;
-      this.deleteSession(standInId);
-      return this.inheritStandIn(sessionId, standIn) || null;
+      const standIn = this.takeStandIn(standInId);
+      return standIn ? this.inheritStandIn(sessionId, standIn) || null : null;
     });
   }
 
   /**
-   * After a stand-in session's row is deleted, in the same transaction: the
-   * session it stood in for settles its handle (taking its model's back when the
-   * stand-in held that), and the unread mentions, read positions, channels and
-   * claims the stand-in left on its handle go to it, the same conversation: a
-   * reply to the stand-in would otherwise wake nobody, and later a new session
-   * given that handle (opus's full review of c9401ec, O1). Not when another live
-   * session holds the handle, whose inbox it is too; an offline one's leftovers
-   * there were the stand-in's while it held it (sol's review of 414023f, R1).
-   * Returns the session's handle.
+   * Deletes a stand-in session, returning its row and the claims on its handle
+   * for inheritStandIn, in the same transaction. The claims are kept from before
+   * anything settles a session onto that handle, which replaces the claims there
+   * (an ended session's, as a rule): these are the conversation's own (sol's
+   * review of 414023f, R2, and verification of 0b60b76).
    */
-  inheritStandIn(sessionId: string, standIn: SessionRow): string {
+  takeStandIn(standInId: string): StandIn | null {
     return this.tx(() => {
-      // Settling onto the stand-in's handle replaces the claims there (an ended
-      // session's, as a rule): these are this conversation's (sol's review of 414023f, R2).
-      const claims = this.db.prepare('SELECT path, note, since FROM claims WHERE handle = ?').all(standIn.handle) as { path: string; note: string | null; since: number }[];
+      const row = this.session(standInId);
+      if (!row) return null;
+      const claims = this.db.prepare('SELECT path, note, since FROM claims WHERE handle = ?').all(row.handle) as StandIn['claims'];
+      this.deleteSession(standInId);
+      return { row, claims };
+    });
+  }
+
+  /**
+   * After takeStandIn: the session the stand-in stood in for settles its handle
+   * (taking its model's back when the stand-in held that), and the unread
+   * mentions, read positions, channels and claims the stand-in left on its handle
+   * go to it, the same conversation: a reply to the stand-in would otherwise wake
+   * nobody, and later a new session given that handle (opus's full review of
+   * c9401ec, O1). Not when another live session holds the handle, whose inbox it
+   * is too; an offline one's leftovers there were the stand-in's while it held it
+   * (sol's review of 414023f, R1). Returns the session's handle.
+   */
+  inheritStandIn(sessionId: string, standIn: StandIn): string {
+    return this.tx(() => {
+      const { row, claims } = standIn;
       const handle = this.settleHandle(sessionId);
       const s = this.session(sessionId);
       if (!s) return handle;
-      if (s.handle === standIn.handle) {
-        const add = this.db.prepare('INSERT OR IGNORE INTO claims (handle, path, note, since) VALUES (?, ?, ?, ?)');
-        for (const c of claims) add.run(s.handle, c.path, c.note, c.since);
-        return s.handle;
+      if (s.handle !== row.handle) {
+        if (this.heldByOther(row.handle, sessionId)) return s.handle;
+        const used = this.usedSince(row.handle, row.started);
+        this.moveInbox(row.handle, s.handle, true);
+        if (used) this.announce(sessionId, `${s.handle} took over ${row.handle}'s ${harnessName(s.harness)} session (its harness registered it).`);
       }
-      if (this.heldByOther(standIn.handle, sessionId)) return s.handle;
-      const used = this.usedSince(standIn.handle, standIn.started);
-      this.moveInbox(standIn.handle, s.handle, true);
-      if (used) this.announce(sessionId, `${s.handle} took over ${standIn.handle}'s ${harnessName(s.harness)} session (its harness registered it).`);
+      const add = this.db.prepare('INSERT OR IGNORE INTO claims (handle, path, note, since) VALUES (?, ?, ?, ?)');
+      for (const c of claims) add.run(s.handle, c.path, c.note, c.since);
       return s.handle;
     });
   }

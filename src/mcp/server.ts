@@ -290,8 +290,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       const s = (() => {
         try {
           return b.tx(() => {
-            const standIn = b.session(identity.provisionalId);
-            if (standIn) b.deleteSession(standIn.session_id);
+            const standIn = b.takeStandIn(identity.provisionalId);
             const row = registerThread(b, thread, process.pid, process.ppid, env.BOARD_AGENT || null);
             if (!row) throw new NotRegistered();
             if (standIn) b.inheritStandIn(row.session_id, standIn);
