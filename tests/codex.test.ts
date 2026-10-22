@@ -1075,6 +1075,18 @@ describe('Codex thread discovery (MCP server startup)', () => {
     expect((await discoverThread(source([brief, mine]), 'F:/repo', t0, undefined, undefined, undefined, undefined, briefClosed))?.id).toBe(mine.id);
   });
 
+  it('passes over a thread no window can be showing, so a resume next to it is found (the user, live: ctrl-c then codex resume)', async () => {
+    const resumed = thread(uuidAt(t0 - 24 * 3600_000));
+    const stray = thread(uuidAt(t0 - 12 * 60_000, '7000-8000-000000000008')); // opened and closed before its first prompt
+    const resumedNow = (t: CodexThread) => (t.id === resumed.id ? t0 - 800 : null);
+    const find = (isStray: (id: string) => boolean) =>
+      discover(source([resumed, stray]), 'F:/repo', t0, undefined, undefined, resumedNow, undefined, undefined, isStray);
+    expect((await find(() => false)).thread).toBeNull(); // could be another window's
+    expect((await find((id) => id === stray.id)).thread?.id).toBe(resumed.id);
+    // Never a stray-only directory's thread: it isn't recent.
+    expect((await discover(source([stray]), 'F:/repo', t0, undefined, undefined, () => null, undefined, undefined, () => true)).thread).toBeNull();
+  });
+
   it('fails closed on a resume that is ambiguous, stale, or a thread left loaded after /new', async () => {
     const owner = thread(uuidAt(t0 - 24 * 3600_000));
     const other = thread(uuidAt(t0 - 3600_000, '7000-8000-000000000003'));
