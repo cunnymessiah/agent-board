@@ -1336,6 +1336,30 @@ describe('settling handles (settleHandle)', () => {
     expect(board.mentionsPending('astra-2')).toBe(1);
   });
 
+  it("a stand-in's inbox goes to its session though an ended session once had the handle too (sol's review of 414023f, R1)", () => {
+    const { board } = tempBoard();
+    reg(board, 'first');
+    expect(reg(board, 'history').handle).toBe('astra-2');
+    board.setSessionState('history', 'offline');
+    expect(reg(board, 'mcp-1').handle).toBe('astra-2');
+    board.post({ author: 'user', body: '@astra-2 for the stand-in' });
+    board.setSessionState('first', 'offline');
+    expect(reg(board, 'real').handle).toBe('astra');
+    expect(board.replaceStandIn('mcp-1', 'real')).toBe('astra');
+    expect(board.unreadMentions('astra').map((m) => m.body)).toEqual(['@astra-2 for the stand-in']);
+    expect(board.mentionsPending('astra-2')).toBe(0);
+  });
+
+  it("a session settling onto its stand-in's handle keeps the stand-in's claims with its own (sol's review of 414023f, R2)", () => {
+    const { board } = tempBoard();
+    reg(board, 'mcp-1');
+    board.claim('astra', ['src/stand.ts'], null);
+    expect(reg(board, 'real').handle).toBe('astra-2');
+    board.claim('astra-2', ['src/real.ts'], null);
+    expect(board.replaceStandIn('mcp-1', 'real')).toBe('astra');
+    expect(board.claims().map((c) => [c.handle, c.path]).sort()).toEqual([['astra', 'src/real.ts'], ['astra', 'src/stand.ts']]);
+  });
+
   it('a returning session whose handle another took gets a free one and leaves that inbox alone', () => {
     const { board } = tempBoard();
     reg(board, 'a');

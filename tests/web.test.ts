@@ -452,17 +452,22 @@ describe('board web tab icon', () => {
 });
 
 describe('mention highlighting', () => {
+  it("the page's script parses as served", () => {
+    const script = /<script>([\s\S]*?)<\/script>/.exec(PAGE)?.[1];
+    expect(script).toBeTruthy();
+    expect(() => new Function(script!)).not.toThrow();
+  });
+
   it("highlights exactly what the board reads as a mention (deepseek's check of a412a42)", () => {
-    // The page's own patterns, as served: they are copies, so they can drift from
-    // parseMentions. Combined as the page combines them: code and links come first
-    // where they start earlier (opus's full review of c9401ec, O3).
-    const pattern = (name: string) => {
-      const source = new RegExp(`const ${name} = /(.+)/;`).exec(PAGE)?.[1];
-      expect(source, name).toBeTruthy();
-      return source!;
-    };
-    const token = new RegExp(['FENCE', 'INLINE', 'MENTION', 'LINK', 'FILE'].map(pattern).join('|'), 'gi');
-    const highlighted = (body: string) => [...new Set([...body.matchAll(token)].filter((m) => m[3]).map((m) => m[3].slice(1).toLowerCase()))];
+    // The page's own tokenizer, as served: its patterns are copies, so they can
+    // drift from parseMentions (opus's full review of c9401ec, O3; sol's review of 414023f, R3).
+    const source = /\/\/ tokens:start[^\n]*\n([\s\S]*?)\/\/ tokens:end/.exec(PAGE)?.[1];
+    expect(source).toBeTruthy();
+    type Token = { kind: string; start: number; end: number };
+    const tokens = new Function(`${source}\nreturn tokens;`)() as (body: string) => Token[];
+    const highlighted = (body: string) => [
+      ...new Set(tokens(body).filter((t) => t.kind === 'mention').map((t) => body.slice(t.start + 1, t.end).toLowerCase())),
+    ];
     const cases = [
       'ask @opus.',
       'see.@opus',
@@ -491,7 +496,18 @@ describe('mention highlighting', () => {
       'look at node_modules/@types/node/index.d.ts @opus',
       'in C:\\@opus\\notes.md',
       '@opus/notes.md',
+      'src/a.@opus.ts and src/b-@astra/c.md',
+      // Code the board strips in another order than the page meets it (sol's review of 414023f, R3).
+      '`inside ``` @opus`',
+      '`@opus ```',
+      '`a ```x``` @opus`',
+      '`a ```b` @opus',
     ];
+    // What shows as what.
+    const kinds = (body: string) => tokens(body).map((t) => [t.kind, body.slice(t.start, t.end)]);
+    expect(kinds('see `src/a.ts` at ./b/c.md:3, @opus')).toEqual([['code', '`src/a.ts`'], ['file', './b/c.md:3'], ['mention', '@opus']]);
+    expect(kinds('`a ```x``` b` then https://x.dev/y')).toEqual([['code', '`a ```x``` b`'], ['link', 'https://x.dev/y']]);
+    expect(kinds('```js\nconst a = 1;\n```')).toEqual([['fence', '```js\nconst a = 1;\n```']]);
     for (const body of cases) expect(highlighted(body), body).toEqual(parseMentions(body));
   });
 });

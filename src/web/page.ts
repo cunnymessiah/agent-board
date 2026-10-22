@@ -530,6 +530,7 @@ ${SPRITE}
   let hasStart = false; // the history reaches the channel's first message
   let missed = 0; // messages that arrived while scrolled up
   const AUTH = '__BOARD_TOKEN__';
+  // tokens:start (tests run this part of the page as it is served)
   // A message's tokens: fenced code, inline code, a mention, a URL, a file path.
   // Code as the board strips it (core/mentions.ts), so a mention shows where it
   // wakes: a fence left open runs to the end, and an empty span is code too
@@ -544,7 +545,37 @@ ${SPRITE}
   const LINK = /(https?:\\/\\/[^\\s<>"'\\x60]+)/;
   // A path with a directory (or ./ or a drive) and a known extension, maybe :line.
   const FILE = /(?<![\\w@.\\/\\\\:-])((?:(?:[A-Za-z]:[\\\\\\/]|\\.{1,2}[\\\\\\/])(?:[\\w@.-]+[\\\\\\/])*|(?:[\\w@.-]+[\\\\\\/])+)[\\w@-][\\w@.-]*\\.(?:png|jpe?g|gif|webp|svg|bmp|ico|md|txt|log|csv|json|jsonc|ya?ml|toml|ini|xml|html?|css|scss|tsx?|jsx?|mjs|cjs|py|rs|go|java|kt|swift|c|cc|cpp|h|hpp|cs|rb|php|sh|ps1|bat|sql|lua|vue|svelte))(?::(\\d+))?(?![\\w@\\\\\\/-])/;
-  const TOKEN = new RegExp([FENCE, INLINE, MENTION, LINK, FILE].map((r) => r.source).join('|'), 'gi');
+  // A path holding what the board reads as a mention (src/a.@opus.ts) is shown as
+  // text with the mention, not as a link hiding it (sol's review of 414023f, R3).
+  const NO_MENTION = /(?![\\w@.\\/\\\\:-]*?(?<![\\w@\\/\\\\])@[a-z])/;
+  const REST = new RegExp(MENTION.source + '|' + NO_MENTION.source + FILE.source, 'gi');
+
+  // The body's tokens, in order, as { kind, start, end, inner, line }. Found as
+  // the board strips code before reading mentions: fences, then inline spans,
+  // then links, each in what the one before left (blanked, the same length);
+  // then mentions and paths in the rest. One inside an earlier one (a fence in
+  // an inline span) is part of it (sol's review of 414023f, R3).
+  function tokens(body) {
+    const found = [];
+    let text = body;
+    for (const [kind, re] of [['fence', FENCE], ['code', INLINE], ['link', LINK]]) {
+      const all = new RegExp(re.source, 'gi');
+      for (const m of text.matchAll(all)) found.push({ kind, start: m.index, end: m.index + m[0].length, inner: kind === 'fence' ? m[1] : undefined });
+      text = text.replace(all, (s) => ' '.repeat(s.length));
+    }
+    for (const m of text.matchAll(REST)) {
+      const end = m.index + m[0].length;
+      found.push(m[1] ? { kind: 'mention', start: m.index, end } : { kind: 'file', start: m.index, end, inner: m[2], line: m[3] });
+    }
+    found.sort((a, b) => a.start - b.start);
+    let last = 0;
+    return found.filter((t) => {
+      if (t.start < last) return false;
+      last = t.end;
+      return true;
+    });
+  }
+  // tokens:end
   const FILE_ONLY = new RegExp('^' + FILE.source + '$', 'i');
   const IMAGE = /\\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
 
@@ -634,34 +665,35 @@ ${SPRITE}
     const out = node('div', 'body');
     const images = [];
     let last = 0;
-    for (const m of body.matchAll(TOKEN)) {
-      let end = m.index + m[0].length;
-      let before = body.slice(last, m.index);
-      if (m[1] !== undefined) {
+    for (const t of tokens(body)) {
+      let end = t.end;
+      let before = body.slice(last, t.start);
+      const text = body.slice(t.start, t.end);
+      if (t.kind === 'fence') {
         // A block sits on its own lines; drop the newlines around it.
         before = before.replace(/\\n$/, '');
         if (body[end] === '\\n') end++;
       }
       if (before) out.append(before);
-      if (m[1] !== undefined) out.append(node('pre', 'code', m[1].replace(/\\n$/, '')));
-      else if (m[2] === '') out.append(m[0]); // an empty span shows as typed
-      else if (m[2]) {
+      if (t.kind === 'fence') out.append(node('pre', 'code', t.inner.replace(/\\n$/, '')));
+      else if (t.kind === 'code') {
+        const inner = text.slice(1, -1);
         // A path in backticks is still a path: keep it code, but clickable.
-        const code = node('code', '', m[2]);
-        const f = FILE_ONLY.exec(m[2]);
-        out.append(f ? fileLink(f[1], f[2], code) : code);
-      } else if (m[3]) out.append(node('span', 'mention', m[3]));
-      else if (m[4]) {
-        const url = m[4].replace(/[.,;:!?)\\]]+$/, ''); // trailing punctuation is the sentence's
-        end = m.index + url.length;
+        const f = inner && FILE_ONLY.exec(inner);
+        if (!inner) out.append(text); // an empty span shows as typed
+        else out.append(f ? fileLink(f[1], f[2], node('code', '', inner)) : node('code', '', inner));
+      } else if (t.kind === 'mention') out.append(node('span', 'mention', text));
+      else if (t.kind === 'link') {
+        const url = text.replace(/[.,;:!?)\\]]+$/, ''); // trailing punctuation is the sentence's
+        end = t.start + url.length;
         const a = node('a', 'link', url);
         a.href = url;
         a.target = '_blank';
         a.rel = 'noopener noreferrer';
         out.append(a);
       } else {
-        out.append(fileLink(m[5], m[6]));
-        if (IMAGE.test(m[5]) && !images.includes(m[5])) images.push(m[5]);
+        out.append(fileLink(t.inner, t.line));
+        if (IMAGE.test(t.inner) && !images.includes(t.inner)) images.push(t.inner);
       }
       last = end;
     }

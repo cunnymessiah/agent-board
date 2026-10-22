@@ -18,6 +18,9 @@ class SubagentCall extends BoardError {
   }
 }
 
+/** A Codex thread that couldn't be registered (no model yet): rolls back the adoption it was part of. */
+class NotRegistered extends Error {}
+
 /**
  * Which board session this MCP server speaks for. Normally that is the session a
  * harness hook registered (found through the harness process, our parent); without
@@ -280,15 +283,29 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       // which thread this server belongs to.
       if (thread.parentThreadId) throw new SubagentCall();
       if (!fromDiscovery) dropWrongDiscovery(b, threadId);
-      // Gone before the thread registers, so it doesn't hold the thread's handle.
-      const standIn = b.session(identity.provisionalId);
-      if (standIn) b.deleteSession(standIn.session_id);
-      const s = registerThread(b, thread, process.pid, process.ppid, env.BOARD_AGENT || null);
+      // The stand-in goes before the thread registers, so it doesn't hold the
+      // thread's handle, and hands over to it, all in one transaction: one that
+      // doesn't register (no model yet) or fails keeps the stand-in, and no other
+      // session takes its handle in between (sol's review of 414023f, R4).
+      const s = (() => {
+        try {
+          return b.tx(() => {
+            const standIn = b.session(identity.provisionalId);
+            if (standIn) b.deleteSession(standIn.session_id);
+            const row = registerThread(b, thread, process.pid, process.ppid, env.BOARD_AGENT || null);
+            if (!row) throw new NotRegistered();
+            if (standIn) b.inheritStandIn(row.session_id, standIn);
+            overrideHandle(b, row.session_id);
+            return row;
+          });
+        } catch (e) {
+          if (e instanceof NotRegistered) return null;
+          throw e;
+        }
+      })();
       if (!s) return null;
       identity.sessionId = s.session_id;
       if (fromDiscovery) discovered = { id: threadId, created: !existing };
-      overrideHandle(b, s.session_id);
-      if (standIn) b.inheritStandIn(s.session_id, standIn);
       const handle = b.session(s.session_id)?.handle ?? s.handle;
       debug('adopted', { thread: threadId, handle, fromDiscovery });
       return handle;

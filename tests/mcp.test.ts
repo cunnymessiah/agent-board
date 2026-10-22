@@ -271,6 +271,35 @@ describe('MCP server', () => {
     }
   });
 
+  it("keeps a board_join's stand-in while the real thread can't register yet, and hands over once it can (sol's review of 414023f, R4)", async () => {
+    const dir = tempDir();
+    const down = join(tempDir(), 'down');
+    writeFileSync(down, '');
+    const daemon = fakeDaemon([{ ...thread('main', null), model: null }]); // no model known yet
+    const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', FAKE_CODEX_DOWN: down, ...daemon });
+    const main = { 'x-codex-turn-metadata': { session_id: 'main', turn_id: 't' } };
+    expect((await call(c, 'board_join', { model: 'gpt-6-astra' }, main)).text).toMatch(/You are @astra/);
+    const open = () => Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    let x = open();
+    x.claim('astra', ['src/a.ts'], null);
+    x.close();
+    rmSync(down);
+    expect((await call(c, 'board_post', { body: 'still standing in' }, main)).text).toMatch(/astra: still standing in/);
+    x = open();
+    expect(x.liveSessions().map((s) => s.handle)).toEqual(['astra']);
+    expect(x.session('main')).toBeNull();
+    x.close();
+    writeFileSync(daemon.FAKE_CODEX_THREADS, JSON.stringify([thread('main', null)])); // now it has one
+    expect((await call(c, 'board_post', { body: 'from the real thread' }, main)).text).toMatch(/astra: from the real thread/);
+    x = open();
+    try {
+      expect(x.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['main', 'astra']]);
+      expect(x.claims().map((cl) => [cl.handle, cl.path])).toEqual([['astra', 'src/a.ts']]);
+    } finally {
+      x.close();
+    }
+  });
+
   it('a subagent call after startup discovery keeps the discovered parent; shutdown ends only a thread it still serves', async () => {
     const dir = tempDir();
     const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
