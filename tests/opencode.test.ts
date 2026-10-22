@@ -109,6 +109,20 @@ describe('OpenCode identity', () => {
     expect(board.unreadMentions('glm').map((m) => m.body)).toEqual(['@glm for the stand-in']);
   });
 
+  it("under BOARD_AGENT, a call replacing its stand-in takes the override first, so a mention of it stays (sol's verification of 3b199e7)", async () => {
+    const { board, oc } = setup();
+    oc.session('ses_old', 'glm-5.3');
+    await identifyCall(board, oc, 'ses_old');
+    board.setSessionState('ses_old', 'offline'); // an ended session on @glm
+    board.post({ author: 'user', body: '@opus before the stand-in' });
+    board.registerSession({ sessionId: 'mcp-1', harness: 'opencode', handle: 'opus', cwd: DIR, mcpPid: process.pid, state: 'idle' });
+    oc.session('ses_a', 'glm-5.3');
+    expect(await identifyCall(board, oc, 'ses_a', process.pid, 'opus', 'mcp-1')).toEqual({ handle: 'opus', viaSubagent: false });
+    board.takeHandle('ses_a', 'opus'); // as the board server does next
+    expect(board.session('ses_a')!.handle).toBe('opus');
+    expect([board.mentionsPending('opus'), board.mentionsPending('glm')]).toEqual([1, 0]);
+  });
+
   it('is live while the board MCP server delivering to it runs, and rejoins a new one (web review OpenCode #3 repro)', async () => {
     const { board, oc } = setup();
     oc.session('ses_1', 'glm-5.3');

@@ -176,6 +176,9 @@ export async function identifyCall(
     const standIn = standInId && s.model ? board.takeStandIn(standInId) : null;
     const r = registerOpencodeSession(board, s, { servicePid: api.pid, mcpPid, state: 'working', keep: (id) => running.has(id), override });
     if (!r || !standIn) return r;
+    // BOARD_AGENT first, so what the stand-in left on it stays there (sol's
+    // verification of 3b199e7, as argon's review of c9401ec..02f40bd, R1).
+    if (override) board.takeHandle(r.session_id, override);
     board.inheritStandIn(r.session_id, standIn);
     return board.session(r.session_id);
   });
