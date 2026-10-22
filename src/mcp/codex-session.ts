@@ -109,6 +109,10 @@ export async function discover(
     if (isClaimed(id)) continue;
     const thread = await src.readThread(id);
     if (!samePath(thread.cwd, cwd) || thread.status.type === 'notLoaded') continue;
+    // Codex's own helper thread (ephemeral, `threadSource: 'system'`), no window's
+    // conversation: the TUI made one in this directory while the user was away,
+    // which kept a resume from being found (the user, live, Oct 22).
+    if (thread.ephemeral || thread.threadSource === 'system') continue;
     const created = threadCreatedMs(id);
     if (thread.parentThreadId) {
       // Only one made before we started can be ours: a later child is another

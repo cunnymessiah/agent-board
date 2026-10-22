@@ -237,6 +237,10 @@ export interface CodexThread {
   parentThreadId: string | null;
   /** The thread's rollout file (JSON lines), where Codex records everything that happens in it. */
   path?: string | null;
+  /** Kept in memory only, with no rollout: Codex's own helper threads (seen with `threadSource: 'system'`). */
+  ephemeral?: boolean;
+  /** Who started it: `user` for a conversation, `system` for Codex's own helper threads. */
+  threadSource?: string;
 }
 
 export interface CodexTurn {

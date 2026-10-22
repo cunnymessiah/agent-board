@@ -1087,6 +1087,19 @@ describe('Codex thread discovery (MCP server startup)', () => {
     expect((await discover(source([stray]), 'F:/repo', t0, undefined, undefined, () => null, undefined, undefined, () => true)).thread).toBeNull();
   });
 
+  it("passes over Codex's own helper threads (the user, live: an ephemeral system thread kept a resume from being found)", async () => {
+    const resumed = thread(uuidAt(t0 - 24 * 3600_000));
+    const resumedNow = (t: CodexThread) => (t.id === resumed.id ? t0 - 800 : null);
+    const helper = (extra: Partial<CodexThread>) => thread(uuidAt(t0 - 12 * 60_000, '7000-8000-00000000000a'), 'F:/repo', extra);
+    for (const extra of [{ ephemeral: true }, { threadSource: 'system' }]) {
+      expect((await discoverThread(source([resumed, helper(extra)]), 'F:/repo', t0, undefined, undefined, resumedNow))?.id).toBe(resumed.id);
+    }
+    // A fresh helper is never adopted itself.
+    expect(await discoverThread(source([thread(uuidAt(t0 - 300), 'F:/repo', { ephemeral: true, threadSource: 'system' })]), 'F:/repo', t0)).toBeNull();
+    // A user's thread still counts.
+    expect(await discoverThread(source([resumed, helper({ ephemeral: false, threadSource: 'user' })]), 'F:/repo', t0, undefined, undefined, resumedNow)).toBeNull();
+  });
+
   it('fails closed on a resume that is ambiguous, stale, or a thread left loaded after /new', async () => {
     const owner = thread(uuidAt(t0 - 24 * 3600_000));
     const other = thread(uuidAt(t0 - 3600_000, '7000-8000-000000000003'));
