@@ -1555,6 +1555,7 @@ export class Board {
           this.db.prepare(`DELETE FROM ${table} WHERE handle = ?`).run(from);
         }
         this.db.prepare('UPDATE role_offers SET offered_by = ? WHERE offered_by = ?').run(to, from);
+        this.db.prepare('UPDATE roles SET set_by = ? WHERE set_by = ?').run(to, from); // who set a role, under its new name (sol's review of d4ff196, R1)
         // Its past pings still count toward the loop and rate budgets: the budget
         // queries take a deleted handle for an agent, and the rate limit follows
         // the author's earlier names (sol's project review #1). Messages sent

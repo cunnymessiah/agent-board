@@ -1949,12 +1949,17 @@ describe('roles', () => {
 
   it('a role stays with its handle: renamed with it, dropped when it is forgotten', () => {
     const { board } = setup();
-    board.setRole('astra', 'reviewer', 'user');
+    roleAction(board, 'astra', { action: 'set', role: 'reviewer' });
+    roleAction(board, 'astra', { action: 'offer', handle: 'opus', role: 'implementer' });
+    roleAction(board, 'opus', { action: 'accept' });
     roleAction(board, 'astra', { action: 'offer', handle: 'opus', role: 'lead' });
     for (const s of board.liveSessions()) board.setSessionState(s.session_id, 'offline');
     board.renameModelHandle('gpt-6-astra', 'nova');
-    expect(board.role('nova')).toMatchObject({ role: 'reviewer' });
+    expect(board.role('nova')).toMatchObject({ role: 'reviewer', set_by: 'nova' });
+    expect(formatProfile(board, 'nova')).toMatch(/Role: reviewer \(set by itself/);
     expect(board.role('astra')).toBeNull();
+    // Who set a role, and who offered one, under the new name too (sol's review of d4ff196, R1).
+    expect(board.role('opus')).toMatchObject({ role: 'implementer', set_by: 'nova' });
     expect(board.roleOffer('opus')).toMatchObject({ offered_by: 'nova' });
     board.forgetHandles(['nova']);
     expect(board.role('nova')).toBeNull();
