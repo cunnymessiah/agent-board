@@ -439,6 +439,21 @@ describe('MCP server', () => {
     b.close();
   });
 
+  it("stops speaking for a conversation its Claude process has left for one not registered yet (argon's review of ac472e5..a8c2708, R1a)", async () => {
+    const dir = tempDir();
+    const env = { ...process.env, BOARD_ROOM_DIR: dir, CLAUDE_PID: String(process.pid) };
+    claudeHooks.sessionStart({ session_id: 'first', cwd: dir, model: 'claude-fable-5-1', source: 'startup' }, env);
+    const c = await connect(dir, { BOARD_HARNESS: 'claude-code', CLAUDE_PID: String(process.pid) }, dir);
+    expect((await call(c, 'board_post', { body: 'from first' })).text).toMatch(/fable: from first/);
+    // The same Claude process starts another conversation; its model isn't known until its first response.
+    claudeHooks.sessionStart({ session_id: 'second', cwd: dir, source: 'clear', transcript_path: join(dir, 'none.jsonl') }, env);
+    const post = await call(c, 'board_post', { body: 'from second' });
+    expect(post).toMatchObject({ isError: true });
+    expect(post.text).toMatch(/call board_join/);
+    expect((await call(c, 'board_join', { model: 'claude-opus-5-5' })).text).toBe('You are @opus.');
+    expect((await call(c, 'board_post', { body: 'from second, joined' })).text).toMatch(/opus: from second, joined/);
+  });
+
   it("links the one unlinked session of its harness in its directory when the harness pid can't be matched, never one of two (fable's project review, F2)", async () => {
     const dir = tempDir();
     const b = Board.open(resolveRoom(dir, { ...process.env, BOARD_ROOM_DIR: dir }));

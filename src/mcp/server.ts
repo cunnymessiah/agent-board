@@ -116,7 +116,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     // Chosen and linked under the write lock: two servers in one directory can't
     // both take the same session (sol's catch-up review, R3).
     return b.tx(() => {
-      const live = b.liveSessions().filter((s) => s.harness === harness);
+      // Not a conversation its Claude process has left, linked earlier or not
+      // (argon's review of ac472e5..a8c2708, R1a).
+      const live = b.liveSessions().filter((s) => s.harness === harness && !b.leftBehind(s));
       // The one it linked on an earlier call is ours now, whatever else turned up
       // since (fable's verification of d7d141b); never the server's own session,
       // which stands in until a real one turns up (argon's review of b8c7daf, R1).
@@ -148,7 +150,13 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       b.sessionForHarnessPids(harness, identity.candidatePids(false)) ??
       b.sessionForHarnessPids(harness, identity.candidatePids(true)) ??
       unlinkedHere(b);
-    if (!s) return null;
+    if (!s) {
+      // The session it spoke for isn't its harness's any more (its Claude process
+      // moved to a conversation not registered yet): no identity until that one
+      // is, so board_join can stand in (argon's review of ac472e5..a8c2708, R1a).
+      if (identity.sessionId && identity.sessionId !== identity.provisionalId) identity.sessionId = null;
+      return null;
+    }
     if (!b.linkedTo(s, process.pid)) b.linkMcp(s.session_id, process.pid);
     identity.sessionId = s.session_id;
     // The provisional session (from board_join) held the model's handle, so the
