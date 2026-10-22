@@ -63,8 +63,7 @@ export function claimedElsewhere(board: Board, threadId: string, mcpPid: number)
  * fresh launch) or was resumed within `resumeWindowMs` of it (its rollout ends
  * in the resume record; see rolloutResumedAt). Anything else (two candidates, a
  * thread left loaded after /new, a stale unclaimed one) returns null and
- * identity waits for hook or tool-call metadata (review #1). A stale one no
- * window can be showing (`stray`, see discover) doesn't count.
+ * identity waits for hook or tool-call metadata (review #1).
  */
 export async function discoverThread(
   src: ThreadSource,
@@ -100,7 +99,6 @@ export async function discover(
   resumedAt: (thread: CodexThread) => number | null = (t) => rolloutResumedAt(t.path),
   resumeWindowMs = 15_000,
   windowClosed: (threadId: string) => boolean = () => false,
-  stray: (threadId: string) => boolean = () => false,
 ): Promise<{ thread: CodexThread | null; subagent: boolean }> {
   const candidates: { thread: CodexThread; at: number }[] = [];
   let unclaimedInDir = 0;
@@ -127,11 +125,7 @@ export async function discover(
     const fresh = !closed && created !== null && created <= startedAt + 5000 && startedAt - created <= windowMs;
     const resumed = fresh ? null : resumedAt(thread);
     const recent = fresh || (resumed !== null && Math.abs(resumed - startedAt) <= resumeWindowMs);
-    // Nor is one no window can be showing: the board never saw it and no other
-    // board server here is waiting for its first prompt (a window closed before
-    // its first prompt; the daemon keeps it loaded). Seen live: one such kept a
-    // resumed thread from being found.
-    if (!recent && (closed || stray(id))) continue;
+    if (!recent && closed) continue;
     unclaimedInDir++;
     if (recent) candidates.push({ thread, at: fresh ? created! : resumed! });
   }

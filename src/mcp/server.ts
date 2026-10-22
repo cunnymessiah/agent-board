@@ -717,18 +717,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         } else if (!mine && attempts++ < 6) {
           const api = new DaemonCodexApi();
           try {
-            // Another board server here still waiting for its window's first prompt.
-            const othersWaiting = b.standby().some((w) => w.harness === 'codex' && w.mcpPid !== process.pid && samePath(w.cwd, process.cwd()));
-            const found = await discover(
-              api,
-              process.cwd(),
-              startedAt,
-              (id) => claimedElsewhere(b, id, process.pid),
-              undefined,
-              undefined,
-              undefined,
-              (id) => windowClosed(b, id),
-              (id) => !othersWaiting && !b.session(id),
+            const found = await discover(api, process.cwd(), startedAt, (id) => claimedElsewhere(b, id, process.pid), undefined, undefined, undefined, (id) =>
+              windowClosed(b, id),
             );
             subagent = found.subagent;
             if (found.thread) {

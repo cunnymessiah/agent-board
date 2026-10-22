@@ -300,7 +300,24 @@ describe('MCP server', () => {
     }
   });
 
-  it('finds its resumed thread at startup next to one no window shows (the user, live: ctrl-c, then codex resume)', async () => {
+  it("doesn't adopt a new thread at startup beside an old loaded one nobody registered: that may be its own (sol's review of 899c1f3..8549d6a, R1)", async () => {
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    b.takeLock('waker', String(process.pid));
+    b.close();
+    const old = thread('01a00000-0000-7000-8000-000000000002', null); // no board row, no resume record
+    const unrelated = uuid7(); // made just now, another window's
+    await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([old, thread(unrelated, null)]) });
+    await new Promise((r) => setTimeout(r, 1500));
+    const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    try {
+      expect(x.sessions().map((s) => s.session_id)).toEqual([]);
+    } finally {
+      x.close();
+    }
+  });
+
+  it("finds its resumed thread at startup next to one of Codex's helper threads (the user, live: ctrl-c, then codex resume)", async () => {
     const dir = tempDir();
     const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
     b.takeLock('waker', String(process.pid)); // a live waker, so discovery's ensureWaker starts none
@@ -311,9 +328,9 @@ describe('MCP server', () => {
     const rollout = join(tempDir(), 'rollout.jsonl');
     writeFileSync(rollout, JSON.stringify({ timestamp: new Date().toISOString(), type: 'event_msg', payload: { type: 'thread_settings_applied' } }) + '\n');
     const resumed = { ...thread('01a00000-0000-7000-8000-000000000001', null), model: 'gpt-6.1-sol', path: rollout };
-    // Opened 12 minutes ago and closed before its first prompt: the board never saw it.
+    // One of Codex's own helper threads, made 12 minutes ago: the board never saw it.
     const ms = (Date.now() - 12 * 60_000).toString(16).padStart(12, '0');
-    const stray = thread(`${ms.slice(0, 8)}-${ms.slice(8)}-7000-8000-000000000009`, null);
+    const stray = { ...thread(`${ms.slice(0, 8)}-${ms.slice(8)}-7000-8000-000000000009`, null), ephemeral: true, threadSource: 'system' };
     await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([resumed, stray]) });
     const read = () => {
       const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
