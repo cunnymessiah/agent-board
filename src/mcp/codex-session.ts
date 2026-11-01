@@ -47,10 +47,10 @@ export function rolloutResumedAt(path: string | null | undefined): number | null
  * rollout (`turn_context`'s `approvals_reviewer`): `auto_review` (Codex's
  * guardian), `user`, or null if not found in the file's last `maxBytes`. Read
  * backwards a megabyte at a time: a turn can write megabytes after its
- * settings (deepseek's review of a26e99e measured 3.2 MB; one rollout here has
- * 19 MB). Found, it stops: the cap only bounds a file with none.
+ * settings (deepseek's reviews of a26e99e and bf0318d measured up to 74.5 MB,
+ * in a 475 MB rollout). Found, it stops: the cap only bounds a file with none.
  */
-export function rolloutApprovalsReviewer(path: string | null | undefined, maxBytes = 64 << 20): string | null {
+export function rolloutApprovalsReviewer(path: string | null | undefined, maxBytes = 128 << 20): string | null {
   if (!path) return null;
   let fd: number | null = null;
   try {
