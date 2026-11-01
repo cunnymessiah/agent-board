@@ -817,19 +817,41 @@ export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string 
   const [cli, sub] = list;
   if (!cli || !/[\\/]cli[\\/]index\.(?:ts|js)$/i.test(cli) || sub !== 'mcp') return "Codex's board MCP server doesn't run the board CLI's mcp command";
   if (!existsSync(cli)) return `Codex's board MCP server runs ${cli}, which doesn't exist`;
-  const inline = /^\s*env\s*=\s*\{([^}]*)\}/m.exec(board)?.[1] ?? '';
-  const envTable = table('mcp_servers.board.env') ?? '';
-  const dotted = /^\s*env\.BOARD_HARNESS\s*=\s*["']codex["']/m.test(board);
-  if (!dotted && !/^\s*BOARD_HARNESS\s*=\s*["']codex["']/m.test(envTable) && !/\bBOARD_HARNESS\s*=\s*["']codex["']/.test(inline)) {
-    return "Codex's board MCP server doesn't set BOARD_HARNESS=codex";
-  }
+  const vars = codexEnv(board, table('mcp_servers.board.env') ?? '');
+  if (vars.get('BOARD_HARNESS') !== 'codex') return "Codex's board MCP server doesn't set BOARD_HARNESS=codex";
   // This one entry runs in every folder Codex opens: a BOARD_ROOM_DIR in it sends
   // every Codex session to that board, while its hooks use the folder's own.
-  const key = String.raw`BOARD_ROOM_DIR\s*=`;
-  if (new RegExp(String.raw`^\s*env\.${key}`, 'm').test(board) || new RegExp(String.raw`^\s*${key}`, 'm').test(envTable) || new RegExp(String.raw`\b${key}`).test(inline)) {
+  if (vars.has('BOARD_ROOM_DIR')) {
     return `Codex's board MCP server sets BOARD_ROOM_DIR, which sends every Codex session to that one board, whatever folder it's in (remove it from ${path})`;
   }
   return null;
+}
+
+/**
+ * The board entry's environment as TOML reads it, key to value: from its
+ * [mcp_servers.board.env] table, dotted keys (env.KEY) and an inline table
+ * (env = { ... }). Keys bare or quoted; key-like text inside a value is no key
+ * (sol's review of 0f16ac3, R1 and R2).
+ */
+function codexEnv(board: string, envTable: string): Map<string, string> {
+  const key = String.raw`(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))`;
+  const value = String.raw`("(?:[^"\\]|\\.)*"|'[^']*'|[^,}\s#]*)`;
+  const envKey = String.raw`(?:env|"env"|'env')`;
+  const out = new Map<string, string>();
+  const put = (m: RegExpMatchArray) => {
+    const v = m[4];
+    out.set(m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : (m[2] ?? m[3]), v.startsWith('"') ? v.slice(1, -1).replace(/\\(.)/g, '$1') : v.startsWith("'") ? v.slice(1, -1) : v);
+  };
+  for (const m of envTable.matchAll(new RegExp(String.raw`^[ \t]*${key}[ \t]*=[ \t]*${value}`, 'gm'))) put(m);
+  for (const m of board.matchAll(new RegExp(String.raw`^[ \t]*${envKey}[ \t]*\.[ \t]*${key}[ \t]*=[ \t]*${value}`, 'gm'))) put(m);
+  const inline = new RegExp(String.raw`^[ \t]*${envKey}[ \t]*=[ \t]*\{`, 'm').exec(board);
+  if (inline) {
+    // Pair by pair from the brace, so a value is read as a value, never searched for keys.
+    const pair = new RegExp(String.raw`\s*${key}\s*=\s*${value}\s*,?`, 'y');
+    pair.lastIndex = inline.index + inline[0].length;
+    for (let m = pair.exec(board); m && m[0]; m = pair.exec(board)) put(m);
+  }
+  return out;
 }
 
 /**

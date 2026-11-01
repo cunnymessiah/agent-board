@@ -138,6 +138,18 @@ describe("Codex's board MCP server entry (astra's project review, F7)", () => {
     expect(codexBoardProblem(env)).toMatch(pinned);
     writeFileSync(config, [...head, 'env.BOARD_HARNESS = "codex"', 'env.BOARD_ROOM_DIR = "F:/code/repo"'].join('\n'));
     expect(codexBoardProblem(env)).toMatch(pinned);
+    // Quoted keys are the same keys (sol's review of 0f16ac3, R1).
+    writeFileSync(config, [...head, 'env = { BOARD_HARNESS = "codex", "BOARD_ROOM_DIR" = "F:/code/repo" }'].join('\n'));
+    expect(codexBoardProblem(env)).toMatch(pinned);
+    writeFileSync(config, [...head, '', '[mcp_servers.board.env]', "'BOARD_HARNESS' = 'codex'", '"BOARD_ROOM_DIR" = "F:/code/repo"'].join('\n'));
+    expect(codexBoardProblem(env)).toMatch(pinned);
+    writeFileSync(config, [...head, 'env."BOARD_HARNESS" = "codex"', 'env . "BOARD_ROOM_DIR" = "F:/code/repo"'].join('\n'));
+    expect(codexBoardProblem(env)).toMatch(pinned);
+    // Its name inside another key's value is no key (R2), inline or in the table.
+    writeFileSync(config, [...head, 'env = { BOARD_HARNESS = "codex", COMMENT = "Do not set BOARD_ROOM_DIR=x", NOTE = "a, b = }" }'].join('\n'));
+    expect(codexBoardProblem(env)).toBeNull();
+    writeFileSync(config, [...head, '', '[mcp_servers.board.env]', 'BOARD_HARNESS = "codex"', 'COMMENT = "BOARD_ROOM_DIR = x"'].join('\n'));
+    expect(codexBoardProblem(env)).toBeNull();
     // Another server's, or another table's, is none of its business.
     writeFileSync(config, [...head, 'env = { BOARD_HARNESS = "codex" }', '', '[mcp_servers.other.env]', 'BOARD_ROOM_DIR = "x"'].join('\n'));
     expect(codexBoardProblem(env)).toBeNull();
