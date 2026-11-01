@@ -1141,8 +1141,13 @@ describe('Codex thread discovery (MCP server startup)', () => {
     expect(rolloutApprovalsReviewer(write('user.jsonl', [ctx('auto_review'), other, ctx('user'), other]))).toBe('user'); // the latest
     expect(rolloutApprovalsReviewer(write('auto.jsonl', [ctx('auto_review'), other]))).toBe('auto_review');
     expect(rolloutApprovalsReviewer(write('none.jsonl', [other]))).toBeNull();
-    // Beyond its last megabyte: unknown, not a guess.
-    expect(rolloutApprovalsReviewer(write('big.jsonl', [ctx('user'), 'x'.repeat(1 << 20)]))).toBeNull();
+    // Megabytes after the settings, as real turns write (deepseek's review of a26e99e, up to 3.2 MB):
+    // found across chunks, a line cut at a chunk's edge included; past the cap, unknown, not a guess.
+    const filler = Array.from({ length: 70 }, (_, i) => JSON.stringify({ type: 'event_msg', payload: { type: 'item_completed', n: i, text: 'é'.repeat(25_000) } }));
+    const big = write('big.jsonl', [ctx('auto_review'), ctx('user'), ...filler]);
+    expect(rolloutApprovalsReviewer(big)).toBe('user');
+    expect(rolloutApprovalsReviewer(big, 1 << 20)).toBeNull();
+    expect(rolloutApprovalsReviewer(write('huge-line.jsonl', [ctx('user'), 'x'.repeat(3 << 20)]))).toBe('user');
     expect(rolloutApprovalsReviewer(join(dir, 'missing.jsonl'))).toBeNull();
     expect(rolloutApprovalsReviewer(null)).toBeNull();
   });

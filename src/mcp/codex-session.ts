@@ -45,26 +45,47 @@ export function rolloutResumedAt(path: string | null | undefined): number | null
 /**
  * Who reviews the thread's approvals, from the latest turn's settings in its
  * rollout (`turn_context`'s `approvals_reviewer`): `auto_review` (Codex's
- * guardian), `user`, or null if not found in the file's last megabyte.
+ * guardian), `user`, or null if not found in the file's last `maxBytes`. Read
+ * backwards a megabyte at a time: a turn can write megabytes after its
+ * settings (deepseek's review of a26e99e measured 3.2 MB; one rollout here has
+ * 19 MB). Found, it stops: the cap only bounds a file with none.
  */
-export function rolloutApprovalsReviewer(path: string | null | undefined): string | null {
+export function rolloutApprovalsReviewer(path: string | null | undefined, maxBytes = 64 << 20): string | null {
   if (!path) return null;
   let fd: number | null = null;
   try {
     fd = openSync(path, 'r');
     const size = fstatSync(fd).size;
-    const len = Math.min(size, 1 << 20);
-    const buf = Buffer.alloc(len);
-    readSync(fd, buf, 0, len, size - len);
-    const lines = buf.toString('utf8').split('\n');
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (!lines[i].includes('"turn_context"')) continue;
-      try {
-        const rec = JSON.parse(lines[i]) as { type?: string; payload?: { approvals_reviewer?: unknown } };
-        if (rec.type === 'turn_context') return typeof rec.payload?.approvals_reviewer === 'string' ? rec.payload.approvals_reviewer : null;
-      } catch {
-        // The first line read can be cut short: keep looking.
+    const stop = Math.max(0, size - maxBytes);
+    let end = size;
+    let carry = Buffer.alloc(0); // the start of a line cut by the chunk before
+    while (end > stop) {
+      const start = Math.max(stop, end - (1 << 20));
+      const chunk = Buffer.alloc(end - start);
+      readSync(fd, chunk, 0, chunk.length, start);
+      let buf = Buffer.concat([chunk, carry]);
+      // Unless at the window's start, the first line may be cut: keep it for the next chunk.
+      if (start > stop) {
+        const nl = buf.indexOf(0x0a);
+        if (nl < 0) {
+          carry = buf;
+          end = start;
+          continue;
+        }
+        carry = buf.subarray(0, nl);
+        buf = buf.subarray(nl + 1);
       }
+      const lines = buf.toString('utf8').split('\n');
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].includes('"turn_context"')) continue;
+        try {
+          const rec = JSON.parse(lines[i]) as { type?: string; payload?: { approvals_reviewer?: unknown } };
+          if (rec.type === 'turn_context') return typeof rec.payload?.approvals_reviewer === 'string' ? rec.payload.approvals_reviewer : null;
+        } catch {
+          // A line cut at the window's start, or one still being written: keep looking.
+        }
+      }
+      end = start;
     }
     return null;
   } catch {
