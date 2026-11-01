@@ -193,6 +193,7 @@ export function noteResumeDetection(board: Board, recognised: boolean, at = Date
   // A recognition clears the miss, rather than both keeping times: two in the
   // same millisecond would leave their order unknown (sol's review of 9f95612, R1).
   board.setMeta('codex-resume-missed', recognised ? null : String(at));
+  board.setMeta('codex-resume-recognised', null); // 9f95612's, superseded by this record
 }
 
 /** What board doctor and the web view say about a missed resume. */
@@ -208,7 +209,10 @@ export function resumeMissedText(at: number): string {
 /** When a Codex resume was last missed, if none has been recognised since; else null. */
 export function resumeDetectionMissed(board: Board): number | null {
   const missed = Number(board.getMeta('codex-resume-missed'));
-  return missed > 0 ? missed : null;
+  // 9f95612 kept a recognition's time beside the miss rather than clearing it:
+  // a later one there still clears it (sol's verification of 0fc69cc).
+  const legacy = Number(board.getMeta('codex-resume-recognised'));
+  return missed > 0 && !(legacy > missed) ? missed : null;
 }
 
 /**

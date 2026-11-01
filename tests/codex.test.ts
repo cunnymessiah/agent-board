@@ -1251,6 +1251,16 @@ describe('Codex thread discovery (MCP server startup)', () => {
       noteResumeDetection(b, true, 5000);
       noteResumeDetection(b, false, 5000);
       expect(resumeDetectionMissed(b)).toBe(5000);
+      // 9f95612 kept the recognition's time beside the miss: cleared there stays cleared, active stays active,
+      // and the next event retires its key (sol's verification of 0fc69cc).
+      b.setMeta('codex-resume-missed', '6000');
+      b.setMeta('codex-resume-recognised', '7000');
+      expect(resumeDetectionMissed(b)).toBeNull();
+      b.setMeta('codex-resume-recognised', '5500');
+      expect(resumeDetectionMissed(b)).toBe(6000);
+      noteResumeDetection(b, false, 8000);
+      expect(b.getMeta('codex-resume-recognised')).toBeNull();
+      expect(resumeDetectionMissed(b)).toBe(8000);
       expect(resumeMissedText(4000)).toMatch(/^a resumed Codex session \(.+\) wasn't recognised until its first prompt.*clears at the next resume the board recognises\.$/);
     } finally {
       b.close();
