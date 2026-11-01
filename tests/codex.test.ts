@@ -194,6 +194,11 @@ describe("Codex's board MCP server entry (astra's project review, F7)", () => {
     writeFileSync(config, ['[ mcp_servers . board ] # spaced', 'command = "node"', `args = [ # the CLI, then its command`, `  ${JSON.stringify(cli)},`, '  "mcp",', ']', "env = { 'BOARD_HARNESS' = 'codex' }"].join('\n'));
     expect(codexHasBoard(env)).toBe(true);
     expect(codexBoardProblem(env)).toBeNull();
+    // A quoted key with a dot in it is one key, not a path (sol's review of a0f7e9b): Codex ignores these.
+    writeFileSync(config, [...quotedHead, '"env.BOARD_HARNESS" = "codex"'].join('\n'));
+    expect(codexBoardProblem(env)).toBe("Codex's board MCP server doesn't set BOARD_HARNESS=codex");
+    writeFileSync(config, [...quotedHead, 'env = { BOARD_HARNESS = "codex" }', '"env.BOARD_ROOM_DIR" = "F:/code/repo"', '"args.0" = "x"'].join('\n'));
+    expect(codexBoardProblem(env)).toBeNull();
     // Written as dotted keys under [mcp_servers], with no header of its own.
     writeFileSync(config, ['[mcp_servers]', 'board.command = "node"', `board.args = ${JSON.stringify([cli, 'mcp'])}`, 'board.env = { BOARD_HARNESS = "codex" }'].join('\n'));
     expect(codexBoardProblem(env)).toBeNull();

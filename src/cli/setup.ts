@@ -774,10 +774,13 @@ export function codexHasBoard(env: NodeJS.ProcessEnv = process.env): boolean {
   }
 }
 
+/** A key path below an entry, exactly: no two paths share one. */
+const entryKey = (...path: string[]) => JSON.stringify(path);
+
 /**
- * The board's entry in Codex's config as TOML reads it, its keys below
- * mcp_servers.board joined by dots (`command`, `args.0`, `env.BOARD_HARNESS`),
- * or null without one. However TOML spells the table: indented, a comment after
+ * The board's entry in Codex's config as TOML reads it, by each key's path
+ * below mcp_servers.board (see entryKey: `"env.X"` quoted is one key, not env's
+ * X; sol's review of a0f7e9b), or null without one. However TOML spells the table: indented, a comment after
  * it, quoted or spaced names (`[mcp_servers."board"]`; deepseek's review of
  * a81bdbb..dda76ff, F1), dotted keys or inline tables.
  */
@@ -785,7 +788,7 @@ function codexEntry(config: string): Map<string, string> | null {
   const { pairs, tables } = readToml(config);
   const mine = (path: string[]) => path[0] === 'mcp_servers' && path[1] === 'board';
   const entry = new Map<string, string>();
-  for (const [path, value] of pairs) if (mine(path) && path.length > 2) entry.set(path.slice(2).join('.'), value);
+  for (const [path, value] of pairs) if (mine(path) && path.length > 2) entry.set(entryKey(...path.slice(2)), value);
   return entry.size || tables.some(mine) ? entry : null;
 }
 
@@ -807,20 +810,20 @@ export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string 
   // table are what Codex reads too (deepseek's reviews; its review of a81bdbb..dda76ff, F1).
   const entry = codexEntry(text);
   if (!entry) return 'Codex has no board MCP server';
-  if (entry.get('enabled') === 'false') return "Codex's board MCP server is disabled";
+  if (entry.get(entryKey('enabled')) === 'false') return "Codex's board MCP server is disabled";
   // Node running the board CLI's `mcp` command, as `codex mcp add` writes it (argon's review of 22a591f..ecb12ce, R3).
-  const command = entry.get('command');
+  const command = entry.get(entryKey('command'));
   if (!isNode(command)) return "Codex's board MCP server doesn't run node";
   if (/[\\/]/.test(command!) && !existsSync(command!)) return `Codex's board MCP server runs ${command}, which doesn't exist`;
   // The CLI as Node's script, then mcp, as for Claude Code and OpenCode: anything
   // before it (--eval, say) can change what Node runs (sol's catch-up review).
-  const [cli, sub] = [entry.get('args.0'), entry.get('args.1')];
+  const [cli, sub] = [entry.get(entryKey('args', '0')), entry.get(entryKey('args', '1'))];
   if (!cli || !/[\\/]cli[\\/]index\.(?:ts|js)$/i.test(cli) || sub !== 'mcp') return "Codex's board MCP server doesn't run the board CLI's mcp command";
   if (!existsSync(cli)) return `Codex's board MCP server runs ${cli}, which doesn't exist`;
-  if (entry.get('env.BOARD_HARNESS') !== 'codex') return "Codex's board MCP server doesn't set BOARD_HARNESS=codex";
+  if (entry.get(entryKey('env', 'BOARD_HARNESS')) !== 'codex') return "Codex's board MCP server doesn't set BOARD_HARNESS=codex";
   // This one entry runs in every folder Codex opens: a BOARD_ROOM_DIR in it sends
   // every Codex session to that board, while its hooks use the folder's own.
-  if (entry.has('env.BOARD_ROOM_DIR')) {
+  if (entry.has(entryKey('env', 'BOARD_ROOM_DIR'))) {
     return `Codex's board MCP server sets BOARD_ROOM_DIR, which sends every Codex session to that one board, whatever folder it's in (remove it from ${path})`;
   }
   return null;
