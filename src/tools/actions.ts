@@ -127,7 +127,10 @@ function missingNotes(b: Board, body: string): string {
   // The file a citation names: not its emphasis, #anchor or :line(:column),
   // nor a glob (review.*), which names no one file (argon's review of 798479c..035e94d, R3).
   // A * or ? is a glob or emphasis either way: nothing to check.
-  const names = [...body.matchAll(/\.board[\\/]notes[\\/]([^\s`'"()<>[\]]+)/g)]
+  // Nor a pattern (`ncp-<area>.md`, `{name}.md`): the name stops at its placeholder
+  // and isn't a file (the user, live in a swarm test).
+  const names = [...body.matchAll(/\.board[\\/]notes[\\/]([^\s`'"()<>[\]{}]+)/g)]
+    .filter((m) => !/[<{[]/.test(body[m.index + m[0].length] ?? ''))
     .map((m) => m[1].replace(/[.,;:!]+$/, ''))
     .filter((n) => !/[*?]/.test(n))
     .map((n) => n.replace(/[_~]+$/, '').replace(/#.*$/, '').replace(/:\d+(:\d+)?$/, '').replace(/[.,;:!]+$/, ''));

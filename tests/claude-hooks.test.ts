@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -254,6 +255,24 @@ describe('Claude Code hooks', () => {
       expect(b.liveSessions().map((s) => [s.session_id, s.handle])).toEqual([['s1', 'opus']]);
       expect(b.mentionsPending('opus')).toBe(1);
     });
+  });
+});
+
+describe('hooks find the board from the project folder, not where the agent cd-ed (the user, live in a swarm test)', () => {
+  it("registers on the project's board while the agent works in a nested repo with none", () => {
+    const root = tempDir(); // not a git repo: the board made there with init --here
+    Board.open(resolveRoom(root, {}, { create: 'always' })).close();
+    const nested = join(root, 'ncp-source');
+    mkdirSync(nested);
+    execFileSync('git', ['init', '-q'], { cwd: nested, windowsHide: true });
+    const env = { CLAUDE_PROJECT_DIR: root, CLAUDE_PID: String(process.pid) } as NodeJS.ProcessEnv;
+    // The hook's cwd is the nested repo: it once said "No board in …ncp-source yet".
+    expect(sessionStart({ session_id: 'moved', cwd: nested, model: 'claude-opus-5-5', source: 'startup' }, env).exitCode).toBe(0);
+    expect(stop({ session_id: 'moved', cwd: nested }, env).exitCode).toBe(0);
+    withBoard(
+      () => Board.open(resolveRoom(root, {}, { create: 'never' })),
+      (b) => expect(b.session('moved')).toMatchObject({ handle: 'opus', cwd: root }), // the folder the board server matches by
+    );
   });
 });
 

@@ -119,6 +119,9 @@ describe('resolveRoom', () => {
       const cited = 'See .board/notes/review.md:42, .board/notes/review.md:42:7, .board/notes/review.md#r1, *.board/notes/review.md*, _.board/notes/review.md_ and .board/notes/review.*';
       expect(postAction(board, 'user', { body: cited })).not.toContain('notes folder');
       expect(postAction(board, 'user', { body: 'And .board/notes/other.md:3.' })).toContain(': .board/notes/other.md.');
+      // A naming pattern is no file (the user, live in a swarm test: `ncp-<area>.md` warned about `ncp-`).
+      const pattern = 'Name yours .board/notes/ncp-<area>.md, `.board/notes/{name}-review.md` or .board/notes/[topic].md';
+      expect(postAction(board, 'user', { body: pattern })).not.toContain('notes folder');
     } finally {
       board.close();
     }

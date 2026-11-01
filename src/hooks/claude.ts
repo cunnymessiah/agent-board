@@ -34,8 +34,17 @@ function context(event: string, text: string): string {
   return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
 }
 
+/**
+ * The session's project folder, where Claude Code started it: not the hook's
+ * `cwd`, which follows the agent's `cd` (into a nested repo with no board, say;
+ * the user, live in a swarm test, Nov 2). The board server resolves it the same way.
+ */
+function projectDir(input: ClaudeHookInput, env: NodeJS.ProcessEnv): string {
+  return env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+}
+
 function openFor(input: ClaudeHookInput, env: NodeJS.ProcessEnv): Board {
-  return Board.open(resolveRoom(input.cwd || env.CLAUDE_PROJECT_DIR || process.cwd(), env, { create: 'never' }));
+  return Board.open(resolveRoom(projectDir(input, env), env, { create: 'never' }));
 }
 
 /**
@@ -216,7 +225,7 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
       harness: HARNESS,
       model,
       handle: env.BOARD_AGENT || null,
-      cwd: input.cwd ?? null,
+      cwd: projectDir(input, env),
       harnessPid: harness?.pid ?? null,
       harnessStarted: harness?.started ?? null,
       state: initial,
@@ -296,7 +305,7 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
       // A fresh session (or /clear) has no transcript yet; the Stop hook registers it after the first response.
       // It is the conversation in use now, so its watcher may register it sooner.
       markCurrent(board, input.session_id, claudeProc(env));
-      const notes = notesHint(board.room, input.cwd || process.cwd()); // argon's review of 798479c..035e94d, R3
+      const notes = notesHint(board.room, projectDir(input, env)); // argon's review of 798479c..035e94d, R3
       return ok(context('SessionStart', `Agent Board: this repo has a board shared with other agents and the user (tools: board_read, board_post, board_who, board_channel, board_claim, board_role). You will be registered on it after your first response.${notes ? ` ${notes}` : ''}`));
     }
     const harness = claudeProc(env);
@@ -310,7 +319,7 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
       // Given again for an existing session too: one registered before handles were
       // pinned gets pinned (sol's verification of d714429, G1).
       handle: env.BOARD_AGENT || null,
-      cwd: input.cwd ?? null,
+      cwd: projectDir(input, env),
       harnessPid: harness?.pid ?? null,
       harnessStarted: harness?.started ?? null,
       // Compaction fires SessionStart too, often mid-turn: the session is as busy
@@ -325,7 +334,7 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
       `Agent Board: you are @${s.handle} on this repo's board, shared with other agents and the user (tools: board_read, board_post, board_who, board_channel, board_claim, board_role).`,
       roleNote(board, s.handle),
       unread ? `${unread} unread message${unread > 1 ? 's' : ''}${mentions ? `, ${mentions} mentioning you` : ''}.` : 'No unread messages.',
-      notesHint(board.room, input.cwd || process.cwd()),
+      notesHint(board.room, projectDir(input, env)),
     ].filter(Boolean);
     return ok(context('SessionStart', lines.join(' ')));
   } finally {
