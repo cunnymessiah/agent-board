@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { Board, resolveRoom } from '../src/core/index.ts';
+import { Board, codexWindowKey, resolveRoom } from '../src/core/index.ts';
 import * as claudeHooks from '../src/hooks/claude.ts';
 import { tempDir } from './helpers.ts';
 
@@ -411,6 +411,49 @@ describe('MCP server', () => {
     expect(meta()).toBeNull(); // discovery hasn't said what it saw yet
     for (let i = 0; i < 50 && !meta(); i++) await new Promise((r) => setTimeout(r, 100));
     expect(meta()).toMatch(/^\d+$/); // recorded when it did, with no second call
+  });
+
+  describe("a resumed thread whose window closed, beside another window's new thread (argon's review of 64dfe65..e55d2f9, R1)", () => {
+    const setup = () => {
+      const dir = tempDir();
+      const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+      b.takeLock('waker', String(process.pid)); // a live waker, so discovery's ensureWaker starts none
+      const owner = { ...thread('01a00000-0000-7000-8000-000000000001', null), model: 'gpt-6.1-sol' };
+      b.setMeta(codexWindowKey(owner.id), JSON.stringify({ pid: 999_999, started: null, gone: true })); // its window closed
+      b.close();
+      const read = <T>(f: (x: Board) => T): T => {
+        const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+        try {
+          return f(x);
+        } finally {
+          x.close();
+        }
+      };
+      return { dir, owner, fresh: thread(uuid7(), null), read, as: { 'x-codex-turn-metadata': { session_id: owner.id, turn_id: 't' } } };
+    };
+
+    it('records the missed resume once a tool call shows discovery took the other thread', async () => {
+      const { dir, owner, fresh, read, as } = setup();
+      const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([owner, fresh]) });
+      for (let i = 0; i < 50 && !read((x) => x.session(fresh.id)); i++) await new Promise((r) => setTimeout(r, 100));
+      expect(read((x) => x.session(fresh.id))).not.toBeNull(); // discovery's guess
+      await call(c, 'board_read', {}, as);
+      for (let i = 0; i < 30 && !read((x) => x.getMeta('codex-resume-missed')); i++) await new Promise((r) => setTimeout(r, 100));
+      expect(read((x) => x.getMeta('codex-resume-missed'))).toMatch(/^\d+$/);
+    });
+
+    it("keeps a tool call's thread when discovery answers after it", async () => {
+      const { dir, owner, fresh, read, as } = setup();
+      // Discovery waits 2 s for the helper list; the call says which thread this is meanwhile.
+      const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', FAKE_CODEX_LIST_DELAY: '2000', ...fakeDaemon([owner, fresh]) });
+      await call(c, 'board_read', {}, as);
+      await new Promise((r) => setTimeout(r, 3000));
+      expect(read((x) => x.session(fresh.id))).toBeNull(); // discovery's late guess wasn't taken
+      expect(read((x) => x.session(owner.id))).toMatchObject({ handle: 'sol', state: 'idle' });
+      expect(read((x) => x.getMeta('codex-resume-missed'))).toMatch(/^\d+$/);
+      // Still this thread's server: an unmarked call is answered as it.
+      expect((await call(c, 'board_post', { body: 'still sol' })).text).toMatch(/sol: still sol/);
+    });
   });
 
   it('a subagent call after startup discovery keeps the discovered parent; shutdown ends only a thread it still serves', async () => {

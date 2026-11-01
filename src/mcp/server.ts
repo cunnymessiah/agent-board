@@ -775,14 +775,19 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
           try {
             const notes: { unrecognised: string[]; resumed?: boolean } = { unrecognised: [] };
             const claimed = (id: string) => claimedElsewhere(b, id, process.pid);
+            const before = identity.sessionId;
             const found = await discover(api, process.cwd(), startedAt, claimed, undefined, undefined, undefined, (id) => windowClosed(b, id), notes);
             subagent = found.subagent;
-            // What was loaded here in the first seconds, before anything else could open.
-            if (!found.thread && !subagent && attempts <= 2) {
+            // What was loaded here in the first seconds, before anything else could open:
+            // kept even when another thread was found, which a tool call may yet show
+            // wasn't ours (argon's review of 64dfe65..e55d2f9, R1).
+            if (!subagent && attempts <= 2) {
               for (const id of notes.unrecognised) unrecognisedAtStart.add(id);
               await checkMissedResume(b);
             }
-            if (found.thread) {
+            // A tool call or hook that said which thread this is while discovery ran wins over its guess (same review).
+            if (found.thread && identity.sessionId && identity.sessionId !== before) debug('discover-superseded', { found: found.thread.id, thread: identity.sessionId });
+            else if (found.thread) {
               if (notes.resumed) noteResumeDetection(b, true);
               await adoptCodexThread(b, found.thread.id, true);
               // So its window is looked for now, while it is surely still there (argon's review, R3).
