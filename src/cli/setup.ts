@@ -823,6 +823,12 @@ export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string 
   if (!dotted && !/^\s*BOARD_HARNESS\s*=\s*["']codex["']/m.test(envTable) && !/\bBOARD_HARNESS\s*=\s*["']codex["']/.test(inline)) {
     return "Codex's board MCP server doesn't set BOARD_HARNESS=codex";
   }
+  // This one entry runs in every folder Codex opens: a BOARD_ROOM_DIR in it sends
+  // every Codex session to that board, while its hooks use the folder's own.
+  const key = String.raw`BOARD_ROOM_DIR\s*=`;
+  if (new RegExp(String.raw`^\s*env\.${key}`, 'm').test(board) || new RegExp(String.raw`^\s*${key}`, 'm').test(envTable) || new RegExp(String.raw`\b${key}`).test(inline)) {
+    return `Codex's board MCP server sets BOARD_ROOM_DIR, which sends every Codex session to that one board, whatever folder it's in (remove it from ${path})`;
+  }
   return null;
 }
 
@@ -846,8 +852,9 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
     const problem = codexBoardProblem();
     if (problem && !codexHasBoard()) lines.push(`Codex: add the board MCP server once (it's per user, not per repo):\n  ${r.mcpCommand}`);
     else if (problem) {
-      // Other settings it had (BOARD_ROOM_DIR, say) go with the removal: say so (sonnet's review of 031b369, 5).
-      lines.push(`Codex: ${problem}; replace it (it's per user, not per repo; add back any other --env it had, such as BOARD_ROOM_DIR):\n  codex mcp remove board\n  ${r.mcpCommand}`);
+      // Other settings it had go with the removal: say so (sonnet's review of 031b369, 5).
+      // Not BOARD_ROOM_DIR, which would pin every folder's Codex to one board.
+      lines.push(`Codex: ${problem}; replace it (it's per user, not per repo; add back any other --env it had, but not BOARD_ROOM_DIR):\n  codex mcp remove board\n  ${r.mcpCommand}`);
     }
     lines.push('Codex: restart it in this repo and trust the board hooks once with /hooks.');
   }

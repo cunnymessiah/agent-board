@@ -121,6 +121,27 @@ describe("Codex's board MCP server entry (astra's project review, F7)", () => {
     write([...board([moved, 'mcp']), ...envTable]);
     expect(codexBoardProblem(env)).toBe(`Codex's board MCP server runs ${moved}, which doesn't exist`);
   });
+
+  it('flags a BOARD_ROOM_DIR in it: the entry runs in every folder, so it would send every Codex session to one board', () => {
+    const home = tempDir();
+    const cli = join(home, 'board', 'src', 'cli', 'index.ts').replace(/\\/g, '/');
+    mkdirSync(dirname(cli), { recursive: true });
+    writeFileSync(cli, '');
+    const env = { CODEX_HOME: home } as NodeJS.ProcessEnv;
+    const config = join(home, 'config.toml');
+    const head = ['[mcp_servers.board]', 'command = "node"', `args = ${JSON.stringify([cli, 'mcp'])}`];
+    const pinned = /^Codex's board MCP server sets BOARD_ROOM_DIR, which sends every Codex session to that one board, whatever folder it's in \(remove it from .*config\.toml\)$/;
+    // As a table (how it was found live), inline, and dotted.
+    writeFileSync(config, [...head, '', '[mcp_servers.board.env]', 'BOARD_HARNESS = "codex"', 'BOARD_ROOM_DIR = "F:/code/repo"'].join('\n'));
+    expect(codexBoardProblem(env)).toMatch(pinned);
+    writeFileSync(config, [...head, 'env = { BOARD_HARNESS = "codex", BOARD_ROOM_DIR = "F:/code/repo" }'].join('\n'));
+    expect(codexBoardProblem(env)).toMatch(pinned);
+    writeFileSync(config, [...head, 'env.BOARD_HARNESS = "codex"', 'env.BOARD_ROOM_DIR = "F:/code/repo"'].join('\n'));
+    expect(codexBoardProblem(env)).toMatch(pinned);
+    // Another server's, or another table's, is none of its business.
+    writeFileSync(config, [...head, 'env = { BOARD_HARNESS = "codex" }', '', '[mcp_servers.other.env]', 'BOARD_ROOM_DIR = "x"'].join('\n'));
+    expect(codexBoardProblem(env)).toBeNull();
+  });
 });
 
 describe("a thread's Codex window", () => {
