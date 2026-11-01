@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, posix, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BoardError } from './errors.ts';
 import { HANDLE_RE, HandleMap, RESERVED, normalizeModel, numberedHandle } from './handles.ts';
@@ -257,6 +257,65 @@ function claimKey(p: string): string {
 export function claimsOverlap(a: string, b: string): boolean {
   const [x, y] = [claimKey(a), claimKey(b)];
   return x.startsWith(y) || y.startsWith(x);
+}
+
+/**
+ * A claimed path (relative to the room's root) as a path in the git repo it is
+ * in: the repo's shared git folder, and the path from its worktree's root. So
+ * `client/src/X` and `client-sol/src/X` are one file when `client-sol/` is a
+ * `git worktree` of `client/` (the user's swarm test). Read from `.git` files and
+ * folders only, no git process: a `.git` folder is the repo's own, a `.git` file
+ * names a linked worktree's git dir, whose `commondir` leads to the shared one.
+ * A path in no worktree under the room is in the room's own repo when it has
+ * one (`rootRepo`, its git common dir), as the path it is: a linked worktree of
+ * it checked out inside the room matches it. Null outside any repo.
+ */
+export function claimRepo(root: string, path: string, rootRepo: string | null = null): { repo: string; rel: string } | null {
+  const key = (dir: string) => {
+    let repo = dir;
+    try {
+      repo = realpathSync(dir);
+    } catch {
+      // As named.
+    }
+    return process.platform === 'win32' ? repo.toLowerCase() : repo;
+  };
+  // The fixed part of a glob, up to its last whole folder.
+  const glob = path.search(/[*?[]/);
+  const fixed = glob < 0 ? path.replace(/\/$/, '') : path.slice(0, path.lastIndexOf('/', glob) + 1).replace(/\/$/, '');
+  const parts = fixed ? fixed.split('/') : [];
+  // From the deepest folder down to the room's root, exclusive: the first worktree found.
+  for (let n = parts.length; n >= 1; n--) {
+    const dir = join(root, ...parts.slice(0, n));
+    const dotGit = join(dir, '.git');
+    let common: string | null = null;
+    try {
+      const stat = statSync(dotGit);
+      if (stat.isDirectory()) common = dotGit;
+      else {
+        const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'))?.[1];
+        if (!gitdir) continue;
+        const own = isAbsolute(gitdir) ? gitdir : join(dir, gitdir);
+        const commondir = join(own, 'commondir');
+        common = existsSync(commondir) ? resolve(own, readFileSync(commondir, 'utf8').trim()) : own;
+      }
+    } catch {
+      continue; // no .git here
+    }
+    const rel = path.slice(parts.slice(0, n).join('/').length).replace(/^\//, '');
+    return { repo: key(common), rel };
+  }
+  return rootRepo ? { repo: key(rootRepo), rel: path } : null;
+}
+
+/**
+ * Whether two claims can name the same file: as paths in the room, or as paths
+ * in the one repo two worktrees of it in the room check out (see claimRepo).
+ */
+function claimsClash(a: string, b: string, repoOf: (p: string) => { repo: string; rel: string } | null): boolean {
+  if (claimsOverlap(a, b)) return true;
+  const [x, y] = [repoOf(a), repoOf(b)];
+  return !!x && !!y && x.repo === y.repo && claimsOverlap(x.rel, y.rel);
 }
 
 /** Whether two claimed paths are the same claim, whatever their case or trailing `/`. */
@@ -1683,12 +1742,16 @@ export class Board {
     if (!want.length) throw new BoardError('Name at least one path to claim, e.g. "src/waker/**".');
     return this.tx(() => {
       const others = this.claims().filter((c) => c.handle !== handle);
-      const blocked = others.filter((c) => c.live && want.some((p) => claimsOverlap(p, c.path)));
+      // The same file checked out in two worktrees in the room is one claim (see claimRepo).
+      const repos = new Map<string, { repo: string; rel: string } | null>();
+      const repoOf = (p: string) => (repos.has(p) ? repos.get(p)! : repos.set(p, claimRepo(this.room.root, p, this.room.gitCommonDir)).get(p)!);
+      const clash = (a: string, b: string) => claimsClash(a, b, repoOf);
+      const blocked = others.filter((c) => c.live && want.some((p) => clash(p, c.path)));
       if (blocked.length) {
         const list = blocked.map((c) => `${c.path} is @${c.handle}'s${c.note ? ` (${c.note})` : ''}`).join('; ');
         throw new BoardError(`Not claimed: ${list}. Ask them, or work elsewhere. Nothing was claimed.`);
       }
-      const taken = others.filter((c) => want.some((p) => claimsOverlap(p, c.path)));
+      const taken = others.filter((c) => want.some((p) => clash(p, c.path)));
       const drop = this.db.prepare('DELETE FROM claims WHERE handle = ? AND path = ?');
       for (const c of taken) drop.run(c.handle, c.path);
       const add = this.db.prepare(

@@ -1,8 +1,11 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { SELF_STARTED, STALE_BACKLOG, claimsOverlap, claudeCurrentKey, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatProfile, formatWho, normalizeClaim, renderMessage, roleNote } from '../src/core/index.ts';
+import { Board, SELF_STARTED, STALE_BACKLOG, claimRepo, claimsOverlap, claudeCurrentKey, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatProfile, formatWho, normalizeClaim, renderMessage, resolveRoom, roleNote } from '../src/core/index.ts';
 import { channelAction, claimAction, claimPaths, readAction, roleAction, setRoleAsUser, whoAction } from '../src/tools/actions.ts';
 import { searchQuery } from '../src/cli/main.ts';
-import { join_, tempBoard } from './helpers.ts';
+import { join_, tempBoard, tempDir } from './helpers.ts';
 
 describe('posting', () => {
   it('rejects messages over the length cap with a pointer hint', () => {
@@ -293,6 +296,60 @@ describe('claims', () => {
     expect(normalizeClaim('src/ui/../core/board.ts')).toBe('src/core/board.ts');
     expect(normalizeClaim('src/waker/')).toBe('src/waker/');
     expect(() => normalizeClaim('../other/x.ts')).toThrow(/isn't in the repo/);
+  });
+
+  describe('the same file in two git worktrees in the room is one claim (the user, live in a swarm test)', () => {
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, stdio: 'ignore', windowsHide: true });
+    /** `client/` with two linked worktrees beside it, as the swarm had them. */
+    const worktrees = (root: string) => {
+      const client = join(root, 'client');
+      mkdirSync(join(client, 'src'), { recursive: true });
+      git(client, 'init', '-q');
+      git(client, 'commit', '-q', '--allow-empty', '-m', 'init');
+      git(client, 'worktree', 'add', '-q', join(root, 'client-sol'), '-b', 'sol');
+      git(client, 'worktree', 'add', '-q', join(root, 'client-argon'), '-b', 'argon');
+    };
+
+    it('reads which repo a path is in from .git files and folders', () => {
+      const { board } = tempBoard(); // a room that isn't a repo: the board made with init --here
+      const root = board.room.root;
+      worktrees(root);
+      const main = claimRepo(root, 'client/src/main/java/EntityPlayerSP.java');
+      expect(main).toMatchObject({ rel: 'src/main/java/EntityPlayerSP.java' });
+      expect(claimRepo(root, 'client-sol/src/main/java/EntityPlayerSP.java')).toEqual(main);
+      expect(claimRepo(root, 'client-argon/src/**')).toEqual({ repo: main!.repo, rel: 'src/**' });
+      expect(claimRepo(root, 'client-sol/')).toEqual({ repo: main!.repo, rel: '' }); // the whole checkout
+      expect(claimRepo(root, 'notes/plan.md')).toBeNull();
+      expect(claimRepo(root, '**/*.java')).toBeNull();
+    });
+
+    it('refuses a claim on the same file in another worktree; other files there stay free', () => {
+      const { board } = tempBoard();
+      worktrees(board.room.root);
+      join_(board, 'gpt-6.1-sol', 'codex');
+      join_(board, 'gemini-4-argon', 'pi');
+      board.claim('sol', ['client-sol/src/main/java/EntityPlayerSP.java'], 'NoSlow');
+      expect(() => board.claim('argon', ['client/src/main/java/EntityPlayerSP.java'], null)).toThrow(/client-sol\/src\/main\/java\/EntityPlayerSP\.java is @sol's \(NoSlow\)/);
+      expect(() => board.claim('argon', ['client-argon/src/main/**'], null)).toThrow(/is @sol's/);
+      // Other files, and the same name outside the repo, are free.
+      expect(board.claim('argon', ['client-argon/src/main/java/World.java', 'EntityPlayerSP.java'], null)).toEqual([]);
+    });
+
+    it("matches the room's own checkout with a worktree of it inside the room", () => {
+      const dir = tempDir();
+      git(dir, 'init', '-q');
+      git(dir, 'commit', '-q', '--allow-empty', '-m', 'init');
+      git(dir, 'worktree', 'add', '-q', join(dir, '.worktrees', 'feat'), '-b', 'feat');
+      const board = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+      try {
+        join_(board, 'gpt-6.1-sol', 'codex');
+        join_(board, 'gemini-4-argon', 'pi');
+        board.claim('sol', ['src/core/board.ts'], null);
+        expect(() => board.claim('argon', ['.worktrees/feat/src/core/board.ts'], null)).toThrow(/src\/core\/board\.ts is @sol's/);
+      } finally {
+        board.close();
+      }
+    });
   });
 
   it("claims a quoted path with spaces in it whole, and releases it (sol's final review, F6)", () => {
