@@ -155,8 +155,12 @@ export async function discover(
     // not, its own window is gone (argon's review, R2).
     const closed = windowClosed(id);
     const fresh = !closed && created !== null && created <= startedAt + 5000 && startedAt - created <= windowMs;
-    const resumed = fresh ? null : (resumedAt(thread) ?? (await guardianAt(id)));
-    const recent = fresh || (resumed !== null && Math.abs(resumed - startedAt) <= resumeWindowMs);
+    // The rollout's record unless it's out of the window: one left by an earlier
+    // resume mustn't hide this one's guardian (sol's review of 42481c9, R1).
+    const near = (t: number | null) => t !== null && Math.abs(t - startedAt) <= resumeWindowMs;
+    const rollout = fresh ? null : resumedAt(thread);
+    const resumed = fresh || near(rollout) ? rollout : ((await guardianAt(id)) ?? rollout);
+    const recent = fresh || near(resumed);
     if (!recent && closed) continue;
     unclaimedInDir++;
     if (recent) candidates.push({ thread, at: fresh ? created! : resumed! });

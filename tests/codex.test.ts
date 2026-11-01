@@ -1184,6 +1184,12 @@ describe('Codex thread discovery (MCP server startup)', () => {
     expect(await discoverThread(withHelpers([owner, other], [helpers[0], guardian(other.id, t0 - 900, '7000-8000-0000000000a7')]), 'F:/repo', t0, undefined, undefined, () => null)).toBeNull();
     // A loaded guardian is no subagent with a server of its own: it doesn't make this one a subagent's.
     expect(await discover(withHelpers([owner, helpers[0]], helpers), 'F:/repo', t0, undefined, undefined, () => null)).toEqual({ thread: owner, subagent: false });
+    // A rollout still ending in an earlier resume's record doesn't hide the guardian (sol's review of 42481c9, R1);
+    // one in the window is used as before, with or without a guardian; both stale find nothing.
+    const stale = () => t0 - 31 * 60_000;
+    expect((await discoverThread(withHelpers([owner], helpers), 'F:/repo', t0, undefined, undefined, stale))?.id).toBe(owner.id);
+    expect((await discoverThread(withHelpers([owner], []), 'F:/repo', t0, undefined, undefined, () => t0 + 200))?.id).toBe(owner.id);
+    expect(await discoverThread(withHelpers([owner], helpers.slice(1)), 'F:/repo', t0, undefined, undefined, stale)).toBeNull();
     // A daemon that can't list them: as before, nothing found.
     const failing = { ...source([owner]), listHelpers: async () => Promise.reject(new Error('unknown variant subAgentOther')) };
     expect(await discoverThread(failing, 'F:/repo', t0, undefined, undefined, () => null)).toBeNull();
