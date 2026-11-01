@@ -8,7 +8,7 @@ import { checkWindow, forgetWindow, recordWindow, windowClosed } from '../src/ad
 import { INSTRUCTION_BLOCK, codexBoardProblem, codexHasBoard, installClaude, installCodex, tomlPairs, upsertBlock } from '../src/cli/setup.ts';
 import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
-import { claimedElsewhere, discover, discoverThread, registerThread, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
+import { type DiscoverNotes, claimedElsewhere, discover, discoverThread, noteResumeDetection, registerThread, resumeDetectionMissed, resumeMissedText, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
 import { type CodexApi, DaemonCodexApi, runWaker } from '../src/waker/index.ts';
 import { tempDir } from './helpers.ts';
 
@@ -1211,6 +1211,44 @@ describe('Codex thread discovery (MCP server startup)', () => {
     // A daemon that can't list them: as before, nothing found.
     const failing = { ...source([owner]), listHelpers: async () => Promise.reject(new Error('unknown variant subAgentOther')) };
     expect(await discoverThread(failing, 'F:/repo', t0, undefined, undefined, () => null)).toBeNull();
+  });
+
+  it('notes what it saw for noticing a missed resume: threads loaded with no sign they opened, and how it found one', async () => {
+    const owner = thread(uuidAt(t0 - 11 * 86_400_000));
+    const fresh = thread(uuidAt(t0 - 500, '7000-8000-0000000000b1'));
+    const notes = (): DiscoverNotes => ({ unrecognised: [] });
+    const n1 = notes();
+    expect(await discover(source([owner]), 'F:/repo', t0, undefined, undefined, () => null, undefined, undefined, n1)).toEqual({ thread: null, subagent: false });
+    expect(n1).toEqual({ unrecognised: [owner.id], resumed: false });
+    // A window closed is still seen: a resume of it is what goes unnoticed.
+    const n2 = notes();
+    await discover(source([owner]), 'F:/repo', t0, undefined, undefined, () => null, undefined, () => true, n2);
+    expect(n2.unrecognised).toEqual([owner.id]);
+    const n3 = notes();
+    expect((await discover(source([owner]), 'F:/repo', t0, undefined, undefined, () => t0 + 100, undefined, undefined, n3)).thread).toBe(owner);
+    expect(n3).toEqual({ unrecognised: [], resumed: true });
+    const n4 = notes();
+    expect((await discover(source([fresh]), 'F:/repo', t0, undefined, undefined, undefined, undefined, undefined, n4)).thread).toBe(fresh);
+    expect(n4).toEqual({ unrecognised: [], resumed: false });
+  });
+
+  it('keeps a missed resume as a warning until one is recognised after it', () => {
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    try {
+      expect(resumeDetectionMissed(b)).toBeNull();
+      noteResumeDetection(b, true, 1000);
+      expect(resumeDetectionMissed(b)).toBeNull();
+      noteResumeDetection(b, false, 2000);
+      expect(resumeDetectionMissed(b)).toBe(2000);
+      noteResumeDetection(b, true, 3000);
+      expect(resumeDetectionMissed(b)).toBeNull();
+      noteResumeDetection(b, false, 4000);
+      expect(resumeDetectionMissed(b)).toBe(4000);
+      expect(resumeMissedText(4000)).toMatch(/^a resumed Codex session \(.+\) wasn't recognised until its first prompt.*clears at the next resume the board recognises\.$/);
+    } finally {
+      b.close();
+    }
   });
 
   it('fails closed on a resume that is ambiguous, stale, or a thread left loaded after /new', async () => {

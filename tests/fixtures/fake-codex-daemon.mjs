@@ -22,7 +22,9 @@ function frame(text) {
 
 function answer(msg) {
   if (msg.method === 'initialize') return { result: {} };
-  if (msg.method === 'thread/loaded/list') return { result: { data: threads.map((t) => t.id) } };
+  // A thread whose status is notLoaded (a guardian, say) is only in thread/list.
+  if (msg.method === 'thread/loaded/list') return { result: { data: threads.filter((t) => t.status?.type !== 'notLoaded').map((t) => t.id) } };
+  if (msg.method === 'thread/list') return { result: { data: threads.filter((t) => t.parentThreadId) } };
   if (msg.method === 'thread/read') {
     // While the file FAKE_CODEX_DOWN names exists, reads fail as from a daemon that isn't up.
     if (process.env.FAKE_CODEX_DOWN && existsSync(process.env.FAKE_CODEX_DOWN)) return { error: { code: -32000, message: 'daemon unavailable' } };

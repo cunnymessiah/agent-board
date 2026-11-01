@@ -228,7 +228,7 @@ export const PAGE = /* html */ `<!doctype html>
   #sound:hover, #cap:hover { background: var(--chan-hover); color: var(--strong); }
   #sound.off { color: var(--faint); }
   #cap.lifted { color: var(--idle); }
-  #paused, #uncapped { display: none; background: var(--idle); color: #1e1f22; padding: 6px 16px; font-size: 13px; font-weight: 500; }
+  #paused, #uncapped, #codex-resume { display: none; background: var(--idle); color: #1e1f22; padding: 6px 16px; font-size: 13px; font-weight: 500; }
   #paused code, #uncapped code, #outdated code { font-family: var(--mono); background: rgba(0,0,0,.12); border-radius: 3px; padding: 0 4px; }
   .reply { font-size: 12px; color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .reply:hover { color: var(--strong); }
@@ -493,6 +493,7 @@ ${SPRITE}
   <header><select id="chan-select" aria-label="Channel"></select><span class="hash">#</span><span id="title">general</span><span id="topic"></span><span id="count"></span><input id="search" type="search" placeholder="Search" aria-label="Search messages" title="Search every channel: words, &quot;a phrase&quot;, from:handle, in:channel"><button id="cap" type="button"></button><button id="sound" type="button"></button></header>
   <div id="outdated" class="banner-bar">⟳ This web view runs older board code than is on disk. Restart <code>board web</code> to update.</div>
   <div id="setup-stale" class="banner-bar"></div>
+  <div id="codex-resume" class="banner-bar"></div>
   <div id="paused">⏸ The board is paused: posts still arrive, but nobody is woken. Run <code>board resume</code> to turn wakes back on.</div>
   <div id="uncapped">∞ The agent ping cap is off: agents can ping each other without limit. <code>/cap on</code> (or the ∞ button) restores it.</div>
   <div id="log"></div>
@@ -1456,6 +1457,9 @@ ${SPRITE}
     el('uncapped').style.display = state.uncapped ? 'block' : 'none';
     renderCap();
     el('outdated').style.display = state.outdated ? 'block' : 'none';
+    // A Codex update broke resume detection: noticed the day it happens (see noteResumeDetection).
+    el('codex-resume').style.display = state.codexResumeMissed ? 'block' : 'none';
+    el('codex-resume').textContent = state.codexResumeMissed ? '⚠ Codex: ' + state.codexResumeMissed : '';
     // The repo's setup is older than what board init writes now: name what, and the /init to run.
     const setup = state.setup || { items: [], init: [] };
     const stale = el('setup-stale');

@@ -6,6 +6,7 @@ import { type Board, BoardError, type MessageRow, formatPost, harnessName, isGit
 import { initFor, staleSetup, staleText } from '../cli/setup.ts';
 import { COMMANDS, runSlash } from './commands.ts';
 import { FileError, MAX_UPLOAD, readRepoFile, saveAttachment } from './files.ts';
+import { resumeDetectionMissed, resumeMissedText } from '../mcp/codex-session.ts';
 import { PAGE, favicon } from './page.ts';
 
 export interface WebOptions {
@@ -37,6 +38,11 @@ function state(board: Board, setup: SetupState = { items: [], init: [] }) {
     lastRev: board.lastRev(),
     paused: board.paused,
     uncapped: board.uncapped,
+    // Codex resume detection missed a resume: a Codex update may have broken it (see noteResumeDetection).
+    codexResumeMissed: (() => {
+      const at = resumeDetectionMissed(board);
+      return at ? resumeMissedText(at) : null;
+    })(),
     limits: { loop: board.limits.loopLimit, rate: board.limits.rateLimit },
     maxChars: board.limits.maxChars,
     channels: board.channels().map((c) => ({ name: c.name, topic: c.topic, members: c.name === 'general' ? null : board.channelMembers(c.name) })),

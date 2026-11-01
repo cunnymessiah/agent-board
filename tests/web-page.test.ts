@@ -422,6 +422,15 @@ describe('web page messages', () => {
     expect(banner.textContent).toContain('Run /init claude codex here');
   });
 
+  it('says when a Codex resume went unrecognised (a Codex update may have broken detection)', async () => {
+    const quiet = await loadPage([msg(1, 'user', 'hi')], { state: { members: [], codexResumeMissed: null } });
+    expect(quiet.byId.get('codex-resume')!.style.display).toBe('none');
+    const text = "a resumed Codex session (Nov 1, 22:11) wasn't recognised until its first prompt";
+    const { byId } = await loadPage([msg(1, 'user', 'hi')], { state: { members: [], codexResumeMissed: text } });
+    expect(byId.get('codex-resume')!.style.display).toBe('block');
+    expect(byId.get('codex-resume')!.textContent).toBe('⚠ Codex: ' + text);
+  });
+
   it('shows which message a reply answers, with its author and start', async () => {
     const reply = { ...msg(2, 'opus', 'the auth channel', 1_010_000), replyTo: 1 };
     const { byId } = await loadPage([msg(1, 'user', 'which channel should this go in?'), reply]);

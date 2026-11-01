@@ -178,6 +178,13 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   /** The thread adopted by startup discovery, until a tool call confirms or corrects it. */
   let discovered: { id: string; created: boolean } | null = null;
 
+  /**
+   * Threads loaded here as this server started that discovery saw no sign had
+   * just opened. If ours turns out to be one, discovery missed its resume: a
+   * Codex update may have changed what a resume leaves (see noteResumeDetection).
+   */
+  const unrecognisedAtStart = new Set<string>();
+
   /** The OpenCode session whose call made this server's stand-in session, as the call said (see opencodeCaller). */
   let standInFor: string | null = null;
 
@@ -265,6 +272,18 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
    * #3). Discovery skips child threads the same way.
    */
   async function adoptCodexThread(b: Board, threadId: string, fromDiscovery = false): Promise<string | null> {
+    const handle = await adoptCodexThreadNow(b, threadId, fromDiscovery);
+    // Found only now (a prompt's hook or a tool call), though it was loaded here at our start.
+    if (handle && !fromDiscovery && !discovered && unrecognisedAtStart.has(threadId)) {
+      unrecognisedAtStart.clear();
+      const { noteResumeDetection } = await import('./codex-session.ts');
+      noteResumeDetection(b, false);
+      debug('resume-missed', { thread: threadId });
+    }
+    return handle;
+  }
+
+  async function adoptCodexThreadNow(b: Board, threadId: string, fromDiscovery: boolean): Promise<string | null> {
     const existing = b.session(threadId);
     // One whose board server died comes back through registerThread (argon's review #2).
     if (existing && existing.state !== 'offline' && b.isLive(existing)) {
@@ -697,7 +716,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   if (harness === 'codex' && !env.BOARD_NO_WAKER) {
     const startedAt = Date.now();
     const { DaemonCodexApi, ensureWaker } = await import('../waker/index.ts');
-    const { claimedElsewhere, discover } = await import('./codex-session.ts');
+    const { claimedElsewhere, discover, noteResumeDetection } = await import('./codex-session.ts');
     const { checkWindow, recordWindow, windowClosed } = await import('../adapters/codex-window.ts');
     let attempts = 0;
     let windowLooked = false;
@@ -740,11 +759,14 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         } else if (!mine && attempts++ < 6) {
           const api = new DaemonCodexApi();
           try {
-            const found = await discover(api, process.cwd(), startedAt, (id) => claimedElsewhere(b, id, process.pid), undefined, undefined, undefined, (id) =>
-              windowClosed(b, id),
-            );
+            const notes: { unrecognised: string[]; resumed?: boolean } = { unrecognised: [] };
+            const claimed = (id: string) => claimedElsewhere(b, id, process.pid);
+            const found = await discover(api, process.cwd(), startedAt, claimed, undefined, undefined, undefined, (id) => windowClosed(b, id), notes);
             subagent = found.subagent;
+            // What was loaded here in the first seconds, before anything else could open.
+            if (!found.thread && !subagent && attempts <= 2) for (const id of notes.unrecognised) unrecognisedAtStart.add(id);
             if (found.thread) {
+              if (notes.resumed) noteResumeDetection(b, true);
               await adoptCodexThread(b, found.thread.id, true);
               // So its window is looked for now, while it is surely still there (argon's review, R3).
               mine = identity.sessionId ? b.session(identity.sessionId) : null;

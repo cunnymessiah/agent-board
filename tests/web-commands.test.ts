@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Board } from '../src/core/index.ts';
 import { doctorReport, setupLine } from '../src/cli/doctor.ts';
 import { CLI_ENTRY, hookRecord, initFor, installClaude, installCodex, installDsh, installOpencode, installPi, staleSetup } from '../src/cli/setup.ts';
+import { noteResumeDetection } from '../src/mcp/codex-session.ts';
 import { COMMANDS, runCommand, runSlash, shortenWritten } from '../src/web/commands.ts';
 import { join_, tempBoard, tempDir } from './helpers.ts';
 
@@ -187,6 +188,17 @@ describe('web slash commands', () => {
     expect(() => runCommand(board, '/frobnicate', 'general')).toThrow(/Unknown command \/frobnicate/);
     expect(() => runCommand(board, 'xpause', 'general')).toThrow(/Commands start with \//);
     expect(board.paused).toBe(false);
+  });
+});
+
+describe('board doctor and Codex resume detection', () => {
+  it('warns when a Codex resume was missed, until one is recognised again', async () => {
+    const { board } = tempBoard();
+    expect(await doctorReport(board)).not.toMatch(/resumed Codex session/);
+    noteResumeDetection(board, false);
+    expect(await doctorReport(board)).toMatch(/^ {13}WARNING: a resumed Codex session \(.+\) wasn't recognised until its first prompt/m);
+    noteResumeDetection(board, true, Date.now() + 1);
+    expect(await doctorReport(board)).not.toMatch(/resumed Codex session/);
   });
 });
 

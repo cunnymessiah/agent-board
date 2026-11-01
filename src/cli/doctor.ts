@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { assertSafeCodexCommand, codexEnv } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
+import { resumeDetectionMissed, resumeMissedText } from '../mcp/codex-session.ts';
 import { type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
 import { DSH_BEGIN, DSH_END, type StaleItem, blocksOf, boardHookLaunch, codexBoardProblem, codexHasBoard, dshHome, hookRecord, initFor, staleSetup, staleText, installedHooks, isBoardPiExtension, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
 
@@ -73,6 +74,8 @@ export async function doctorReport(board: Board): Promise<string> {
       lines.push('             FIX: versions differ; run `codex app-server daemon restart` so wakes use the same protocol as your CLI.');
     }
   }
+  const missed = resumeDetectionMissed(board);
+  if (missed) lines.push(`             WARNING: ${resumeMissedText(missed)}`);
   lines.push(`Waker:       ${board.lockedByOther('waker', null) ? `running (pid ${wakerPid}); log in .board/waker.log` : codexSessions.length ? 'not running; a Codex board MCP server starts it within 30 s (restart Codex if none runs), or run `board waker`' : 'not running (no Codex sessions yet)'}`);
   // Only the service's pid and address: never its password.
   const oc = readServiceInfo();

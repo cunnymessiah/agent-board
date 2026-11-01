@@ -358,6 +358,38 @@ describe('MCP server', () => {
     expect(read()).toMatchObject({ handle: 'sol', state: 'idle' });
   });
 
+  it('records whether a resume was recognised: a missed one is a warning until the next recognised (Codex 0.166 broke it, found live Nov 1)', async () => {
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    b.takeLock('waker', String(process.pid)); // a live waker, so discovery's ensureWaker starts none
+    b.close();
+    const meta = (key: string) => {
+      const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+      try {
+        return x.getMeta(key);
+      } finally {
+        x.close();
+      }
+    };
+    const waitFor = async (key: string) => {
+      for (let i = 0; i < 50 && !meta(key); i++) await new Promise((r) => setTimeout(r, 100));
+      return meta(key);
+    };
+    // Resumed with nothing a resume leaves behind: it is found only at its first tool call.
+    const owner = { ...thread('01a00000-0000-7000-8000-000000000001', null), model: 'gpt-6.1-sol' };
+    const missed = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([owner]) });
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(meta('codex-resume-missed')).toBeNull();
+    await call(missed, 'board_read', {}, { 'x-codex-turn-metadata': { session_id: owner.id, turn_id: 't' } });
+    expect(await waitFor('codex-resume-missed')).toMatch(/^\d+$/);
+    await closeClient(missed);
+    // Resumed again, with its guardian made just now: found at startup, which clears the warning.
+    const ms = (Date.now() - 300).toString(16).padStart(12, '0');
+    const guardian = { ...thread(`${ms.slice(0, 8)}-${ms.slice(8)}-7000-8000-0000000000a1`, owner.id), status: { type: 'notLoaded' }, source: { subAgent: { other: 'guardian' } } };
+    await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([owner, guardian]) });
+    expect(Number(await waitFor('codex-resume-recognised'))).toBeGreaterThan(Number(meta('codex-resume-missed')));
+  });
+
   it('a subagent call after startup discovery keeps the discovered parent; shutdown ends only a thread it still serves', async () => {
     const dir = tempDir();
     const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));

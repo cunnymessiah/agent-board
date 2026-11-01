@@ -107,8 +107,10 @@ export async function discover(
   resumedAt: (thread: CodexThread) => number | null = (t) => rolloutResumedAt(t.path),
   resumeWindowMs = 15_000,
   windowClosed: (threadId: string) => boolean = () => false,
+  notes?: DiscoverNotes,
 ): Promise<{ thread: CodexThread | null; subagent: boolean }> {
-  const candidates: { thread: CodexThread; at: number }[] = [];
+  if (notes) notes.resumed = false;
+  const candidates: { thread: CodexThread; at: number; resumed: boolean }[] = [];
   let unclaimedInDir = 0;
   let newestChild = -Infinity;
   // Codex 0.166 no longer writes the resume record, but resuming a thread starts
@@ -161,12 +163,51 @@ export async function discover(
     const rollout = fresh ? null : resumedAt(thread);
     const resumed = fresh || near(rollout) ? rollout : ((await guardianAt(id)) ?? rollout);
     const recent = fresh || near(resumed);
+    if (!recent) notes?.unrecognised.push(id);
     if (!recent && closed) continue;
     unclaimedInDir++;
-    if (recent) candidates.push({ thread, at: fresh ? created! : resumed! });
+    if (recent) candidates.push({ thread, at: fresh ? created! : resumed!, resumed: !fresh });
   }
   if (candidates.every((c) => c.at < newestChild)) return { thread: null, subagent: newestChild > -Infinity };
-  return { thread: candidates.length === 1 && unclaimedInDir === 1 ? candidates[0].thread : null, subagent: false };
+  const found = candidates.length === 1 && unclaimedInDir === 1 ? candidates[0] : null;
+  if (notes) notes.resumed = !!found?.resumed;
+  return { thread: found?.thread ?? null, subagent: false };
+}
+
+/** What discover saw, beyond its answer: for noticing when it misses a resume. */
+export interface DiscoverNotes {
+  /** Threads loaded in the directory, unclaimed and top-level, with no sign they had just opened. */
+  unrecognised: string[];
+  /** The thread found was found as just resumed (not as new). */
+  resumed?: boolean;
+}
+
+/**
+ * Records how resume detection went: `true` when discovery found a thread as
+ * resumed, `false` when a server turned out to belong to a thread it had seen
+ * loaded with no sign of a resume. Each Codex update can change what a resume
+ * leaves behind (0.166 dropped the rollout record), so a miss is shown in
+ * board doctor and the web view until a resume is recognised again.
+ */
+export function noteResumeDetection(board: Board, recognised: boolean, at = Date.now()): void {
+  board.setMeta(recognised ? 'codex-resume-recognised' : 'codex-resume-missed', String(at));
+}
+
+/** What board doctor and the web view say about a missed resume. */
+export function resumeMissedText(at: number): string {
+  const when = new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return (
+    `a resumed Codex session (${when}) wasn't recognised until its first prompt, so it showed as waiting and couldn't be woken until then. ` +
+    'A Codex update may have changed what a resume leaves behind: board discovery needs updating for it (see docs/codex-delivery.md). ' +
+    'This clears at the next resume the board recognises.'
+  );
+}
+
+/** When a Codex resume was last missed, if none has been recognised since; else null. */
+export function resumeDetectionMissed(board: Board): number | null {
+  const missed = Number(board.getMeta('codex-resume-missed'));
+  const recognised = Number(board.getMeta('codex-resume-recognised'));
+  return missed > 0 && !(recognised > missed) ? missed : null;
 }
 
 /**
