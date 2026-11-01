@@ -58,7 +58,12 @@ process.stdin.on('data', (chunk) => {
     for (let i = 0; i < len; i++) body[i] = buf[off + 4 + i] ^ mask[i % 4];
     buf = buf.subarray(off + 4 + len);
     const msg = JSON.parse(body.toString());
-    if (msg.id !== undefined) process.stdout.write(frame(JSON.stringify({ jsonrpc: '2.0', id: msg.id, ...answer(msg) })));
+    if (msg.id === undefined) continue;
+    const reply = frame(JSON.stringify({ jsonrpc: '2.0', id: msg.id, ...answer(msg) }));
+    // FAKE_CODEX_LIST_DELAY ms before answering thread/list: a daemon slow to list helper threads.
+    const delay = msg.method === 'thread/list' ? Number(process.env.FAKE_CODEX_LIST_DELAY ?? 0) : 0;
+    if (delay) setTimeout(() => process.stdout.write(reply), delay);
+    else process.stdout.write(reply);
   }
 });
 process.stdin.on('end', () => process.exit(0));

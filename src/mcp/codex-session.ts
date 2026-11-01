@@ -190,7 +190,9 @@ export interface DiscoverNotes {
  * board doctor and the web view until a resume is recognised again.
  */
 export function noteResumeDetection(board: Board, recognised: boolean, at = Date.now()): void {
-  board.setMeta(recognised ? 'codex-resume-recognised' : 'codex-resume-missed', String(at));
+  // A recognition clears the miss, rather than both keeping times: two in the
+  // same millisecond would leave their order unknown (sol's review of 9f95612, R1).
+  board.setMeta('codex-resume-missed', recognised ? null : String(at));
 }
 
 /** What board doctor and the web view say about a missed resume. */
@@ -206,8 +208,7 @@ export function resumeMissedText(at: number): string {
 /** When a Codex resume was last missed, if none has been recognised since; else null. */
 export function resumeDetectionMissed(board: Board): number | null {
   const missed = Number(board.getMeta('codex-resume-missed'));
-  const recognised = Number(board.getMeta('codex-resume-recognised'));
-  return missed > 0 && !(recognised > missed) ? missed : null;
+  return missed > 0 ? missed : null;
 }
 
 /**

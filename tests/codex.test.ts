@@ -1245,6 +1245,12 @@ describe('Codex thread discovery (MCP server startup)', () => {
       expect(resumeDetectionMissed(b)).toBeNull();
       noteResumeDetection(b, false, 4000);
       expect(resumeDetectionMissed(b)).toBe(4000);
+      // Order decides, not the clock: both in one millisecond, either way round (sol's review of 9f95612, R1).
+      noteResumeDetection(b, true, 4000);
+      expect(resumeDetectionMissed(b)).toBeNull();
+      noteResumeDetection(b, true, 5000);
+      noteResumeDetection(b, false, 5000);
+      expect(resumeDetectionMissed(b)).toBe(5000);
       expect(resumeMissedText(4000)).toMatch(/^a resumed Codex session \(.+\) wasn't recognised until its first prompt.*clears at the next resume the board recognises\.$/);
     } finally {
       b.close();

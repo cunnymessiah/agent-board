@@ -387,7 +387,30 @@ describe('MCP server', () => {
     const ms = (Date.now() - 300).toString(16).padStart(12, '0');
     const guardian = { ...thread(`${ms.slice(0, 8)}-${ms.slice(8)}-7000-8000-0000000000a1`, owner.id), status: { type: 'notLoaded' }, source: { subAgent: { other: 'guardian' } } };
     await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([owner, guardian]) });
-    expect(Number(await waitFor('codex-resume-recognised'))).toBeGreaterThan(Number(meta('codex-resume-missed')));
+    for (let i = 0; i < 50 && meta('codex-resume-missed'); i++) await new Promise((r) => setTimeout(r, 100));
+    expect(meta('codex-resume-missed')).toBeNull();
+  });
+
+  it("records a missed resume when the first tool call wins the race against startup discovery (sol's review of 9f95612, R2)", async () => {
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    b.takeLock('waker', String(process.pid)); // a live waker, so discovery's ensureWaker starts none
+    b.close();
+    const meta = () => {
+      const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+      try {
+        return x.getMeta('codex-resume-missed');
+      } finally {
+        x.close();
+      }
+    };
+    const owner = { ...thread('01a00000-0000-7000-8000-000000000001', null), model: 'gpt-6.1-sol' };
+    // Discovery waits 2 s for the helper list; the call comes in meanwhile and adopts the thread first.
+    const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', FAKE_CODEX_LIST_DELAY: '2000', ...fakeDaemon([owner]) });
+    await call(c, 'board_read', {}, { 'x-codex-turn-metadata': { session_id: owner.id, turn_id: 't' } });
+    expect(meta()).toBeNull(); // discovery hasn't said what it saw yet
+    for (let i = 0; i < 50 && !meta(); i++) await new Promise((r) => setTimeout(r, 100));
+    expect(meta()).toMatch(/^\d+$/); // recorded when it did, with no second call
   });
 
   it('a subagent call after startup discovery keeps the discovered parent; shutdown ends only a thread it still serves', async () => {

@@ -184,6 +184,22 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
    * Codex update may have changed what a resume leaves (see noteResumeDetection).
    */
   const unrecognisedAtStart = new Set<string>();
+  /** The thread adopted after startup by a hook or a tool call, not by discovery; and whether a miss was recorded. */
+  let adoptedLate: string | null = null;
+  let missNoted = false;
+
+  /**
+   * Records a missed resume once both are known, whichever comes second: the
+   * thread adopted late, and discovery having seen it at our start. A first
+   * tool call can win the race against discovery (sol's review of 9f95612, R2).
+   */
+  async function checkMissedResume(b: Board): Promise<void> {
+    if (missNoted || !adoptedLate || discovered || !unrecognisedAtStart.has(adoptedLate)) return;
+    missNoted = true;
+    const { noteResumeDetection } = await import('./codex-session.ts');
+    noteResumeDetection(b, false);
+    debug('resume-missed', { thread: adoptedLate });
+  }
 
   /** The OpenCode session whose call made this server's stand-in session, as the call said (see opencodeCaller). */
   let standInFor: string | null = null;
@@ -274,11 +290,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   async function adoptCodexThread(b: Board, threadId: string, fromDiscovery = false): Promise<string | null> {
     const handle = await adoptCodexThreadNow(b, threadId, fromDiscovery);
     // Found only now (a prompt's hook or a tool call), though it was loaded here at our start.
-    if (handle && !fromDiscovery && !discovered && unrecognisedAtStart.has(threadId)) {
-      unrecognisedAtStart.clear();
-      const { noteResumeDetection } = await import('./codex-session.ts');
-      noteResumeDetection(b, false);
-      debug('resume-missed', { thread: threadId });
+    if (handle && !fromDiscovery && !adoptedLate) {
+      adoptedLate = threadId;
+      await checkMissedResume(b);
     }
     return handle;
   }
@@ -764,7 +778,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             const found = await discover(api, process.cwd(), startedAt, claimed, undefined, undefined, undefined, (id) => windowClosed(b, id), notes);
             subagent = found.subagent;
             // What was loaded here in the first seconds, before anything else could open.
-            if (!found.thread && !subagent && attempts <= 2) for (const id of notes.unrecognised) unrecognisedAtStart.add(id);
+            if (!found.thread && !subagent && attempts <= 2) {
+              for (const id of notes.unrecognised) unrecognisedAtStart.add(id);
+              await checkMissedResume(b);
+            }
             if (found.thread) {
               if (notes.resumed) noteResumeDetection(b, true);
               await adoptCodexThread(b, found.thread.id, true);
