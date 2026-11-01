@@ -442,6 +442,15 @@ describe('MCP server', () => {
       expect(read((x) => x.getMeta('codex-resume-missed'))).toMatch(/^\d+$/);
     });
 
+    it("still replaces board_join's stand-in with the thread discovery finds after it (argon's review of 1ced7c6, P4)", async () => {
+      const { dir, owner, fresh, read } = setup();
+      const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', FAKE_CODEX_LIST_DELAY: '2000', ...fakeDaemon([owner, fresh]) });
+      expect((await call(c, 'board_join', { model: 'gpt-6-astra' })).text).toMatch(/You are @astra/); // a stand-in, while discovery waits
+      for (let i = 0; i < 50 && !read((x) => x.session(fresh.id)); i++) await new Promise((r) => setTimeout(r, 100));
+      expect(read((x) => x.session(fresh.id))).toMatchObject({ handle: 'astra' });
+      expect(read((x) => x.sessions().filter((s) => s.session_id.startsWith('mcp-')))).toEqual([]);
+    });
+
     it("keeps a tool call's thread when discovery answers after it", async () => {
       const { dir, owner, fresh, read, as } = setup();
       // Discovery waits 2 s for the helper list; the call says which thread this is meanwhile.

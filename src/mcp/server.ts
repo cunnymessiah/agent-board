@@ -195,10 +195,17 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
    */
   async function checkMissedResume(b: Board): Promise<void> {
     if (missNoted || !adoptedLate || discovered || !unrecognisedAtStart.has(adoptedLate)) return;
-    missNoted = true;
-    const { noteResumeDetection } = await import('./codex-session.ts');
-    noteResumeDetection(b, false);
-    debug('resume-missed', { thread: adoptedLate });
+    // Noted once written, and a failed write (a busy board) is tried again at the
+    // next check rather than failing the call that adopted the thread (deepseek's
+    // review of 64dfe65..1ced7c6, N1).
+    try {
+      const { noteResumeDetection } = await import('./codex-session.ts');
+      noteResumeDetection(b, false);
+      missNoted = true;
+      debug('resume-missed', { thread: adoptedLate });
+    } catch (e) {
+      debug('resume-missed-unrecorded', { thread: adoptedLate, error: (e as Error).message });
+    }
   }
 
   /** The OpenCode session whose call made this server's stand-in session, as the call said (see opencodeCaller). */
@@ -733,6 +740,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const { claimedElsewhere, discover, noteResumeDetection } = await import('./codex-session.ts');
     const { checkWindow, recordWindow, windowClosed } = await import('../adapters/codex-window.ts');
     let attempts = 0;
+    let answers = 0; // discovery attempts the daemon answered: the first two say what was loaded at our start
     let windowLooked = false;
     // The Codex windows open as this server started, which is when /new began its
     // thread: one that closes before the thread is identified still counts (sol's
@@ -781,13 +789,18 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             // What was loaded here in the first seconds, before anything else could open:
             // kept even when another thread was found, which a tool call may yet show
             // wasn't ours (argon's review of 64dfe65..e55d2f9, R1).
-            if (!subagent && attempts <= 2) {
+            // Counted by answers, not attempts, so a daemon slow to come up still counts (deepseek's same review, N2).
+            if (!subagent && ++answers <= 2) {
               for (const id of notes.unrecognised) unrecognisedAtStart.add(id);
               await checkMissedResume(b);
             }
             // A tool call or hook that said which thread this is while discovery ran wins over its guess (same review).
-            if (found.thread && identity.sessionId && identity.sessionId !== before) debug('discover-superseded', { found: found.thread.id, thread: identity.sessionId });
-            else if (found.thread) {
+            // Not board_join's stand-in: a found thread is what replaces it (argon's review of 1ced7c6, P4).
+            const said = identity.sessionId && identity.sessionId !== before && identity.sessionId !== identity.provisionalId;
+            if (found.thread && said) {
+              debug('discover-superseded', { found: found.thread.id, thread: identity.sessionId });
+              mine = b.session(identity.sessionId!); // its window is looked for on this tick too
+            } else if (found.thread) {
               if (notes.resumed) noteResumeDetection(b, true);
               await adoptCodexThread(b, found.thread.id, true);
               // So its window is looked for now, while it is surely still there (argon's review, R3).
