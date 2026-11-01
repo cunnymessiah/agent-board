@@ -451,6 +451,18 @@ describe('MCP server', () => {
       expect(read((x) => x.sessions().filter((s) => s.session_id.startsWith('mcp-')))).toEqual([]);
     });
 
+    it('records no miss for a thread whose approvals the user reviews: no guardian, so nothing a resume leaves (seen live Nov 2)', async () => {
+      const { dir, owner, fresh, read, as } = setup();
+      const rollout = join(tempDir(), 'rollout.jsonl');
+      writeFileSync(rollout, JSON.stringify({ timestamp: new Date().toISOString(), type: 'turn_context', payload: { approvals_reviewer: 'user' } }) + '\n');
+      const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([{ ...owner, path: rollout }, fresh]) });
+      for (let i = 0; i < 50 && !read((x) => x.session(fresh.id)); i++) await new Promise((r) => setTimeout(r, 100));
+      await call(c, 'board_read', {}, as);
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(read((x) => x.session(owner.id))).toMatchObject({ handle: 'sol' }); // found, at its call
+      expect(read((x) => x.getMeta('codex-resume-missed'))).toBeNull();
+    });
+
     it("keeps a tool call's thread when discovery answers after it", async () => {
       const { dir, owner, fresh, read, as } = setup();
       // Discovery waits 2 s for the helper list; the call says which thread this is meanwhile.

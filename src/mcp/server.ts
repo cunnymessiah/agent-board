@@ -196,13 +196,27 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   async function checkMissedResume(b: Board): Promise<void> {
     if (missNoted || !adoptedLate || discovered || !unrecognisedAtStart.has(adoptedLate)) return;
     // Noted once written, and a failed write (a busy board) is tried again at the
-    // next check rather than failing the call that adopted the thread (deepseek's
-    // review of 64dfe65..1ced7c6, N1).
+    // next check, each supervision tick, rather than failing the call that adopted
+    // the thread (deepseek's review of 64dfe65..1ced7c6, N1, and its residual).
     try {
-      const { noteResumeDetection } = await import('./codex-session.ts');
-      noteResumeDetection(b, false);
+      const { noteResumeDetection, rolloutApprovalsReviewer } = await import('./codex-session.ts');
+      const { DaemonCodexApi } = await import('../waker/index.ts');
+      // Only a thread whose approvals Codex's guardian reviews leaves a sign of a
+      // resume; one the user approves leaves none, so missing it says nothing of
+      // a Codex update (seen live Nov 2: an approvals_reviewer "user" session).
+      const api = new DaemonCodexApi();
+      let reviewer: string | null = null;
+      try {
+        reviewer = rolloutApprovalsReviewer((await api.readThread(adoptedLate)).path);
+      } finally {
+        api.close();
+      }
+      if (reviewer === 'user') debug('resume-undetectable', { thread: adoptedLate, reviewer });
+      else {
+        noteResumeDetection(b, false);
+        debug('resume-missed', { thread: adoptedLate, reviewer });
+      }
       missNoted = true;
-      debug('resume-missed', { thread: adoptedLate });
     } catch (e) {
       debug('resume-missed-unrecorded', { thread: adoptedLate, error: (e as Error).message });
     }
@@ -770,6 +784,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         // The board only once the client has said which it is (see the OpenCode poll).
         if (!server.server.getClientCapabilities()) return;
         const b = await getBoard();
+        await checkMissedResume(b); // a write that failed before is tried again (a no-op otherwise)
         let mine = identity.sessionId ? b.session(identity.sessionId) : null;
         // After /new, /clear or a resume the thread appears only at the first
         // prompt, whose hook registers it: link to it once it is provably ours.

@@ -8,7 +8,7 @@ import { checkWindow, forgetWindow, recordWindow, windowClosed } from '../src/ad
 import { INSTRUCTION_BLOCK, codexBoardProblem, codexHasBoard, installClaude, installCodex, tomlPairs, upsertBlock } from '../src/cli/setup.ts';
 import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
-import { type DiscoverNotes, claimedElsewhere, discover, discoverThread, noteResumeDetection, registerThread, resumeDetectionMissed, resumeMissedText, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
+import { type DiscoverNotes, claimedElsewhere, discover, discoverThread, noteResumeDetection, registerThread, resumeDetectionMissed, resumeMissedText, rolloutApprovalsReviewer, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
 import { type CodexApi, DaemonCodexApi, runWaker } from '../src/waker/index.ts';
 import { tempDir } from './helpers.ts';
 
@@ -1128,6 +1128,23 @@ describe('Codex thread discovery (MCP server startup)', () => {
     const resumedOwner = thread(uuidAt(t0 - 24 * 3600_000));
     const unrelatedNew = thread(uuidAt(t0 - 10_000, '7000-8000-000000000001'));
     expect(await discoverThread(source([resumedOwner, unrelatedNew]), 'F:/repo', t0)).toBeNull();
+  });
+
+  it("reads who reviews a thread's approvals from its latest turn settings (only auto_review leaves a sign of a resume)", () => {
+    const dir = tempDir();
+    const ctx = (reviewer: string) => JSON.stringify({ timestamp: '2026-11-01T14:00:00Z', type: 'turn_context', payload: { approval_policy: 'on-request', approvals_reviewer: reviewer } });
+    const other = JSON.stringify({ timestamp: '2026-11-01T14:00:01Z', type: 'event_msg', payload: { type: 'task_complete', note: 'mentions "turn_context" in passing' } });
+    const write = (name: string, lines: string[]) => {
+      writeFileSync(join(dir, name), lines.join('\n') + '\n');
+      return join(dir, name);
+    };
+    expect(rolloutApprovalsReviewer(write('user.jsonl', [ctx('auto_review'), other, ctx('user'), other]))).toBe('user'); // the latest
+    expect(rolloutApprovalsReviewer(write('auto.jsonl', [ctx('auto_review'), other]))).toBe('auto_review');
+    expect(rolloutApprovalsReviewer(write('none.jsonl', [other]))).toBeNull();
+    // Beyond its last megabyte: unknown, not a guess.
+    expect(rolloutApprovalsReviewer(write('big.jsonl', [ctx('user'), 'x'.repeat(1 << 20)]))).toBeNull();
+    expect(rolloutApprovalsReviewer(join(dir, 'missing.jsonl'))).toBeNull();
+    expect(rolloutApprovalsReviewer(null)).toBeNull();
   });
 
   it('reads a resume from the rollout: the settings record with no turn after it', () => {

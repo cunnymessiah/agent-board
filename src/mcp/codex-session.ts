@@ -42,6 +42,38 @@ export function rolloutResumedAt(path: string | null | undefined): number | null
   }
 }
 
+/**
+ * Who reviews the thread's approvals, from the latest turn's settings in its
+ * rollout (`turn_context`'s `approvals_reviewer`): `auto_review` (Codex's
+ * guardian), `user`, or null if not found in the file's last megabyte.
+ */
+export function rolloutApprovalsReviewer(path: string | null | undefined): string | null {
+  if (!path) return null;
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, 'r');
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, 1 << 20);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    const lines = buf.toString('utf8').split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes('"turn_context"')) continue;
+      try {
+        const rec = JSON.parse(lines[i]) as { type?: string; payload?: { approvals_reviewer?: unknown } };
+        if (rec.type === 'turn_context') return typeof rec.payload?.approvals_reviewer === 'string' ? rec.payload.approvals_reviewer : null;
+      } catch {
+        // The first line read can be cut short: keep looking.
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
 /** Codex thread ids are UUIDv7: the first 48 bits are the creation time in unix ms. */
 export function threadCreatedMs(id: string): number | null {
   const hex = id.replace(/-/g, '').slice(0, 12);
