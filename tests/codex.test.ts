@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { CodexClient, type CodexThread, type CodexTurn, assertSafeCodexCommand } from '../src/adapters/codex-client.ts';
 import { checkWindow, forgetWindow, recordWindow, windowClosed } from '../src/adapters/codex-window.ts';
-import { INSTRUCTION_BLOCK, codexBoardProblem, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
+import { INSTRUCTION_BLOCK, codexBoardProblem, installClaude, installCodex, tomlPairs, upsertBlock } from '../src/cli/setup.ts';
 import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
 import { claimedElsewhere, discover, discoverThread, registerThread, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
@@ -67,6 +67,40 @@ const until = async (cond: () => boolean, ms = 3000) => {
     await new Promise((r) => setTimeout(r, 10));
   }
 };
+
+describe('tomlPairs', () => {
+  it('reads pairs by full key path, never taking string or array contents for keys or tables', () => {
+    const text = [
+      'top = 1 # a comment',
+      '[a.b]',
+      'x = "1"',
+      `ml = """`,
+      '[not.a.table]',
+      'y = "inside"',
+      `"""`,
+      "lit = 'c:\\path'",
+      'arr = [ "p", # comment, with = and [',
+      '  { z = "in an array" }, ]',
+      'dotted . "quoted key" = true',
+      'inl = { k = "v", deep = { e = "f" } }',
+      '[[list]]',
+      'item = "one"',
+      'this line is not toml',
+      'after = "still read"',
+    ].join('\n');
+    expect(tomlPairs(text)).toEqual([
+      [['top'], '1'],
+      [['a', 'b', 'x'], '1'],
+      [['a', 'b', 'ml'], '\n[not.a.table]\ny = "inside"\n'],
+      [['a', 'b', 'lit'], 'c:\\path'],
+      [['a', 'b', 'dotted', 'quoted key'], 'true'],
+      [['a', 'b', 'inl', 'k'], 'v'],
+      [['a', 'b', 'inl', 'deep', 'e'], 'f'],
+      [['list', 'item'], 'one'],
+      [['list', 'after'], 'still read'],
+    ]);
+  });
+});
 
 describe("Codex's board MCP server entry (astra's project review, F7)", () => {
   it('is checked for what it needs to run, not only for being there', () => {
@@ -150,6 +184,13 @@ describe("Codex's board MCP server entry (astra's project review, F7)", () => {
     expect(codexBoardProblem(env)).toBeNull();
     writeFileSync(config, [...head, '', '[mcp_servers.board.env]', 'BOARD_HARNESS = "codex"', 'COMMENT = "BOARD_ROOM_DIR = x"'].join('\n'));
     expect(codexBoardProblem(env)).toBeNull();
+    // Triple-quoted strings, one spanning lines among them (sol's verification of c483648, R3).
+    writeFileSync(config, [...head, '', '[mcp_servers.board.env]', 'BOARD_HARNESS = "codex"', "CONTEXT = '''", 'BOARD_ROOM_DIR = "example documentation"', "'''"].join('\n'));
+    expect(codexBoardProblem(env)).toBeNull();
+    writeFileSync(config, [...head, `env = { BOARD_HARNESS = "codex", NOTE = '''ordinary text''', BOARD_ROOM_DIR = "F:/code/elsewhere" }`].join('\n'));
+    expect(codexBoardProblem(env)).toMatch(pinned);
+    writeFileSync(config, [...head, 'env = { BOARD_HARNESS = "codex", NOTE = """a "quoted" \\""" word""", BOARD_ROOM_DIR = "x" }'].join('\n'));
+    expect(codexBoardProblem(env)).toMatch(pinned);
     // Another server's, or another table's, is none of its business.
     writeFileSync(config, [...head, 'env = { BOARD_HARNESS = "codex" }', '', '[mcp_servers.other.env]', 'BOARD_ROOM_DIR = "x"'].join('\n'));
     expect(codexBoardProblem(env)).toBeNull();

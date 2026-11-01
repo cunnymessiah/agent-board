@@ -817,7 +817,7 @@ export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string 
   const [cli, sub] = list;
   if (!cli || !/[\\/]cli[\\/]index\.(?:ts|js)$/i.test(cli) || sub !== 'mcp') return "Codex's board MCP server doesn't run the board CLI's mcp command";
   if (!existsSync(cli)) return `Codex's board MCP server runs ${cli}, which doesn't exist`;
-  const vars = codexEnv(board, table('mcp_servers.board.env') ?? '');
+  const vars = codexEnv(text);
   if (vars.get('BOARD_HARNESS') !== 'codex') return "Codex's board MCP server doesn't set BOARD_HARNESS=codex";
   // This one entry runs in every folder Codex opens: a BOARD_ROOM_DIR in it sends
   // every Codex session to that board, while its hooks use the folder's own.
@@ -828,28 +828,90 @@ export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string 
 }
 
 /**
- * The board entry's environment as TOML reads it, key to value: from its
- * [mcp_servers.board.env] table, dotted keys (env.KEY) and an inline table
- * (env = { ... }). Keys bare or quoted; key-like text inside a value is no key
- * (sol's review of 0f16ac3, R1 and R2).
+ * The board entry's environment in Codex's config, key to value, however TOML
+ * spells it: an [mcp_servers.board.env] table, dotted keys (env.KEY), an inline
+ * table (env = { ... }), keys bare or quoted (sol's review of 0f16ac3, R1, R2, R3).
  */
-function codexEnv(board: string, envTable: string): Map<string, string> {
-  const key = String.raw`(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))`;
-  const value = String.raw`("(?:[^"\\]|\\.)*"|'[^']*'|[^,}\s#]*)`;
-  const envKey = String.raw`(?:env|"env"|'env')`;
+function codexEnv(config: string): Map<string, string> {
   const out = new Map<string, string>();
-  const put = (m: RegExpMatchArray) => {
-    const v = m[4];
-    out.set(m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : (m[2] ?? m[3]), v.startsWith('"') ? v.slice(1, -1).replace(/\\(.)/g, '$1') : v.startsWith("'") ? v.slice(1, -1) : v);
+  for (const [path, value] of tomlPairs(config)) {
+    if (path.length === 4 && path[0] === 'mcp_servers' && path[1] === 'board' && path[2] === 'env') out.set(path[3], value);
+  }
+  return out;
+}
+
+/**
+ * Every key-value pair in a TOML document with a string or plain value, by its
+ * full key path (table, dotted key, inline tables). Read token by token, so text
+ * inside a string, one spanning lines included, is never taken for a key or a
+ * table. Enough of TOML to read a config, not a validator: a line it can't read
+ * is skipped.
+ */
+export function tomlPairs(text: string): [string[], string][] {
+  const out: [string[], string][] = [];
+  const at = (re: RegExp, i: number) => {
+    re.lastIndex = i;
+    return re.exec(text);
   };
-  for (const m of envTable.matchAll(new RegExp(String.raw`^[ \t]*${key}[ \t]*=[ \t]*${value}`, 'gm'))) put(m);
-  for (const m of board.matchAll(new RegExp(String.raw`^[ \t]*${envKey}[ \t]*\.[ \t]*${key}[ \t]*=[ \t]*${value}`, 'gm'))) put(m);
-  const inline = new RegExp(String.raw`^[ \t]*${envKey}[ \t]*=[ \t]*\{`, 'm').exec(board);
-  if (inline) {
-    // Pair by pair from the brace, so a value is read as a value, never searched for keys.
-    const pair = new RegExp(String.raw`\s*${key}\s*=\s*${value}\s*,?`, 'y');
-    pair.lastIndex = inline.index + inline[0].length;
-    for (let m = pair.exec(board); m && m[0]; m = pair.exec(board)) put(m);
+  const SPACE = /(?:\s|#[^\n]*)*/y;
+  const KEY = /[ \t]*(?:"((?:[^"\\\n]|\\.)*)"|'([^'\n]*)'|([A-Za-z0-9_-]+))[ \t]*/y;
+  const STRING = /"""((?:[^\\]|\\[\s\S])*?)"""(?!")|'''([\s\S]*?)'''(?!')|"((?:[^"\\\n]|\\.)*)"|'([^'\n]*)'/y;
+  const BARE = /[^\s,\]}#]*/y;
+  const skip = (i: number) => i + at(SPACE, i)![0].length;
+  const keyPath = (i: number): [string[], number] | null => {
+    const path: string[] = [];
+    for (;;) {
+      const m = at(KEY, i);
+      if (!m) return null;
+      path.push(m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : (m[2] ?? m[3]));
+      i += m[0].length;
+      if (text[i] !== '.') return [path, i];
+      i++;
+    }
+  };
+  // The value at i, recorded under `path` (array items aren't); returns where it ends.
+  const value = (i: number, path: string[] | null): number => {
+    const s = at(STRING, i);
+    if (s) {
+      const basic = s[1] ?? s[3];
+      if (path) out.push([path, basic !== undefined ? basic.replace(/\\(.)/g, '$1') : (s[2] ?? s[4])]);
+      return i + s[0].length;
+    }
+    const open = text[i];
+    if (open === '{' || open === '[') {
+      const close = open === '{' ? '}' : ']';
+      i = skip(i + 1);
+      while (i < text.length && text[i] !== close) {
+        let next: number;
+        if (open === '{') {
+          const k = keyPath(i);
+          if (!k || text[k[1]] !== '=') return text.length;
+          next = value(skip(k[1] + 1), path && [...path, ...k[0]]);
+        } else next = value(i, null);
+        if (next === i) return text.length;
+        i = skip(next);
+        if (text[i] === ',') i = skip(i + 1);
+      }
+      return i + 1;
+    }
+    const bare = at(BARE, i)![0];
+    if (path) out.push([path, bare]);
+    return i + bare.length;
+  };
+  let table: string[] = [];
+  for (let i = skip(0); i < text.length; i = skip(i)) {
+    const header = text.startsWith('[[', i) ? 2 : text[i] === '[' ? 1 : 0;
+    const k = keyPath(i + header);
+    if (k && header && text.startsWith(']'.repeat(header), k[1])) {
+      table = k[0];
+      i = k[1] + header;
+    } else if (k && !header && text[k[1]] === '=') {
+      i = value(skip(k[1] + 1), [...table, ...k[0]]);
+    } else {
+      const eol = text.indexOf('\n', i);
+      if (eol < 0) break;
+      i = eol + 1;
+    }
   }
   return out;
 }
