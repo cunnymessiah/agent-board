@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { CodexClient, type CodexThread, type CodexTurn, assertSafeCodexCommand } from '../src/adapters/codex-client.ts';
 import { checkWindow, forgetWindow, recordWindow, windowClosed } from '../src/adapters/codex-window.ts';
-import { INSTRUCTION_BLOCK, codexBoardProblem, installClaude, installCodex, tomlPairs, upsertBlock } from '../src/cli/setup.ts';
+import { INSTRUCTION_BLOCK, codexBoardProblem, codexHasBoard, installClaude, installCodex, tomlPairs, upsertBlock } from '../src/cli/setup.ts';
 import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
 import { claimedElsewhere, discover, discoverThread, registerThread, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
@@ -93,6 +93,8 @@ describe('tomlPairs', () => {
       [['a', 'b', 'x'], '1'],
       [['a', 'b', 'ml'], '\n[not.a.table]\ny = "inside"\n'],
       [['a', 'b', 'lit'], 'c:\\path'],
+      [['a', 'b', 'arr', '0'], 'p'],
+      [['a', 'b', 'arr', '1', 'z'], 'in an array'],
       [['a', 'b', 'dotted', 'quoted key'], 'true'],
       [['a', 'b', 'inl', 'k'], 'v'],
       [['a', 'b', 'inl', 'deep', 'e'], 'f'],
@@ -183,6 +185,17 @@ describe("Codex's board MCP server entry (astra's project review, F7)", () => {
     writeFileSync(config, [...head, 'env = { BOARD_HARNESS = "codex", COMMENT = "Do not set BOARD_ROOM_DIR=x", NOTE = "a, b = }" }'].join('\n'));
     expect(codexBoardProblem(env)).toBeNull();
     writeFileSync(config, [...head, '', '[mcp_servers.board.env]', 'BOARD_HARNESS = "codex"', 'COMMENT = "BOARD_ROOM_DIR = x"'].join('\n'));
+    expect(codexBoardProblem(env)).toBeNull();
+    // The table quoted or spaced is the same table (deepseek's review of a81bdbb..dda76ff, F1): found, pin and all.
+    const quotedHead = ['[mcp_servers."board"]', 'command = "node"', `args = ${JSON.stringify([cli, 'mcp'])}`];
+    writeFileSync(config, [...quotedHead, '', '[mcp_servers."board".env]', 'BOARD_HARNESS = "codex"', 'BOARD_ROOM_DIR = "F:/code/repo"'].join('\n'));
+    expect(codexHasBoard(env)).toBe(true);
+    expect(codexBoardProblem(env)).toMatch(pinned);
+    writeFileSync(config, ['[ mcp_servers . board ] # spaced', 'command = "node"', `args = [ # the CLI, then its command`, `  ${JSON.stringify(cli)},`, '  "mcp",', ']', "env = { 'BOARD_HARNESS' = 'codex' }"].join('\n'));
+    expect(codexHasBoard(env)).toBe(true);
+    expect(codexBoardProblem(env)).toBeNull();
+    // Written as dotted keys under [mcp_servers], with no header of its own.
+    writeFileSync(config, ['[mcp_servers]', 'board.command = "node"', `board.args = ${JSON.stringify([cli, 'mcp'])}`, 'board.env = { BOARD_HARNESS = "codex" }'].join('\n'));
     expect(codexBoardProblem(env)).toBeNull();
     // Triple-quoted strings, one spanning lines among them (sol's verification of c483648, R3).
     writeFileSync(config, [...head, '', '[mcp_servers.board.env]', 'BOARD_HARNESS = "codex"', "CONTEXT = '''", 'BOARD_ROOM_DIR = "example documentation"', "'''"].join('\n'));

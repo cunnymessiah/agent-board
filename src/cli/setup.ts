@@ -767,13 +767,26 @@ export function initFor(items: StaleItem[]): HarnessName[] {
 
 /** Whether Codex already has the board MCP server (it lives in the user's Codex config, not the repo). */
 export function codexHasBoard(env: NodeJS.ProcessEnv = process.env): boolean {
-  const config = join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml');
   try {
-    // Indented, or with a comment after it, as codexBoardProblem reads it (opus's final review, F15).
-    return /^\s*\[mcp_servers\.board\]\s*(?:#.*)?$/m.test(readFileSync(config, 'utf8'));
+    return codexEntry(readFileSync(join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml'), 'utf8')) !== null;
   } catch {
     return false;
   }
+}
+
+/**
+ * The board's entry in Codex's config as TOML reads it, its keys below
+ * mcp_servers.board joined by dots (`command`, `args.0`, `env.BOARD_HARNESS`),
+ * or null without one. However TOML spells the table: indented, a comment after
+ * it, quoted or spaced names (`[mcp_servers."board"]`; deepseek's review of
+ * a81bdbb..dda76ff, F1), dotted keys or inline tables.
+ */
+function codexEntry(config: string): Map<string, string> | null {
+  const { pairs, tables } = readToml(config);
+  const mine = (path: string[]) => path[0] === 'mcp_servers' && path[1] === 'board';
+  const entry = new Map<string, string>();
+  for (const [path, value] of pairs) if (mine(path) && path.length > 2) entry.set(path.slice(2).join('.'), value);
+  return entry.size || tables.some(mine) ? entry : null;
 }
 
 /**
@@ -790,54 +803,27 @@ export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string 
   } catch {
     return 'Codex has no board MCP server';
   }
-  const table = (name: string) => {
-    const lines = text.split(/\r?\n/);
-    // A comment may follow the header (sonnet's review of 031b369, 5).
-    const at = lines.findIndex((l) => new RegExp(`^\\s*\\[${name.replace(/\./g, '\\.')}\\]\\s*(?:#.*)?$`).test(l));
-    if (at < 0) return null;
-    const end = lines.findIndex((l, i) => i > at && /^\s*\[/.test(l));
-    return lines.slice(at + 1, end < 0 ? undefined : end).join('\n');
-  };
-  const board = table('mcp_servers.board');
-  if (board === null) return 'Codex has no board MCP server';
-  if (/^\s*enabled\s*=\s*false\b/m.test(board)) return "Codex's board MCP server is disabled";
-  const strings = (s: string) => [...s.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map((m) => (m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : m[2]));
+  // Read as TOML: comments, strings holding `]` or `#`, and any spelling of the
+  // table are what Codex reads too (deepseek's reviews; its review of a81bdbb..dda76ff, F1).
+  const entry = codexEntry(text);
+  if (!entry) return 'Codex has no board MCP server';
+  if (entry.get('enabled') === 'false') return "Codex's board MCP server is disabled";
   // Node running the board CLI's `mcp` command, as `codex mcp add` writes it (argon's review of 22a591f..ecb12ce, R3).
-  const command = strings(/^\s*command\s*=\s*(.*)$/m.exec(board)?.[1] ?? '')[0];
+  const command = entry.get('command');
   if (!isNode(command)) return "Codex's board MCP server doesn't run node";
-  if (/[\\/]/.test(command) && !existsSync(command)) return `Codex's board MCP server runs ${command}, which doesn't exist`;
-  // Its strings may hold a `]` (a path), and comments may sit between them, so the
-  // list is read token by token (deepseek's review, nit; and its verification of 26bdaed).
-  const gap = String.raw`(?:\s|#[^\n]*)*`;
-  const str = String.raw`(?:"(?:[^"\\]|\\.)*"|'[^']*')`;
-  const args = new RegExp(String.raw`^\s*args\s*=\s*\[((?:${gap}${str}${gap},?)*${gap})\]`, 'm').exec(board);
-  const list = args ? strings(args[1].replace(new RegExp(String.raw`${str}|#[^\n]*`, 'g'), (t) => (t.startsWith('#') ? '' : t))) : [];
+  if (/[\\/]/.test(command!) && !existsSync(command!)) return `Codex's board MCP server runs ${command}, which doesn't exist`;
   // The CLI as Node's script, then mcp, as for Claude Code and OpenCode: anything
   // before it (--eval, say) can change what Node runs (sol's catch-up review).
-  const [cli, sub] = list;
+  const [cli, sub] = [entry.get('args.0'), entry.get('args.1')];
   if (!cli || !/[\\/]cli[\\/]index\.(?:ts|js)$/i.test(cli) || sub !== 'mcp') return "Codex's board MCP server doesn't run the board CLI's mcp command";
   if (!existsSync(cli)) return `Codex's board MCP server runs ${cli}, which doesn't exist`;
-  const vars = codexEnv(text);
-  if (vars.get('BOARD_HARNESS') !== 'codex') return "Codex's board MCP server doesn't set BOARD_HARNESS=codex";
+  if (entry.get('env.BOARD_HARNESS') !== 'codex') return "Codex's board MCP server doesn't set BOARD_HARNESS=codex";
   // This one entry runs in every folder Codex opens: a BOARD_ROOM_DIR in it sends
   // every Codex session to that board, while its hooks use the folder's own.
-  if (vars.has('BOARD_ROOM_DIR')) {
+  if (entry.has('env.BOARD_ROOM_DIR')) {
     return `Codex's board MCP server sets BOARD_ROOM_DIR, which sends every Codex session to that one board, whatever folder it's in (remove it from ${path})`;
   }
   return null;
-}
-
-/**
- * The board entry's environment in Codex's config, key to value, however TOML
- * spells it: an [mcp_servers.board.env] table, dotted keys (env.KEY), an inline
- * table (env = { ... }), keys bare or quoted (sol's review of 0f16ac3, R1, R2, R3).
- */
-function codexEnv(config: string): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const [path, value] of tomlPairs(config)) {
-    if (path.length === 4 && path[0] === 'mcp_servers' && path[1] === 'board' && path[2] === 'env') out.set(path[3], value);
-  }
-  return out;
 }
 
 /**
@@ -848,7 +834,13 @@ function codexEnv(config: string): Map<string, string> {
  * is skipped.
  */
 export function tomlPairs(text: string): [string[], string][] {
+  return readToml(text).pairs;
+}
+
+/** tomlPairs, and the tables the document's headers name. Array items are pairs under their index. */
+function readToml(text: string): { pairs: [string[], string][]; tables: string[][] } {
   const out: [string[], string][] = [];
+  const tables: string[][] = [];
   const at = (re: RegExp, i: number) => {
     re.lastIndex = i;
     return re.exec(text);
@@ -869,25 +861,26 @@ export function tomlPairs(text: string): [string[], string][] {
       i++;
     }
   };
-  // The value at i, recorded under `path` (array items aren't); returns where it ends.
-  const value = (i: number, path: string[] | null): number => {
+  // The value at i, recorded under `path` (an array's items under their index); returns where it ends.
+  const value = (i: number, path: string[]): number => {
     const s = at(STRING, i);
     if (s) {
       const basic = s[1] ?? s[3];
-      if (path) out.push([path, basic !== undefined ? basic.replace(/\\(.)/g, '$1') : (s[2] ?? s[4])]);
+      out.push([path, basic !== undefined ? basic.replace(/\\(.)/g, '$1') : (s[2] ?? s[4])]);
       return i + s[0].length;
     }
     const open = text[i];
     if (open === '{' || open === '[') {
       const close = open === '{' ? '}' : ']';
+      let item = 0;
       i = skip(i + 1);
       while (i < text.length && text[i] !== close) {
         let next: number;
         if (open === '{') {
           const k = keyPath(i);
           if (!k || text[k[1]] !== '=') return text.length;
-          next = value(skip(k[1] + 1), path && [...path, ...k[0]]);
-        } else next = value(i, null);
+          next = value(skip(k[1] + 1), [...path, ...k[0]]);
+        } else next = value(i, [...path, String(item++)]);
         if (next === i) return text.length;
         i = skip(next);
         if (text[i] === ',') i = skip(i + 1);
@@ -895,7 +888,7 @@ export function tomlPairs(text: string): [string[], string][] {
       return i + 1;
     }
     const bare = at(BARE, i)![0];
-    if (path) out.push([path, bare]);
+    out.push([path, bare]);
     return i + bare.length;
   };
   let table: string[] = [];
@@ -904,6 +897,7 @@ export function tomlPairs(text: string): [string[], string][] {
     const k = keyPath(i + header);
     if (k && header && text.startsWith(']'.repeat(header), k[1])) {
       table = k[0];
+      tables.push(table);
       i = k[1] + header;
     } else if (k && !header && text[k[1]] === '=') {
       i = value(skip(k[1] + 1), [...table, ...k[0]]);
@@ -913,7 +907,7 @@ export function tomlPairs(text: string): [string[], string][] {
       i = eol + 1;
     }
   }
-  return out;
+  return { pairs: out, tables };
 }
 
 /**
