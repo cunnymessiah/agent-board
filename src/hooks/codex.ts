@@ -1,6 +1,6 @@
 import { appendFileSync, closeSync, existsSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
-import { Board, type SessionRow, findAncestor, notesHint, renderWakePrompt, resolveRoom, roleNote } from '../core/index.ts';
+import { Board, type SessionRow, codexEndKey, findAncestor, notesHint, renderWakePrompt, resolveRoom, roleNote } from '../core/index.ts';
 import { forgetWindow, windowClosed } from '../adapters/codex-window.ts';
 import { type HookResult, isHumanPrompt } from './claude.ts';
 
@@ -38,8 +38,8 @@ function openFor(input: CodexHookInput, env: NodeJS.ProcessEnv): Board {
 /** While developing, `.board/debug` makes hooks log their input shape (not prompt text). */
 function debug(board: Board, event: string, input: CodexHookInput): void {
   if (!existsSync(join(board.room.dir, 'debug'))) return;
-  const { session_id, cwd, model, source, turn_id, stop_hook_active, hook_event_name } = input;
-  const line = { at: new Date().toISOString(), hook: `codex:${event}`, pid: process.pid, ppid: process.ppid, keys: Object.keys(input), session_id, cwd, model, source, turn_id, stop_hook_active, hook_event_name };
+  const { session_id, cwd, model, source, turn_id, stop_hook_active, hook_event_name, reason } = input;
+  const line = { at: new Date().toISOString(), hook: `codex:${event}`, pid: process.pid, ppid: process.ppid, keys: Object.keys(input), session_id, cwd, model, source, turn_id, stop_hook_active, hook_event_name, reason };
   try {
     appendFileSync(join(board.room.dir, 'debug.log'), JSON.stringify(line) + '\n');
   } catch {
@@ -209,7 +209,12 @@ export function sessionEnd(input: CodexHookInput, env: NodeJS.ProcessEnv = proce
   const board = openFor(input, env);
   try {
     debug(board, 'session-end', input);
-    if (input.session_id && board.session(input.session_id)) board.setSessionState(input.session_id, 'offline');
+    if (input.session_id && board.session(input.session_id)) {
+      board.setSessionState(input.session_id, 'offline');
+      // Why it ended, for discovery: a window closing (then restarted onto the same
+      // thread) can mean a resume; /new or /clear ("clear") can't (see the Codex board server).
+      board.setMeta(codexEndKey(input.session_id), input.reason ?? null);
+    }
     return ok();
   } finally {
     board.close();

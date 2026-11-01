@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CodexClient, type CodexThread, type CodexTurn, assertSafeCodexCommand } from '../src/adapters/codex-client.ts';
 import { checkWindow, forgetWindow, recordWindow, windowClosed } from '../src/adapters/codex-window.ts';
 import { INSTRUCTION_BLOCK, codexBoardProblem, codexHasBoard, installClaude, installCodex, tomlPairs, upsertBlock } from '../src/cli/setup.ts';
-import { Board, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
+import { Board, codexEndKey, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
 import { type DiscoverNotes, claimedElsewhere, discover, discoverThread, noteResumeDetection, registerThread, resumeDetectionMissed, resumeMissedText, rolloutApprovalsReviewer, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
 import { type CodexApi, DaemonCodexApi, runWaker } from '../src/waker/index.ts';
@@ -672,6 +672,21 @@ describe('Codex hooks', () => {
     const b = open();
     expect(b.liveSessions()).toHaveLength(0);
     b.close();
+  });
+
+  it('SessionEnd keeps why the session ended, for discovery to tell a restart from /new or /clear', () => {
+    const { dir, env, open, start } = setup();
+    start('th-1');
+    sessionEnd({ session_id: 'th-1', cwd: dir, reason: 'clear' }, env);
+    const b = open();
+    try {
+      expect(b.getMeta(codexEndKey('th-1'))).toBe('clear');
+      start('th-1');
+      sessionEnd({ session_id: 'th-1', cwd: dir }, env); // no reason: none kept
+      expect(b.getMeta(codexEndKey('th-1'))).toBeNull();
+    } finally {
+      b.close();
+    }
   });
 
   it("a resumed thread whose handle a live thread took gets a free one; an abandoned one gives it back (argon's review #2)", () => {

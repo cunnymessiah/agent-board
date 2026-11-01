@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import type { CodexThread } from '../adapters/codex-client.ts';
 import { type OpencodeApi, OpencodeService, readServiceInfo } from '../adapters/opencode-client.ts';
-import { Board, BoardError, type ProcInfo, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexWindows, pidAlive, procOf, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
+import { Board, BoardError, type ProcInfo, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexEndKey, codexWindows, pidAlive, procOf, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
 import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
@@ -751,7 +752,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   if (harness === 'codex' && !env.BOARD_NO_WAKER) {
     const startedAt = Date.now();
     const { DaemonCodexApi, ensureWaker } = await import('../waker/index.ts');
-    const { claimedElsewhere, discover, noteResumeDetection } = await import('./codex-session.ts');
+    const { claimedElsewhere, discover, noteResumeDetection, rolloutResumedAt } = await import('./codex-session.ts');
     const { checkWindow, recordWindow, windowClosed } = await import('../adapters/codex-window.ts');
     let attempts = 0;
     let answers = 0; // discovery attempts the daemon answered: the first two say what was loaded at our start
@@ -799,7 +800,16 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             const notes: { unrecognised: string[]; resumed?: boolean } = { unrecognised: [] };
             const claimed = (id: string) => claimedElsewhere(b, id, process.pid);
             const before = identity.sessionId;
-            const found = await discover(api, process.cwd(), startedAt, claimed, undefined, undefined, undefined, (id) => windowClosed(b, id), notes);
+            // A resume also shows as its session ending just before we started, its
+            // thread still loaded: Codex restarted straight onto it, which leaves no
+            // rollout record and starts no new guardian (the user, live, Nov 2: 0.7 s
+            // apart). Within the same window, and counted like any other candidate.
+            const resumedAt = (t: CodexThread) => {
+              const s = b.session(t.id);
+              const ended = s && s.state === 'offline' && b.getMeta(codexEndKey(t.id)) !== 'clear' ? s.updated : null;
+              return rolloutResumedAt(t.path) ?? ended;
+            };
+            const found = await discover(api, process.cwd(), startedAt, claimed, undefined, resumedAt, undefined, (id) => windowClosed(b, id), notes);
             subagent = found.subagent;
             // What was loaded here in the first seconds, before anything else could open:
             // kept even when another thread was found, which a tool call may yet show

@@ -175,6 +175,8 @@ export const LOCK_BEAT_MS = 15_000;
 
 /** Board meta recording a Codex thread's window process. */
 export const codexWindowKey = (threadId: string) => `codex-window:${threadId}`;
+/** Why a Codex thread's session last ended, as its SessionEnd hook said ("clear" for /new or /clear). */
+export const codexEndKey = (threadId: string) => `codex-end:${threadId}`;
 
 /** A Codex thread's window: its pid, when it started (to tell a reused pid), and whether it was seen gone. */
 export interface CodexWindow {

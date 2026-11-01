@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { Board, codexWindowKey, resolveRoom } from '../src/core/index.ts';
+import { Board, codexEndKey, codexWindowKey, resolveRoom } from '../src/core/index.ts';
 import * as claudeHooks from '../src/hooks/claude.ts';
 import { tempDir } from './helpers.ts';
 
@@ -461,6 +461,42 @@ describe('MCP server', () => {
       await new Promise((r) => setTimeout(r, 1500));
       expect(read((x) => x.session(owner.id))).toMatchObject({ handle: 'sol' }); // found, at its call
       expect(read((x) => x.getMeta('codex-resume-missed'))).toBeNull();
+    });
+
+    it('finds a thread Codex restarted straight onto: its session ended just before this server, with no guardian or record (the user, live, Nov 2)', async () => {
+      const { dir, owner, read } = setup();
+      const end = (reason: string) => {
+        const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+        try {
+          x.registerSession({ sessionId: owner.id, harness: 'codex', model: 'gpt-6.1-sol', cwd: process.cwd(), state: 'idle' });
+          x.setSessionState(owner.id, 'offline'); // its SessionEnd hook, a moment ago
+          x.setMeta(codexEndKey(owner.id), reason);
+        } finally {
+          x.close();
+        }
+      };
+      end('other');
+      const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([owner]) });
+      for (let i = 0; i < 50 && read((x) => x.session(owner.id))?.state !== 'idle'; i++) await new Promise((r) => setTimeout(r, 100));
+      expect(read((x) => x.session(owner.id))).toMatchObject({ handle: 'sol', state: 'idle' });
+      await closeClient(c);
+      // Ended by /new or /clear: not a resume, so it waits for the first prompt.
+      end('clear');
+      await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([owner]) });
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(read((x) => x.session(owner.id))?.state).toBe('offline');
+    });
+
+    it('fails closed when a new window opened beside the thread whose session just ended', async () => {
+      const { dir, owner, fresh, read } = setup();
+      const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+      x.registerSession({ sessionId: owner.id, harness: 'codex', model: 'gpt-6.1-sol', cwd: process.cwd(), state: 'idle' });
+      x.setSessionState(owner.id, 'offline');
+      x.close();
+      await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([owner, fresh]) });
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(read((b) => b.session(owner.id))?.state).toBe('offline');
+      expect(read((b) => b.session(fresh.id))).toBeNull();
     });
 
     it("keeps a tool call's thread when discovery answers after it", async () => {
