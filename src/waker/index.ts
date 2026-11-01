@@ -48,6 +48,12 @@ export class DaemonCodexApi implements CodexApi {
     return r.thread;
   }
 
+  /** Codex's newest helper subagent threads (guardians among them), loaded or not: see discover. */
+  async listHelpers(): Promise<CodexThread[]> {
+    const r = await (await this.conn()).request('thread/list', { limit: 20, sourceKinds: ['subAgentOther'] });
+    return r.data;
+  }
+
   async startTurn(threadId: string, text: string): Promise<string> {
     const r = await (await this.conn()).request('turn/start', { threadId, input: [{ type: 'text', text }] });
     return r.turn.id;

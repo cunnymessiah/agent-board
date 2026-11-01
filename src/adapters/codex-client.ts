@@ -239,8 +239,10 @@ export interface CodexThread {
   path?: string | null;
   /** Kept in memory only, with no rollout: Codex's own helper threads (seen with `threadSource: 'system'`). */
   ephemeral?: boolean;
-  /** Who started it: `user` for a conversation, `system` for Codex's own helper threads. */
-  threadSource?: string;
+  /** Who started it: `user` for a conversation, `system` for Codex's own helper threads, `guardian_review` for its approval reviewer. */
+  threadSource?: string | null;
+  /** How it was started: `{ subAgent: { other: 'guardian' } }` for the approval reviewer, say. */
+  source?: unknown;
 }
 
 export interface CodexTurn {

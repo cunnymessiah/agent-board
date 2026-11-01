@@ -1162,6 +1162,33 @@ describe('Codex thread discovery (MCP server startup)', () => {
     expect(await discoverThread(source([resumed, helper({ ephemeral: false, threadSource: 'user' })]), 'F:/repo', t0, undefined, undefined, resumedNow)).toBeNull();
   });
 
+  it("finds a resume from the guardian thread Codex 0.166 starts for it, as it no longer writes the rollout record (found live, Nov 1)", async () => {
+    const owner = thread(uuidAt(t0 - 11 * 86_400_000));
+    const guardian = (parent: string, at: number, tail: string, extra: Partial<CodexThread> = {}) =>
+      thread(uuidAt(at, tail), 'F:/repo', { parentThreadId: parent, model: 'codex-auto-review', status: { type: 'notLoaded' }, source: { subAgent: { other: 'guardian' } }, ...extra });
+    // As seen live: the guardian made 0.6 s before the server, and one from an earlier resume.
+    const helpers = [guardian(owner.id, t0 - 600, '7000-8000-0000000000a1'), guardian(owner.id, t0 - 31 * 60_000, '7000-8000-0000000000a2')];
+    const withHelpers = (threads: CodexThread[], list: CodexThread[]) => ({ ...source(threads), listHelpers: async () => list });
+    const closed = (id: string) => id === owner.id; // its window's session ended a moment ago, before the resume
+    expect((await discoverThread(withHelpers([owner], helpers), 'F:/repo', t0, undefined, undefined, () => null, undefined, closed))?.id).toBe(owner.id);
+    // The threadSource spelling of one read directly.
+    const direct = [guardian(owner.id, t0 - 600, '7000-8000-0000000000a3', { source: null, threadSource: 'guardian_review' })];
+    expect((await discoverThread(withHelpers([owner], direct), 'F:/repo', t0, undefined, undefined, () => null))?.id).toBe(owner.id);
+    // Only a guardian near our start counts: the earlier resume's says nothing now.
+    expect(await discoverThread(withHelpers([owner], helpers.slice(1)), 'F:/repo', t0, undefined, undefined, () => null, undefined, closed)).toBeNull();
+    // Nor does another kind of helper, or a guardian of another thread.
+    const other = thread(uuidAt(t0 - 3600_000, '7000-8000-0000000000a4'));
+    expect(await discoverThread(withHelpers([owner], [guardian(owner.id, t0 - 600, '7000-8000-0000000000a5', { source: { subAgent: { other: 'compact' } } })]), 'F:/repo', t0, undefined, undefined, () => null)).toBeNull();
+    expect(await discoverThread(withHelpers([owner], [guardian(other.id, t0 - 600, '7000-8000-0000000000a6')]), 'F:/repo', t0, undefined, undefined, () => null)).toBeNull();
+    // Two resumed at once still fail closed.
+    expect(await discoverThread(withHelpers([owner, other], [helpers[0], guardian(other.id, t0 - 900, '7000-8000-0000000000a7')]), 'F:/repo', t0, undefined, undefined, () => null)).toBeNull();
+    // A loaded guardian is no subagent with a server of its own: it doesn't make this one a subagent's.
+    expect(await discover(withHelpers([owner, helpers[0]], helpers), 'F:/repo', t0, undefined, undefined, () => null)).toEqual({ thread: owner, subagent: false });
+    // A daemon that can't list them: as before, nothing found.
+    const failing = { ...source([owner]), listHelpers: async () => Promise.reject(new Error('unknown variant subAgentOther')) };
+    expect(await discoverThread(failing, 'F:/repo', t0, undefined, undefined, () => null)).toBeNull();
+  });
+
   it('fails closed on a resume that is ambiguous, stale, or a thread left loaded after /new', async () => {
     const owner = thread(uuidAt(t0 - 24 * 3600_000));
     const other = thread(uuidAt(t0 - 3600_000, '7000-8000-000000000003'));

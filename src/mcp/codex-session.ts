@@ -5,6 +5,13 @@ import { type Board, type SessionRow, samePath } from '../core/index.ts';
 export interface ThreadSource {
   listLoaded(): Promise<string[]>;
   readThread(threadId: string): Promise<CodexThread>;
+  /** The newest of Codex's own helper subagent threads (guardians among them), loaded or not. */
+  listHelpers?(): Promise<CodexThread[]>;
+}
+
+/** Codex's approval reviewer: a subagent thread it starts for a conversation as it opens or resumes. */
+export function isGuardian(t: CodexThread): boolean {
+  return t.threadSource === 'guardian_review' || (t.source as { subAgent?: { other?: string } } | null | undefined)?.subAgent?.other === 'guardian';
 }
 
 /**
@@ -61,7 +68,8 @@ export function claimedElsewhere(board: Board, threadId: string, mcpPid: number)
  * one only when exactly one loaded, top-level, unclaimed thread is in this
  * directory and it either was created within `windowMs` before our start (a
  * fresh launch) or was resumed within `resumeWindowMs` of it (its rollout ends
- * in the resume record; see rolloutResumedAt). Anything else (two candidates, a
+ * in the resume record, see rolloutResumedAt; from Codex 0.166, its guardian
+ * thread was made then, see discover). Anything else (two candidates, a
  * thread left loaded after /new, a stale unclaimed one) returns null and
  * identity waits for hook or tool-call metadata (review #1).
  */
@@ -103,6 +111,28 @@ export async function discover(
   const candidates: { thread: CodexThread; at: number }[] = [];
   let unclaimedInDir = 0;
   let newestChild = -Infinity;
+  // Codex 0.166 no longer writes the resume record, but resuming a thread starts
+  // a guardian thread for it, a moment before this server: the one nearest our
+  // start says when its parent was resumed (found live, Nov 1). Listed once, and
+  // only if a thread needs it.
+  let guardians: Map<string, number[]> | null = null;
+  const guardianAt = async (id: string): Promise<number | null> => {
+    if (!guardians) {
+      guardians = new Map();
+      let helpers: CodexThread[] = [];
+      try {
+        helpers = (await src.listHelpers?.()) ?? [];
+      } catch {
+        // An older daemon, or none to list: the rollout record is all there is.
+      }
+      for (const g of helpers) {
+        const at = threadCreatedMs(g.id);
+        if (g.parentThreadId && at !== null && isGuardian(g)) guardians.set(g.parentThreadId, [...(guardians.get(g.parentThreadId) ?? []), at]);
+      }
+    }
+    const times = guardians.get(id) ?? [];
+    return times.length ? times.reduce((a, b) => (Math.abs(b - startedAt) < Math.abs(a - startedAt) ? b : a)) : null;
+  };
   for (const id of await src.listLoaded()) {
     if (isClaimed(id)) continue;
     const thread = await src.readThread(id);
@@ -112,6 +142,8 @@ export async function discover(
     // which kept a resume from being found (the user, live, Oct 22).
     if (thread.ephemeral || thread.threadSource === 'system') continue;
     const created = threadCreatedMs(id);
+    // A guardian gets no board server: it says nothing about whose server this is.
+    if (thread.parentThreadId && isGuardian(thread)) continue;
     if (thread.parentThreadId) {
       // Only one made before we started can be ours: a later child is another
       // server's (sol's verification of b90b06b, V1).
@@ -123,7 +155,7 @@ export async function discover(
     // not, its own window is gone (argon's review, R2).
     const closed = windowClosed(id);
     const fresh = !closed && created !== null && created <= startedAt + 5000 && startedAt - created <= windowMs;
-    const resumed = fresh ? null : resumedAt(thread);
+    const resumed = fresh ? null : (resumedAt(thread) ?? (await guardianAt(id)));
     const recent = fresh || (resumed !== null && Math.abs(resumed - startedAt) <= resumeWindowMs);
     if (!recent && closed) continue;
     unclaimedInDir++;
