@@ -790,11 +790,15 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         // After /new, /clear or a resume the thread appears only at the first
         // prompt, whose hook registers it: link to it once it is provably ours.
         const hooked = mine ? null : b.sessionJoinedFor(process.pid);
+        // A thread we had that has left the board (/forget, once its window closed)
+        // stays gone: Codex keeps it loaded, and us running, a minute after its window
+        // quits, and found again it came back by itself (the user, live, Nov 3).
+        const forgotten = !mine && !!identity.sessionId && identity.sessionId !== identity.provisionalId;
         if (hooked) {
           await adoptCodexThread(b, hooked.session_id);
           mine = b.session(hooked.session_id);
           debug('linked-hook-session', { thread: hooked.session_id });
-        } else if (!mine && attempts++ < 6) {
+        } else if (!mine && !forgotten && attempts++ < 6) {
           const api = new DaemonCodexApi();
           try {
             const notes: { unrecognised: string[]; resumed?: boolean } = { unrecognised: [] };

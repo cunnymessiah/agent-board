@@ -331,6 +331,36 @@ describe('MCP server', () => {
     }
   });
 
+  it('a thread forgotten after its window closed stays gone: its server, alive while Codex keeps the thread loaded, never finds it again (the user, live, Nov 3)', async () => {
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    b.takeLock('waker', String(process.pid)); // a live waker, so discovery's ensureWaker starts none
+    b.close();
+    const fresh = { ...thread(uuid7(), null), model: 'gpt-6.1-terra' };
+    const read = <T>(f: (x: Board) => T): T => {
+      const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+      try {
+        return f(x);
+      } finally {
+        x.close();
+      }
+    };
+    const started = Date.now();
+    await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([fresh]) });
+    for (let i = 0; i < 40 && !read((x) => x.session(fresh.id)); i++) await new Promise((r) => setTimeout(r, 100));
+    expect(read((x) => x.session(fresh.id)?.handle)).toBe('terra');
+    // Its window closed; the user forgets it, before the server's next look (5 s after its start).
+    read((x) => {
+      x.setSessionState(fresh.id, 'offline');
+      x.setMeta(codexEndKey(fresh.id), 'other'); // as its SessionEnd hook leaves
+      x.forgetHandles(['terra']);
+      expect(x.getMeta(codexEndKey(fresh.id))).toBeNull(); // nothing of it left for discovery
+    });
+    await new Promise((r) => setTimeout(r, Math.max(0, started + 6500 - Date.now())));
+    expect(read((x) => x.session(fresh.id))).toBeNull();
+    expect(read((x) => x.handles().map((h) => h.handle))).not.toContain('terra');
+  }, 15_000);
+
   it("finds its resumed thread at startup next to one of Codex's helper threads (the user, live: ctrl-c, then codex resume)", async () => {
     const dir = tempDir();
     const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));

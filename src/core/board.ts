@@ -941,6 +941,7 @@ export class Board {
     this.setWakeContext(sessionId, null); // kimi review #13
     this.setMeta(`opencode-closed:${sessionId}`, null); // nothing to bring back (sol's review of a9902a1, O3)
     this.setMeta(codexWindowKey(sessionId), null); // nor a window to watch (argon's review of 8adac31, R3)
+    this.setMeta(codexEndKey(sessionId), null); // nor an end for discovery to read
   }
 
   /**
