@@ -798,7 +798,13 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
           const api = new DaemonCodexApi();
           try {
             const notes: { unrecognised: string[]; resumed?: boolean } = { unrecognised: [] };
-            const claimed = (id: string) => claimedElsewhere(b, id, process.pid);
+            // A thread its window just left with /new or /clear is no candidate, even while
+            // it still looks new (argon's review of a26e99e..4869e8c, R1).
+            const cleared = (id: string) => {
+              const s = b.session(id);
+              return !!s && s.state === 'offline' && b.getMeta(codexEndKey(id)) === 'clear' && Math.abs(s.updated - startedAt) <= 2 * 60_000;
+            };
+            const claimed = (id: string) => claimedElsewhere(b, id, process.pid) || cleared(id);
             const before = identity.sessionId;
             // A resume also shows as its session ending just before we started, its
             // thread still loaded: Codex restarted straight onto it, which leaves no

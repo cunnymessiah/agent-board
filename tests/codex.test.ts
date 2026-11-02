@@ -684,6 +684,13 @@ describe('Codex hooks', () => {
       start('th-1');
       sessionEnd({ session_id: 'th-1', cwd: dir }, env); // no reason: none kept
       expect(b.getMeta(codexEndKey('th-1'))).toBeNull();
+      // Back on the board, by any path, the old reason goes: it would hide a later restart (argon's review of a26e99e..4869e8c, R1).
+      sessionEnd({ session_id: 'th-1', cwd: dir, reason: 'clear' }, env);
+      b.setSessionState('th-1', 'idle');
+      expect(b.getMeta(codexEndKey('th-1'))).toBeNull();
+      sessionEnd({ session_id: 'th-1', cwd: dir, reason: 'clear' }, env);
+      b.registerSession({ sessionId: 'th-1', harness: 'codex', model: 'gpt-6-astra' });
+      expect(b.getMeta(codexEndKey('th-1'))).toBeNull();
     } finally {
       b.close();
     }

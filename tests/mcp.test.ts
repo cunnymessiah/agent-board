@@ -501,6 +501,19 @@ describe('MCP server', () => {
       expect(read((b) => b.session(owner.id))).toMatchObject({ handle: 'sol', state: 'idle' });
     });
 
+    it("doesn't take a thread just left with /new or /clear, even one new enough to look fresh (argon's review of a26e99e..4869e8c, R1)", async () => {
+      const { dir, read } = setup();
+      const young = { ...thread(uuid7(), null), model: 'gpt-6.1-sol' }; // opened a moment ago, its window still open
+      const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+      x.registerSession({ sessionId: young.id, harness: 'codex', model: 'gpt-6.1-sol', cwd: process.cwd(), state: 'idle' });
+      x.setSessionState(young.id, 'offline');
+      x.setMeta(codexEndKey(young.id), 'clear');
+      x.close();
+      await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([young]) });
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(read((b) => b.session(young.id))?.state).toBe('offline');
+    });
+
     it('fails closed when a new window opened beside the thread whose session just ended', async () => {
       const { dir, owner, fresh, read } = setup();
       const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));

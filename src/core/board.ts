@@ -1278,6 +1278,7 @@ export class Board {
   }): SessionRow {
     return this.tx(() => {
       const existing = this.session(input.sessionId);
+      if ((input.state ?? 'idle') !== 'offline') this.setMeta(codexEndKey(input.sessionId), null); // back, as in setSessionState
       // Its BOARD_AGENT, once no other live session holds it: also one that gave
       // way to another window, or ran without it before (argon's review of afcd135..e642aa4, R2).
       if (existing && input.handle) this.takeHandle(input.sessionId, input.handle);
@@ -1380,6 +1381,8 @@ export class Board {
 
   setSessionState(sessionId: string, state: string): void {
     this.db.prepare('UPDATE sessions SET state = ?, updated = ? WHERE session_id = ?').run(state, this.now(), sessionId);
+    // Back: why it last ended no longer applies (argon's review of a26e99e..4869e8c, R1).
+    if (state !== 'offline') this.setMeta(codexEndKey(sessionId), null);
   }
 
   /**
