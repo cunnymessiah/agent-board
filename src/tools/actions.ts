@@ -366,10 +366,12 @@ export function clearClaimsAsUser(b: Board, handle: string, paths: string[] | nu
     const body = shown
       ? `${head}${code.slice(0, shown).join(', ')}${more(code.length - shown)}.`
       : ([`user cleared @${h}'s ${count}.`, `@${h}: ${count} cleared.`, `Claims cleared.`].find((t) => t.length <= b.targetChars) ?? 'Cleared.'.slice(0, b.targetChars));
-    const where = live || channel === 'general' || b.isMember(h, channel) ? channel : 'general';
+    // Nor in an archived one, whose unread messages reach nobody (argon's review of 729abbd..f180189, P4).
+    const archived = !!b.channel(channel)?.archived;
+    const where = live || channel === 'general' || (b.isMember(h, channel) && !archived) ? channel : 'general';
     b.system(body, where, live ? [h] : []);
     const left = held.length - gone.length;
-    const told = where !== channel ? ` The notice is in #general, as @${h} isn't in #${channel}.` : '';
+    const told = where !== channel ? ` The notice is in #general, as #${channel} ${archived ? 'is archived' : `doesn't have @${h}`}.` : '';
     return `Cleared @${h}'s claim${gone.length > 1 ? 's' : ''} on ${gone.join(', ')}.${left ? ` It still holds ${left}.` : ''}${told}`;
   });
 }

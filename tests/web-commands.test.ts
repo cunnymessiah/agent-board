@@ -614,6 +614,15 @@ describe('/claims and /unclaim', () => {
     board.setSessionState(s, 'offline');
     runCommand(board, '/unclaim @astra', 'private');
     expect(board.recent(1, 'private')[0].body).toBe("user cleared @astra's claim on `src/b.ts`.");
+    // An archived channel, viewed from a search: its unread messages reach nobody (argon's review of 729abbd..f180189, P4).
+    board.claim('astra', ['src/c.ts'], null);
+    board.setSessionState(s, 'idle');
+    board.read('astra');
+    board.archiveChannel('private');
+    board.setSessionState(s, 'offline');
+    expect(runCommand(board, '/unclaim @astra', 'private').text).toMatch(/notice is in #general/);
+    board.setSessionState(s, 'idle');
+    expect(board.read('astra').messages.map((m) => m.body)).toContain("user cleared @astra's claim on `src/c.ts`.");
   });
 
   it("F4: the notice stays within a tiny length cap, however long the handle (sol's review of 729abbd)", () => {
