@@ -627,6 +627,15 @@ describe('/claims and /unclaim', () => {
     const body = board.recent(1)[0].body;
     expect(body.length).toBeLessThanOrEqual(40);
     expect(body).not.toMatch(/1 claims/);
+    // Any cap at all, however small (sol's verification of 3b5e1fd).
+    for (const cap of [8, 7, 3, 1]) {
+      const { board: tiny } = tempBoard({ limits: { targetChars: cap, maxChars: cap } });
+      join_(tiny, 'gpt-6-astra');
+      tiny.claim('astra', ['src/a.ts'], null);
+      runCommand(tiny, '/unclaim @astra', 'general');
+      expect(tiny.recent(1)[0].body.length).toBeLessThanOrEqual(cap);
+      expect(tiny.claims()).toHaveLength(0);
+    }
   });
 
   it('board claims and board unclaim do the same from the terminal', () => {

@@ -365,7 +365,7 @@ export function clearClaimsAsUser(b: Board, handle: string, paths: string[] | nu
     const count = `${gone.length} claim${gone.length > 1 ? 's' : ''}`;
     const body = shown
       ? `${head}${code.slice(0, shown).join(', ')}${more(code.length - shown)}.`
-      : ([`user cleared @${h}'s ${count}.`, `@${h}: ${count} cleared.`, `Claims cleared.`].find((t) => t.length <= b.targetChars) ?? 'Cleared.');
+      : ([`user cleared @${h}'s ${count}.`, `@${h}: ${count} cleared.`, `Claims cleared.`].find((t) => t.length <= b.targetChars) ?? 'Cleared.'.slice(0, b.targetChars));
     const where = live || channel === 'general' || b.isMember(h, channel) ? channel : 'general';
     b.system(body, where, live ? [h] : []);
     const left = held.length - gone.length;
