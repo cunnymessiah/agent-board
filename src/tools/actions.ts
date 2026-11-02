@@ -330,6 +330,39 @@ export function roleAction(b: Board, handle: string, { action, role, handle: to,
  * The user setting (or with null clearing) an agent's role, from the CLI or the
  * web view: it applies at once, and a post from the user tells the agent, waking it.
  */
+/**
+ * The user clears an agent's claims (`/unclaim`, `board unclaim`): all of them,
+ * or those on `paths` (named as claimed or not, as a release). A board notice
+ * says so in `channel`, waking the agent when it's online so it stops editing
+ * them; an offline one finds the notice when it's back.
+ */
+export function clearClaimsAsUser(b: Board, handle: string, paths: string[], channel?: string): string {
+  return b.tx(() => {
+    const h = handle.trim().replace(/^@/, '').toLowerCase();
+    const row = b.handle(h);
+    if (row?.kind !== 'agent') {
+      throw new BoardError(row ? `@${h} isn't an agent; only agents claim files.` : `No member @${h}. Members: ${b.handles().map((x) => '@' + x.handle).join(', ')}.`);
+    }
+    const held = b.claims().filter((c) => c.handle === h);
+    const gone = b.release(h, paths.length ? paths : undefined);
+    if (!gone.length) {
+      if (!held.length) return `@${h} holds no claims.`;
+      return `@${h} holds no claims on those; it holds ${held.map((c) => c.path).join(', ')}.`;
+    }
+    const live = held.some((c) => c.live);
+    // Within the board's length cap: as many paths as fit, then a count of the rest.
+    const head = `user cleared @${h}'s claim${gone.length > 1 ? 's' : ''} on `;
+    const code = gone.map((p) => '`' + p.replace(/`/g, '') + '`');
+    const more = (n: number) => (n ? ` and ${n} more` : '');
+    let shown = 0;
+    while (shown < code.length && `${head}${code.slice(0, shown + 1).join(', ')}${more(code.length - shown - 1)}.`.length <= b.targetChars) shown++;
+    const body = shown ? `${head}${code.slice(0, shown).join(', ')}${more(code.length - shown)}.` : `user cleared @${h}'s ${gone.length} claims.`;
+    b.system(body, channel, live ? [h] : []);
+    const left = held.length - gone.length;
+    return `Cleared @${h}'s claim${gone.length > 1 ? 's' : ''} on ${gone.join(', ')}.${left ? ` It still holds ${left}.` : ''}`;
+  });
+}
+
 export function setRoleAsUser(b: Board, handle: string, role: string | null, channel?: string): string {
   return b.tx(() => {
     const h = handle.trim().replace(/^@/, '').toLowerCase();

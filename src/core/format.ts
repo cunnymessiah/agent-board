@@ -115,6 +115,20 @@ export function formatSearch(r: SearchResult, board?: Board): string {
   return lines.join('\n');
 }
 
+/**
+ * The claims, one line per holder and note: `@sol (offline: …): a, b - note (since …)`.
+ * Only `handle`'s, when given.
+ */
+export function claimLines(board: Board, handle?: string): string[] {
+  const claims = board.claims().filter((c) => !handle || c.handle === handle);
+  const groups = new Map<string, typeof claims>();
+  for (const c of claims) groups.set(`${c.handle}\n${c.note ?? ''}`, [...(groups.get(`${c.handle}\n${c.note ?? ''}`) ?? []), c]);
+  return [...groups.values()].map((g) => {
+    const { handle: h, note, live, since } = g[0];
+    return `@${h}${live ? '' : ' (offline: claiming over it takes it)'}: ${g.map((c) => c.path).join(', ')}${note ? ` - ${note}` : ''} (since ${stamp(since)})`;
+  });
+}
+
 export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
   const now = board.now();
   const lines: string[] = [];
@@ -156,16 +170,8 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     const role = roles.get(r.handle);
     lines.push(`@${r.handle}${role ? ` [${role}]` : ''}${model}: ${status}${r.kind === 'human' ? '' : `; ${r.unread} unread`}`);
   }
-  const claims = board.claims();
-  if (claims.length) {
-    lines.push('', 'Claims (ask the holder before editing these; board_claim to claim or release):');
-    const groups = new Map<string, typeof claims>();
-    for (const c of claims) groups.set(`${c.handle}\n${c.note ?? ''}`, [...(groups.get(`${c.handle}\n${c.note ?? ''}`) ?? []), c]);
-    for (const g of groups.values()) {
-      const { handle, note, live, since } = g[0];
-      lines.push(`@${handle}${live ? '' : ' (offline: claiming over it takes it)'}: ${g.map((c) => c.path).join(', ')}${note ? ` - ${note}` : ''} (since ${stamp(since)})`);
-    }
-  }
+  const claims = claimLines(board);
+  if (claims.length) lines.push('', 'Claims (ask the holder before editing these; board_claim to claim or release):', ...claims);
   for (const s of board.standby()) {
     lines.push(`${standbyName(s.harness)} open since ${ago(s.since, now)}, waiting for its first prompt (it joins the board then and gets any mentions).`);
   }

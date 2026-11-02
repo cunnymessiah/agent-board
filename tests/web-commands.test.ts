@@ -530,3 +530,69 @@ describe('/role', () => {
     expect(COMMANDS.some((c) => c.name === 'role')).toBe(true);
   });
 });
+
+describe('/claims and /unclaim', () => {
+  it("lists claims, and clears an agent's, all or some, with a notice that wakes it", () => {
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra');
+    const other = board.session(join_(board, 'claude-opus-4-8'))!.handle;
+    expect(runCommand(board, '/claims', 'general').text).toBe('Nobody holds a claim.');
+    board.claim('astra', ['src/a.ts', 'src/b.ts', 'docs/'], 'parser');
+    board.claim(other, ['src/c.ts'], null);
+    const all = runCommand(board, '/claims', 'general').text.split('\n');
+    expect(all).toHaveLength(2);
+    expect(all[0]).toMatch(/^@astra: docs\/, src\/a\.ts, src\/b\.ts - parser \(since /);
+    expect(all[1].startsWith(`@${other}: src/c.ts (since `)).toBe(true);
+    expect(runCommand(board, `/claims @${other}`, 'general').text).toBe(all[1]);
+    expect(runCommand(board, '/claims @user', 'general').text).toBe('@user holds no claims.');
+    expect(() => runCommand(board, '/claims opus', 'general')).toThrow(/Usage: \/claims/);
+    expect(() => runCommand(board, '/claims @nobody', 'general')).toThrow(/No member @nobody/);
+
+    // Some of them, named as claimed or not, with the notice in the channel being viewed.
+    runCommand(board, '/create parser', 'general');
+    expect(runCommand(board, '/unclaim @astra src/A.ts', 'parser').text).toBe("Cleared @astra's claim on src/a.ts. It still holds 2.");
+    const note = board.recent(1, 'parser')[0];
+    expect(note).toMatchObject({ author: 'board', kind: 'system', body: "user cleared @astra's claim on `src/a.ts`.", mentions: '["astra"]' });
+    expect(board.mentionsPending('astra')).toBe(1);
+    expect(board.claims().map((c) => `${c.handle}:${c.path}`)).toEqual(['astra:docs/', 'astra:src/b.ts', `${other}:src/c.ts`]);
+    expect(runCommand(board, '/unclaim @astra src/zzz.ts', 'general').text).toBe('@astra holds no claims on those; it holds docs/, src/b.ts.');
+
+    // All of them; the other agent's stay.
+    expect(runCommand(board, '/unclaim @astra', 'general').text).toBe("Cleared @astra's claims on docs/, src/b.ts.");
+    expect(board.recent(1)[0].body).toBe("user cleared @astra's claims on `docs/`, `src/b.ts`.");
+    expect(board.claims().map((c) => c.handle)).toEqual([other]);
+    expect(runCommand(board, '/unclaim @astra', 'general').text).toBe('@astra holds no claims.');
+    expect(() => runCommand(board, '/unclaim @user', 'general')).toThrow(/isn't an agent/);
+    expect(() => runCommand(board, '/unclaim @nobody', 'general')).toThrow(/No member @nobody/);
+    expect(() => runCommand(board, '/unclaim', 'general')).toThrow(/Usage: \/unclaim/);
+    expect(COMMANDS.filter((c) => c.name === 'claims' || c.name === 'unclaim')).toHaveLength(2);
+  });
+
+  it("an offline agent's claims clear without waking it, and a long list stays within the length cap", () => {
+    const { board } = tempBoard({ limits: { targetChars: 120 } });
+    const s = join_(board, 'gpt-6-astra');
+    const paths = Array.from({ length: 12 }, (_, i) => `src/module-${i}/file.ts`);
+    board.claim('astra', paths, null);
+    board.setSessionState(s, 'offline');
+    expect(runCommand(board, '/unclaim @astra', 'general').text).toMatch(/^Cleared @astra's claims on src\/module-0\/file\.ts, .*src\/module-9\/file\.ts\.$/);
+    const note = board.recent(1)[0];
+    expect(note.mentions).toBe('[]');
+    expect(board.mentionsPending('astra')).toBe(0);
+    expect(note.body.length).toBeLessThanOrEqual(120);
+    expect(note.body).toMatch(/^user cleared @astra's claims on `src\/module-0\/file\.ts`, .* and \d+ more\.$/);
+  });
+
+  it('board claims and board unclaim do the same from the terminal', () => {
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra');
+    board.claim('astra', ['src/a.ts', 'src/b.ts'], null);
+    const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, ['--no-warnings', cli, ...args], { env: { ...process.env, BOARD_ROOM_DIR: board.room.root }, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+    expect(run('claims').stdout).toMatch(/^@astra: src\/a\.ts, src\/b\.ts \(since/);
+    expect(run('unclaim', 'astra', 'src/b.ts').stdout.trim()).toBe("Cleared @astra's claim on src/b.ts. It still holds 1.");
+    expect(run('claims', 'astra').stdout).toMatch(/^@astra: src\/a\.ts \(since/);
+    expect(board.recent(1)[0]).toMatchObject({ author: 'board', body: "user cleared @astra's claim on `src/b.ts`." });
+    expect(run('unclaim').status).not.toBe(0);
+  });
+});

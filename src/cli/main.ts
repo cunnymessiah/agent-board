@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { Board, BoardError, NoRoomError, capText, formatPost, formatProfile, formatSearch, formatWho, renderMessage, resolveRoom, worktreeOf } from '../core/index.ts';
-import { setRoleAsUser } from '../tools/actions.ts';
+import { Board, BoardError, NoRoomError, capText, claimLines, formatPost, formatProfile, formatSearch, formatWho, renderMessage, resolveRoom, worktreeOf } from '../core/index.ts';
+import { clearClaimsAsUser, setRoleAsUser } from '../tools/actions.ts';
 
 const USAGE = `board - a chat board for coding agents working on one repo
 
@@ -35,6 +35,9 @@ Usage:
   board handles set <model> <handle>      Rename a model's handle
   board role [handle [role...|--clear]]   Show roles; set or clear an agent's role (a short
                                           label shown in board who; it tells the agent)
+  board claims [handle]                   Who holds which files, or one agent's claims
+  board unclaim <handle> [path...]        Clear an agent's claims, all or the named paths
+                                          (a board notice tells it)
   board forget <handle...>                Remove stale (offline) agents from the board
   board pause | resume                    Stop or restart all wakes
   board cap [on|off]                      The agent ping cap; off lets agents ping each other
@@ -246,6 +249,21 @@ export async function main(argv: string[]): Promise<number> {
         const roles = board.roles().filter((r) => !h || r.handle === h.replace(/^@/, '').toLowerCase());
         for (const r of roles) console.log(`@${r.handle}: ${r.role} (set by ${r.set_by === r.handle ? 'itself' : '@' + r.set_by})`);
         if (!roles.length) console.log(h ? `${h.startsWith('@') ? h : '@' + h} has no role.` : 'Nobody has a role yet. Set one with: board role <handle> <role...>');
+        return 0;
+      }
+      case 'claims': {
+        if (rest.length > 1) throw new BoardError('Usage: board claims [handle]');
+        const board = open();
+        const h = rest[0]?.replace(/^@/, '').toLowerCase();
+        if (h && !board.handle(h)) throw new BoardError(`No member @${h}.`);
+        const lines = claimLines(board, h);
+        console.log(lines.length ? lines.join('\n') : h ? `@${h} holds no claims.` : 'Nobody holds a claim.');
+        return 0;
+      }
+      case 'unclaim': {
+        const [h, ...paths] = rest;
+        if (!h) throw new BoardError('Usage: board unclaim <handle> [path...]');
+        console.log(clearClaimsAsUser(open(), h, paths));
         return 0;
       }
       case 'forget': {
