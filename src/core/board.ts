@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join, posix, resolve } from 'node:path';
+import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BoardError } from './errors.ts';
 import { HANDLE_RE, HandleMap, RESERVED, normalizeModel, numberedHandle } from './handles.ts';
@@ -263,59 +263,60 @@ export function claimsOverlap(a: string, b: string): boolean {
  * A claimed path (relative to the room's root) as a path in the git repo it is
  * in: the repo's shared git folder, and the path from its worktree's root. So
  * `client/src/X` and `client-sol/src/X` are one file when `client-sol/` is a
- * `git worktree` of `client/` (the user's swarm test). Read from `.git` files and
- * folders only, no git process: a `.git` folder is the repo's own, a `.git` file
- * names a linked worktree's git dir, whose `commondir` leads to the shared one.
- * A path in no worktree under the room is in the room's own repo when it has
- * one (`rootRepo`, its git common dir), as the path it is: a linked worktree of
- * it checked out inside the room matches it. Null outside any repo.
+ * `git worktree` of `client/` (the user's swarm test). The worktree is the
+ * nearest folder at or above the path with a `.git`: one in the room, the
+ * room's own checkout, or one the room sits inside, its offset in it counted
+ * (sol's review of edf522b, F3). Null outside any repo.
  */
-export function claimRepo(root: string, path: string, rootRepo: string | null = null): { repo: string; rel: string } | null {
-  const key = (dir: string) => {
-    let repo = dir;
-    try {
-      repo = realpathSync(dir);
-    } catch {
-      // As named.
-    }
-    return process.platform === 'win32' ? repo.toLowerCase() : repo;
-  };
+export function claimRepo(root: string, path: string): { repo: string; rel: string } | null {
   // The fixed part of a glob, up to its last whole folder.
   const glob = path.search(/[*?[]/);
   const fixed = glob < 0 ? path.replace(/\/$/, '') : path.slice(0, path.lastIndexOf('/', glob) + 1).replace(/\/$/, '');
-  const parts = fixed ? fixed.split('/') : [];
-  // From the deepest folder down to the room's root, exclusive: the first worktree found.
-  for (let n = parts.length; n >= 1; n--) {
-    const dir = join(root, ...parts.slice(0, n));
-    const dotGit = join(dir, '.git');
-    let common: string | null = null;
-    try {
-      const stat = statSync(dotGit);
-      if (stat.isDirectory()) common = dotGit;
-      else {
-        const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'))?.[1];
-        if (!gitdir) continue;
-        const own = isAbsolute(gitdir) ? gitdir : join(dir, gitdir);
-        const commondir = join(own, 'commondir');
-        common = existsSync(commondir) ? resolve(own, readFileSync(commondir, 'utf8').trim()) : own;
+  for (let dir = join(root, ...(fixed ? fixed.split('/') : [])); ; dir = dirname(dir)) {
+    const common = gitCommonOf(dir);
+    if (common) {
+      let repo = common;
+      try {
+        repo = realpathSync(common);
+      } catch {
+        // As named.
       }
-    } catch {
-      continue; // no .git here
+      const rel = relative(dir, join(root, path)).replace(/\\/g, '/');
+      return { repo: process.platform === 'win32' ? repo.toLowerCase() : repo, rel: rel && path.endsWith('/') ? `${rel}/` : rel };
     }
-    const rel = path.slice(parts.slice(0, n).join('/').length).replace(/^\//, '');
-    return { repo: key(common), rel };
+    if (dirname(dir) === dir) return null;
   }
-  return rootRepo ? { repo: key(rootRepo), rel: path } : null;
+}
+
+/**
+ * The shared git folder of the worktree whose root is `dir`, from its `.git`
+ * only, no git process: a `.git` folder is the repo's own; a `.git` file names
+ * a linked worktree's git dir, whose `commondir` leads to the shared one.
+ */
+function gitCommonOf(dir: string): string | null {
+  const dotGit = join(dir, '.git');
+  try {
+    if (statSync(dotGit).isDirectory()) return dotGit;
+    const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'))?.[1];
+    if (!gitdir) return null;
+    const own = isAbsolute(gitdir) ? gitdir : join(dir, gitdir);
+    const commondir = join(own, 'commondir');
+    return existsSync(commondir) ? resolve(own, readFileSync(commondir, 'utf8').trim()) : own;
+  } catch {
+    return null; // no .git here
+  }
 }
 
 /**
  * Whether two claims can name the same file: as paths in the room, or as paths
- * in the one repo two worktrees of it in the room check out (see claimRepo).
+ * in the one repo two worktrees of it in the room check out (see claimRepo). A
+ * whole checkout (`client/`, a repo path of '') holds everything in its repo
+ * (sol's review of edf522b, F1).
  */
 function claimsClash(a: string, b: string, repoOf: (p: string) => { repo: string; rel: string } | null): boolean {
   if (claimsOverlap(a, b)) return true;
   const [x, y] = [repoOf(a), repoOf(b)];
-  return !!x && !!y && x.repo === y.repo && claimsOverlap(x.rel, y.rel);
+  return !!x && !!y && x.repo === y.repo && (x.rel === '' || y.rel === '' || claimsOverlap(x.rel, y.rel));
 }
 
 /** Whether two claimed paths are the same claim, whatever their case or trailing `/`. */
@@ -1744,7 +1745,7 @@ export class Board {
       const others = this.claims().filter((c) => c.handle !== handle);
       // The same file checked out in two worktrees in the room is one claim (see claimRepo).
       const repos = new Map<string, { repo: string; rel: string } | null>();
-      const repoOf = (p: string) => (repos.has(p) ? repos.get(p)! : repos.set(p, claimRepo(this.room.root, p, this.room.gitCommonDir)).get(p)!);
+      const repoOf = (p: string) => (repos.has(p) ? repos.get(p)! : repos.set(p, claimRepo(this.room.root, p)).get(p)!);
       const clash = (a: string, b: string) => claimsClash(a, b, repoOf);
       const blocked = others.filter((c) => c.live && want.some((p) => clash(p, c.path)));
       if (blocked.length) {

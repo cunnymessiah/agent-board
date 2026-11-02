@@ -335,6 +335,42 @@ describe('claims', () => {
       expect(board.claim('argon', ['client-argon/src/main/java/World.java', 'EntityPlayerSP.java'], null)).toEqual([]);
     });
 
+    it("a whole checkout holds every file of its repo in the other worktrees, either way round (sol's review of edf522b, F1)", () => {
+      for (const [first, second] of [
+        ['client/', 'client-sol/src/X.ts'],
+        ['client-sol/src/X.ts', 'client'],
+        ['client-argon', 'client-sol/src/**'],
+      ]) {
+        const { board } = tempBoard();
+        worktrees(board.room.root);
+        join_(board, 'gpt-6.1-sol', 'codex');
+        join_(board, 'gemini-4-argon', 'pi');
+        board.claim('sol', [first], null);
+        expect(() => board.claim('argon', [second], null), `${first} then ${second}`).toThrow(/is @sol's/);
+      }
+    });
+
+    it("counts a board folder's offset inside the checkout it sits in (sol's review of edf522b, F3)", () => {
+      const repo = tempDir();
+      git(repo, 'init', '-q');
+      git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+      const area = join(repo, 'area');
+      mkdirSync(area);
+      git(repo, 'worktree', 'add', '-q', join(area, 'wt'), '-b', 'wt'); // checks out the whole repo, area/ included
+      const board = Board.open(resolveRoom(area, { BOARD_ROOM_DIR: area }));
+      try {
+        expect(claimRepo(area, 'X.ts')).toEqual({ repo: expect.any(String), rel: 'area/X.ts' });
+        expect(claimRepo(area, 'wt/area/X.ts')).toEqual(claimRepo(area, 'X.ts'));
+        join_(board, 'gpt-6.1-sol', 'codex');
+        join_(board, 'gemini-4-argon', 'pi');
+        board.claim('sol', ['X.ts'], null);
+        expect(() => board.claim('argon', ['wt/area/X.ts'], null)).toThrow(/X\.ts is @sol's/);
+        expect(board.claim('argon', ['wt/X.ts'], null)).toEqual([]); // another file: the repo's X.ts, not area/X.ts
+      } finally {
+        board.close();
+      }
+    });
+
     it("matches the room's own checkout with a worktree of it inside the room", () => {
       const dir = tempDir();
       git(dir, 'init', '-q');

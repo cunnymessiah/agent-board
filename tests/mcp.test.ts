@@ -487,6 +487,20 @@ describe('MCP server', () => {
       expect(read((x) => x.session(owner.id))?.state).toBe('offline');
     });
 
+    it("a stale rollout resume record doesn't hide the fresh session end (sol's review of ef70c77, F2)", async () => {
+      const { dir, owner, read } = setup();
+      const rollout = join(tempDir(), 'rollout.jsonl');
+      writeFileSync(rollout, JSON.stringify({ timestamp: new Date(Date.now() - 3600_000).toISOString(), type: 'event_msg', payload: { type: 'thread_settings_applied' } }) + '\n');
+      const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+      x.registerSession({ sessionId: owner.id, harness: 'codex', model: 'gpt-6.1-sol', cwd: process.cwd(), state: 'idle' });
+      x.setSessionState(owner.id, 'offline');
+      x.setMeta(codexEndKey(owner.id), 'other');
+      x.close();
+      await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([{ ...owner, path: rollout }]) });
+      for (let i = 0; i < 50 && read((b) => b.session(owner.id))?.state !== 'idle'; i++) await new Promise((r) => setTimeout(r, 100));
+      expect(read((b) => b.session(owner.id))).toMatchObject({ handle: 'sol', state: 'idle' });
+    });
+
     it('fails closed when a new window opened beside the thread whose session just ended', async () => {
       const { dir, owner, fresh, read } = setup();
       const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));

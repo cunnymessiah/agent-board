@@ -807,7 +807,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             const resumedAt = (t: CodexThread) => {
               const s = b.session(t.id);
               const ended = s && s.state === 'offline' && b.getMeta(codexEndKey(t.id)) !== 'clear' ? s.updated : null;
-              return rolloutResumedAt(t.path) ?? ended;
+              // The nearer of the two to our start: an earlier resume's record mustn't hide this one (sol's review of ef70c77, F2).
+              const signals = [rolloutResumedAt(t.path), ended].filter((x): x is number => x !== null);
+              return signals.length ? signals.reduce((a, b) => (Math.abs(b - startedAt) < Math.abs(a - startedAt) ? b : a)) : null;
             };
             const found = await discover(api, process.cwd(), startedAt, claimed, undefined, resumedAt, undefined, (id) => windowClosed(b, id), notes);
             subagent = found.subagent;
