@@ -263,7 +263,7 @@ export async function main(argv: string[]): Promise<number> {
       case 'unclaim': {
         const [h, ...paths] = rest;
         if (!h) throw new BoardError('Usage: board unclaim <handle> [path...]');
-        console.log(clearClaimsAsUser(open(), h, paths));
+        console.log(clearClaimsAsUser(open(), h, paths.length ? paths : null));
         return 0;
       }
       case 'forget': {

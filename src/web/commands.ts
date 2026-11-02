@@ -247,9 +247,12 @@ function run(board: Board, input: string, current: string): CommandResult {
     }
 
     case 'unclaim': {
-      const [who, ...paths] = words;
+      const who = words[0];
       if (!who || !/^@[a-z0-9_-]+$/i.test(who)) throw new BoardError('Usage: /unclaim @handle [path…], e.g. /unclaim @sol, or /unclaim @sol src/a.ts');
-      return { text: clearClaimsAsUser(board, who, claimPaths(paths.join(' ')), normalizeChannel(current)) };
+      // The paths as typed, not rejoined from the split words: a quoted path keeps
+      // its spaces (sol's review of 729abbd, F2). Text naming no path isn't "all" (F1).
+      const typed = input.trim().replace(/^\/\S+\s+\S+/, '').trim();
+      return { text: clearClaimsAsUser(board, who, typed ? claimPaths(typed) : null, normalizeChannel(current)) };
     }
 
     case 'forget': {

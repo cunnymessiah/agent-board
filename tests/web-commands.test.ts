@@ -8,6 +8,7 @@ import { doctorReport, setupLine } from '../src/cli/doctor.ts';
 import { CLI_ENTRY, hookRecord, initFor, installClaude, installCodex, installDsh, installOpencode, installPi, staleSetup } from '../src/cli/setup.ts';
 import { noteResumeDetection } from '../src/mcp/codex-session.ts';
 import { COMMANDS, runCommand, runSlash, shortenWritten } from '../src/web/commands.ts';
+import { clearClaimsAsUser } from '../src/tools/actions.ts';
 import { join_, tempBoard, tempDir } from './helpers.ts';
 
 describe('board post from outside a terminal (opus review, P3-6)', () => {
@@ -580,6 +581,52 @@ describe('/claims and /unclaim', () => {
     expect(board.mentionsPending('astra')).toBe(0);
     expect(note.body.length).toBeLessThanOrEqual(120);
     expect(note.body).toMatch(/^user cleared @astra's claims on `src\/module-0\/file\.ts`, .* and \d+ more\.$/);
+  });
+
+  it("F1, F2: path text that names nothing clears nothing, and quoted paths keep their spaces (sol's review of 729abbd)", () => {
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra');
+    board.claim('astra', ['src/a.ts', 'docs/My  Notes.md', 'docs/My Notes.md'], null);
+    for (const cmd of ['/unclaim @astra ""', '/unclaim @astra ,', "/unclaim @astra ''"]) {
+      expect(() => runCommand(board, cmd, 'general')).toThrow(/Name the paths to clear/);
+    }
+    expect(() => clearClaimsAsUser(board, 'astra', [''])).toThrow(/Name the paths to clear/);
+    expect(board.claims()).toHaveLength(3);
+    expect(runCommand(board, '/unclaim @astra "docs/My  Notes.md"', 'general').text).toBe("Cleared @astra's claim on docs/My  Notes.md. It still holds 2.");
+    expect(board.claims().map((c) => c.path).sort()).toEqual(['docs/My Notes.md', 'src/a.ts']);
+  });
+
+  it("F3: an offline agent outside the viewed channel finds the notice in #general (sol's review of 729abbd)", () => {
+    const { board } = tempBoard();
+    const s = join_(board, 'gpt-6-astra');
+    board.claim('astra', ['src/a.ts'], null);
+    board.read('astra');
+    runCommand(board, '/create private', 'general');
+    board.setSessionState(s, 'offline');
+    runCommand(board, '/unclaim @astra', 'private');
+    expect(board.isMember('astra', 'private')).toBe(false);
+    board.setSessionState(s, 'idle');
+    expect(board.read('astra').messages.map((m) => m.body)).toContain("user cleared @astra's claim on `src/a.ts`.");
+    // A member of the channel finds it there.
+    board.claim('astra', ['src/b.ts'], null);
+    runCommand(board, '/invite @astra', 'private');
+    board.read('astra');
+    board.setSessionState(s, 'offline');
+    runCommand(board, '/unclaim @astra', 'private');
+    expect(board.recent(1, 'private')[0].body).toBe("user cleared @astra's claim on `src/b.ts`.");
+  });
+
+  it("F4: the notice stays within a tiny length cap, however long the handle (sol's review of 729abbd)", () => {
+    const { board } = tempBoard({ limits: { targetChars: 40, maxChars: 40 } });
+    const s = join_(board, 'gpt-6-astra');
+    board.renameModelHandle('gpt-6-astra', 'a'.repeat(32));
+    const handle = board.session(s)!.handle;
+    expect(handle).toBe('a'.repeat(32));
+    board.claim(handle, ['src/a-rather-long-path/that-cannot-fit.ts'], null);
+    runCommand(board, `/unclaim @${handle}`, 'general');
+    const body = board.recent(1)[0].body;
+    expect(body.length).toBeLessThanOrEqual(40);
+    expect(body).not.toMatch(/1 claims/);
   });
 
   it('board claims and board unclaim do the same from the terminal', () => {

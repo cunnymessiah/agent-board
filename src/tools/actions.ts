@@ -334,17 +334,22 @@ export function roleAction(b: Board, handle: string, { action, role, handle: to,
  * The user clears an agent's claims (`/unclaim`, `board unclaim`): all of them,
  * or those on `paths` (named as claimed or not, as a release). A board notice
  * says so in `channel`, waking the agent when it's online so it stops editing
- * them; an offline one finds the notice when it's back.
+ * them; an offline one isn't woken, and finds the notice when it's back: in
+ * `channel` if it's a member, else in #general (sol's review of 729abbd, F3).
+ * `paths` null clears all; paths given that name nothing clear nothing (F1).
  */
-export function clearClaimsAsUser(b: Board, handle: string, paths: string[], channel?: string): string {
+export function clearClaimsAsUser(b: Board, handle: string, paths: string[] | null, channel = 'general'): string {
   return b.tx(() => {
     const h = handle.trim().replace(/^@/, '').toLowerCase();
     const row = b.handle(h);
     if (row?.kind !== 'agent') {
       throw new BoardError(row ? `@${h} isn't an agent; only agents claim files.` : `No member @${h}. Members: ${b.handles().map((x) => '@' + x.handle).join(', ')}.`);
     }
+    if (paths && !paths.map(normalizeClaim).filter(Boolean).length) {
+      throw new BoardError(`Name the paths to clear, or leave them out to clear all of @${h}'s claims. Nothing was cleared.`);
+    }
     const held = b.claims().filter((c) => c.handle === h);
-    const gone = b.release(h, paths.length ? paths : undefined);
+    const gone = b.release(h, paths ?? undefined);
     if (!gone.length) {
       if (!held.length) return `@${h} holds no claims.`;
       return `@${h} holds no claims on those; it holds ${held.map((c) => c.path).join(', ')}.`;
@@ -356,10 +361,16 @@ export function clearClaimsAsUser(b: Board, handle: string, paths: string[], cha
     const more = (n: number) => (n ? ` and ${n} more` : '');
     let shown = 0;
     while (shown < code.length && `${head}${code.slice(0, shown + 1).join(', ')}${more(code.length - shown - 1)}.`.length <= b.targetChars) shown++;
-    const body = shown ? `${head}${code.slice(0, shown).join(', ')}${more(code.length - shown)}.` : `user cleared @${h}'s ${gone.length} claims.`;
-    b.system(body, channel, live ? [h] : []);
+    // Shorter forms for a small cap, the last always within it (F4).
+    const count = `${gone.length} claim${gone.length > 1 ? 's' : ''}`;
+    const body = shown
+      ? `${head}${code.slice(0, shown).join(', ')}${more(code.length - shown)}.`
+      : ([`user cleared @${h}'s ${count}.`, `@${h}: ${count} cleared.`, `Claims cleared.`].find((t) => t.length <= b.targetChars) ?? 'Cleared.');
+    const where = live || channel === 'general' || b.isMember(h, channel) ? channel : 'general';
+    b.system(body, where, live ? [h] : []);
     const left = held.length - gone.length;
-    return `Cleared @${h}'s claim${gone.length > 1 ? 's' : ''} on ${gone.join(', ')}.${left ? ` It still holds ${left}.` : ''}`;
+    const told = where !== channel ? ` The notice is in #general, as @${h} isn't in #${channel}.` : '';
+    return `Cleared @${h}'s claim${gone.length > 1 ? 's' : ''} on ${gone.join(', ')}.${left ? ` It still holds ${left}.` : ''}${told}`;
   });
 }
 
