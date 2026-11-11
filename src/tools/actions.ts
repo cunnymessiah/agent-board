@@ -376,6 +376,32 @@ export function clearClaimsAsUser(b: Board, handle: string, paths: string[] | nu
   });
 }
 
+/**
+ * The user renames an agent by its handle (`/rename`, `board rename`): its
+ * model's handle in handles.json, as `/handles <model> <handle>` does, with its
+ * sessions, unread mentions and role moving along. A numbered handle (`opus-2`, a
+ * second session of a model) isn't its model's: renaming the model would rename
+ * the first session instead, so it is refused.
+ */
+export function renameAsUser(b: Board, handle: string, to: string): string {
+  return b.tx(() => {
+    const h = handle.trim().replace(/^@/, '').toLowerCase();
+    const want = to.trim().replace(/^@/, '');
+    const row = b.handle(h);
+    if (row?.kind !== 'agent') {
+      throw new BoardError(row ? `@${h} isn't an agent; only agents can be renamed.` : `No member @${h}. Members: ${b.handles().map((x) => '@' + x.handle).join(', ')}.`);
+    }
+    const model = Object.entries(b.handleMap.read()).find(([, x]) => x === h)?.[0];
+    if (!model) {
+      throw new BoardError(
+        `@${h} isn't a model's own handle (a second session of ${row.model ?? 'its model'} gets a numbered one), so it can't be renamed on its own. Rename the model's handle with /handles, or /forget the other session first.`,
+      );
+    }
+    const r = b.renameModelHandle(model, want);
+    return r.from === r.to ? `@${h} is already called that.` : `@${r.from} is now @${r.to} (${model} in handles.json); its sessions, unread mentions and role moved.`;
+  });
+}
+
 export function setRoleAsUser(b: Board, handle: string, role: string | null, channel?: string): string {
   return b.tx(() => {
     const h = handle.trim().replace(/^@/, '').toLowerCase();

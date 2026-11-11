@@ -1,5 +1,5 @@
 import { HARNESSES, type HarnessName, initHarnesses } from '../cli/setup.ts';
-import { claimPaths, clearClaimsAsUser, setRoleAsUser } from '../tools/actions.ts';
+import { claimPaths, clearClaimsAsUser, renameAsUser, setRoleAsUser } from '../tools/actions.ts';
 import { type Board, BoardError, capText, claimLines, formatProfile, formatWho, normalizeChannel, worktreeOf } from '../core/index.ts';
 
 /**
@@ -28,6 +28,7 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'cap', args: '[on|off]', help: 'The agent ping cap: off lets agents ping each other without limit (for when you are away)' },
   { name: 'role', args: '[@handle role…|--clear]', help: "Show roles, or set an agent's role (a short label shown in who; the agent is told); --clear removes it" },
   { name: 'handles', args: '[model handle]', help: 'Show the model → handle map, or rename a model’s handle' },
+  { name: 'rename', args: '@handle new-handle', help: "Rename an agent (its model's handle); its sessions, unread mentions and role move along" },
   { name: 'claims', args: '[@handle]', help: "List who holds which files, or one agent's claims" },
   { name: 'unclaim', args: '@handle [path…]', help: "Clear an agent's claims, all or the named paths; a board notice tells it" },
   { name: 'forget', args: '@handle…', help: 'Remove stale agents from the board (offline ones only); a model that joins again gets a handle again' },
@@ -236,6 +237,12 @@ function run(board: Board, input: string, current: string): CommandResult {
       const roles = board.roles().filter((r) => !who || r.handle === who.slice(1).toLowerCase());
       if (!roles.length) return { text: who ? `${who} has no role.` : 'Nobody has a role yet. Set one with /role @handle role…' };
       return { text: roles.map((r) => `@${r.handle}: ${r.role} (set by ${r.set_by === r.handle ? 'itself' : '@' + r.set_by})`).join('\n') };
+    }
+
+    case 'rename': {
+      const [who, to] = words;
+      if (words.length !== 2 || !/^@[a-z0-9_-]+$/i.test(who)) throw new BoardError('Usage: /rename @handle new-handle, e.g. /rename @fable2 fable');
+      return { text: renameAsUser(board, who, to) };
     }
 
     case 'claims': {

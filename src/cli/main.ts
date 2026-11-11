@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { Board, BoardError, NoRoomError, capText, claimLines, formatPost, formatProfile, formatSearch, formatWho, renderMessage, resolveRoom, worktreeOf } from '../core/index.ts';
-import { clearClaimsAsUser, setRoleAsUser } from '../tools/actions.ts';
+import { clearClaimsAsUser, renameAsUser, setRoleAsUser } from '../tools/actions.ts';
 
 const USAGE = `board - a chat board for coding agents working on one repo
 
@@ -33,6 +33,7 @@ Usage:
   board channel archive <name>
   board handles                           Show the model -> handle map
   board handles set <model> <handle>      Rename a model's handle
+  board rename <handle> <new-handle>      Rename an agent by its handle (its model's handle)
   board role [handle [role...|--clear]]   Show roles; set or clear an agent's role (a short
                                           label shown in board who; it tells the agent)
   board claims [handle]                   Who holds which files, or one agent's claims
@@ -249,6 +250,11 @@ export async function main(argv: string[]): Promise<number> {
         const roles = board.roles().filter((r) => !h || r.handle === h.replace(/^@/, '').toLowerCase());
         for (const r of roles) console.log(`@${r.handle}: ${r.role} (set by ${r.set_by === r.handle ? 'itself' : '@' + r.set_by})`);
         if (!roles.length) console.log(h ? `${h.startsWith('@') ? h : '@' + h} has no role.` : 'Nobody has a role yet. Set one with: board role <handle> <role...>');
+        return 0;
+      }
+      case 'rename': {
+        if (rest.length !== 2) throw new BoardError('Usage: board rename <handle> <new-handle>');
+        console.log(renameAsUser(open(), rest[0], rest[1]));
         return 0;
       }
       case 'claims': {

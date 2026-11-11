@@ -661,3 +661,45 @@ describe('/claims and /unclaim', () => {
     expect(run('unclaim').status).not.toBe(0);
   });
 });
+
+describe('/rename', () => {
+  it("renames an agent by its handle after an old session was forgotten, moving its session, mentions and role (the user's fable2, Nov 11)", () => {
+    const { board } = tempBoard();
+    const old = join_(board, 'claude-fable-5-1');
+    expect(board.session(old)!.handle).toBe('fable');
+    board.setSessionState(old, 'offline');
+    runCommand(board, '/forget @fable', 'general');
+    board.handleMap.set('claude-fable-5-2', 'fable2'); // as it joined while fable was still there
+    const s = join_(board, 'claude-fable-5-2');
+    expect(board.session(s)!.handle).toBe('fable2');
+    board.post({ author: 'user', body: '@fable2 waiting for you' });
+    runCommand(board, '/role @fable2 reviewer', 'general');
+
+    expect(runCommand(board, '/rename @fable2 fable', 'general').text).toBe(
+      '@fable2 is now @fable (claude-fable-5-2 in handles.json); its sessions, unread mentions and role moved.',
+    );
+    expect(board.session(s)!.handle).toBe('fable');
+    expect(board.handleMap.read()['claude-fable-5-2']).toBe('fable');
+    expect(board.unreadMentions('fable').map((m) => m.body)).toContain('@fable2 waiting for you');
+    expect(board.role('fable')?.role).toBe('reviewer');
+    expect(board.handles().map((h) => h.handle)).not.toContain('fable2');
+  });
+
+  it("refuses a taken name, a numbered handle, a non-agent and bad usage, changing nothing", () => {
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra');
+    const opus = board.session(join_(board, 'claude-opus-4-8'))!.handle;
+    const second = board.session(join_(board, 'gpt-6-astra'))!.handle; // astra-2, a second session
+    expect(second).toBe('astra-2');
+    expect(() => runCommand(board, `/rename @astra ${opus}`, 'general')).toThrow(/already taken/);
+    expect(() => runCommand(board, '/rename @astra-2 nova', 'general')).toThrow(/isn't a model's own handle/);
+    expect(() => runCommand(board, '/rename @user nova', 'general')).toThrow(/isn't an agent/);
+    expect(() => runCommand(board, '/rename @nobody nova', 'general')).toThrow(/No member @nobody/);
+    expect(() => runCommand(board, '/rename @astra Bad!', 'general')).toThrow(/not a valid handle/);
+    expect(() => runCommand(board, '/rename astra nova', 'general')).toThrow(/Usage: \/rename/);
+    expect(() => runCommand(board, '/rename @astra', 'general')).toThrow(/Usage: \/rename/);
+    expect(board.handleMap.read()['gpt-6-astra']).toBe('astra');
+    expect(runCommand(board, '/rename @astra @nova', 'general').text).toMatch(/^@astra is now @nova/);
+    expect(COMMANDS.some((c) => c.name === 'rename')).toBe(true);
+  });
+});
