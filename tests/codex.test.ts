@@ -1374,6 +1374,28 @@ describe('Codex thread discovery (MCP server startup)', () => {
     }
   });
 
+  it('a thread resumed under a new Codex daemon keeps the server that adopted it (Codex 0.167.1 restarted the daemon; the user, live, Nov 11)', () => {
+    const { open } = setup();
+    const b = open();
+    try {
+      // Last seen under the old daemon, whose pid was its harness process.
+      const old = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)']);
+      const daemon = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)']);
+      try {
+        registerThread(b, thread('th-1', b.room.root), process.pid, old.pid!);
+        b.setSessionState('th-1', 'offline');
+        const back = registerThread(b, thread('th-1', b.room.root), process.pid, daemon.pid!)!;
+        expect(back).toMatchObject({ state: 'idle', mcp_pid: process.pid, harness_pid: daemon.pid });
+        expect(b.isLive(back)).toBe(true);
+      } finally {
+        old.kill();
+        daemon.kill();
+      }
+    } finally {
+      b.close();
+    }
+  });
+
   it("a thread coming back onto its stand-in's handle keeps the stand-in's claims (sol's verification of 0b60b76)", () => {
     const { open } = setup();
     const b = open();

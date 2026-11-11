@@ -279,9 +279,13 @@ export function registerThread(board: Board, thread: CodexThread, mcpPid: number
     // handle taken meanwhile (argon's review #2).
     const back = existing.state === 'offline' || !board.isLive(existing);
     return board.tx(() => {
-      if (!board.linkedTo(existing, mcpPid)) board.linkMcp(thread.id, mcpPid);
       if (thread.model) board.setSessionModel(thread.id, thread.model);
       if (back) board.restartSession(thread.id, harnessPid ?? existing.harness_pid);
+      // Linked after the restart, which drops a link made under another harness
+      // process: a new Codex daemon (an update restarts it) made this server's own
+      // link look like another window's, so the thread came back with no server
+      // and stayed offline (the user, live, Nov 11, Codex 0.167.1).
+      if (!board.linkedTo(board.session(thread.id)!, mcpPid)) board.linkMcp(thread.id, mcpPid);
       if (existing.state === 'offline') board.setSessionState(thread.id, 'idle');
       board.settleHandle(thread.id);
       return board.session(thread.id);
