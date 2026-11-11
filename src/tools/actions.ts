@@ -397,6 +397,14 @@ export function renameAsUser(b: Board, handle: string, to: string): string {
         `@${h} isn't a model's own handle (a second session of ${row.model ?? 'its model'} gets a numbered one), so it can't be renamed on its own. Rename the model's handle with /handles, or /forget the other session first.`,
       );
     }
+    // Held by a session of another model, or one pinned to it with BOARD_AGENT: the
+    // model's rename wouldn't move that session (sol's review of 1655b14, F1).
+    const other = b.sessions().find((s) => s.handle === h && (s.pinned || (s.model && s.model !== model)));
+    if (other) {
+      throw new BoardError(
+        `@${h} is held by a session set to that name with BOARD_AGENT${other.model && other.model !== model ? ` (${other.model}, not ${model})` : ''}, so renaming ${model} wouldn't move it. Change BOARD_AGENT in its harness config instead. Nothing was changed.`,
+      );
+    }
     const r = b.renameModelHandle(model, want);
     return r.from === r.to ? `@${h} is already called that.` : `@${r.from} is now @${r.to} (${model} in handles.json); its sessions, unread mentions and role moved.`;
   });

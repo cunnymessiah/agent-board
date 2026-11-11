@@ -700,6 +700,14 @@ describe('/rename', () => {
     expect(() => runCommand(board, '/rename @astra', 'general')).toThrow(/Usage: \/rename/);
     expect(board.handleMap.read()['gpt-6-astra']).toBe('astra');
     expect(runCommand(board, '/rename @astra @nova', 'general').text).toMatch(/^@astra is now @nova/);
+
+    // A session holding another model's name through BOARD_AGENT: renaming that
+    // model would leave the session where it is (sol's review of 1655b14, F1).
+    const pinned = board.registerSession({ sessionId: 'pinned', harness: 'claude-code', model: 'claude-opus-5-5', handle: 'sol', mcpPid: process.pid, state: 'idle' });
+    expect(pinned).toMatchObject({ handle: 'sol', pinned: 1 });
+    expect(() => runCommand(board, '/rename @sol nova2', 'general')).toThrow(/BOARD_AGENT/);
+    expect(board.handleMap.read()['gpt-6.1-sol']).toBe('sol');
+    expect(board.session('pinned')!.handle).toBe('sol');
     expect(COMMANDS.some((c) => c.name === 'rename')).toBe(true);
   });
 });
