@@ -59,3 +59,38 @@ describe('schema migrations', () => {
     expect(board.claimWakes('sol', 'test').map((w) => w.message.body)).toEqual(['@sol unrelated']);
   });
 });
+
+describe('mentions of the human (fable project review, Nov 11)', () => {
+  it('are delivered as posted: nothing marks them read, so pending ones only ever piled up', () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    board.post({ author: 'astra', body: '@user done' });
+    board.system('@user a notice', 'general', ['user']);
+    const later = board.post({ author: 'astra', body: 'no mention yet' }).message;
+    board.editMessage(later.id, 'astra', 'now @user is mentioned');
+    expect(board.mentionsPending('user')).toBe(0);
+    const statuses = board.db.prepare("SELECT status FROM deliveries WHERE handle = 'user'").all() as { status: string }[];
+    expect(statuses.map((s) => s.status)).toEqual(['delivered', 'delivered', 'delivered']);
+  });
+
+  it('a board opened by this code clears the ones older code left pending, and leaves agents\' alone', () => {
+    const room = tempRoom();
+    const old = Board.open(room);
+    old.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    const { message } = old.post({ author: 'user', body: '@astra review' });
+    old.post({ author: 'astra', body: '@user reviewed' });
+    // As older code left it, at the version before this fix.
+    old.db.prepare("UPDATE deliveries SET status = 'pending' WHERE handle = 'user'").run();
+    old.setMeta('schema_version', String(MIGRATIONS.length - 1));
+    old.close();
+    const reopened = Board.open(room);
+    try {
+      expect(reopened.mentionsPending('user')).toBe(0);
+      expect(reopened.mentionsPending('astra')).toBe(1);
+      expect(reopened.claimableCount('astra')).toBe(1);
+      expect(message.id).toBeGreaterThan(0);
+    } finally {
+      reopened.close();
+    }
+  });
+});

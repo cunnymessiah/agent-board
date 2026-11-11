@@ -2080,7 +2080,16 @@ export class Board {
   private insertDelivery(messageId: number, handle: string, status: DeliveryStatus): void {
     this.db
       .prepare('INSERT OR IGNORE INTO deliveries (message_id, handle, status, updated) VALUES (?, ?, ?, ?)')
-      .run(messageId, handle, status, this.now());
+      .run(messageId, handle, this.isHuman(handle) ? 'delivered' : status, this.now());
+  }
+
+  /**
+   * The human reads in the web view or a terminal, which mark nothing read and
+   * wake nobody: a mention of them is delivered as it is posted. Left pending, they
+   * only ever piled up (fable's project review, Nov 11).
+   */
+  private isHuman(handle: string): boolean {
+    return this.handle(handle)?.kind === 'human';
   }
 
   message(id: number): MessageRow | null {
@@ -2360,6 +2369,7 @@ export class Board {
         }
         addOrigin.run(id, h, h);
         wake.run(id, h, this.now());
+        if (this.isHuman(h)) this.db.prepare("UPDATE deliveries SET status = 'delivered' WHERE message_id = ? AND handle = ?").run(id, h);
       }
       this.db
         .prepare('UPDATE messages SET body = ?, mentions = ?, edited = ?, rev = ? WHERE id = ?')

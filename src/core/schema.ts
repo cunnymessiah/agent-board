@@ -219,4 +219,11 @@ export const MIGRATIONS: string[] = [
     since       INTEGER NOT NULL
   );
   `,
+  // v18: mentions of the human are delivered as posted (see Board.insertDelivery);
+  // the ones older code left pending, which only ever piled up, are delivered now.
+  `
+  UPDATE deliveries SET status = 'delivered'
+   WHERE status IN ('pending', 'sent', 'suppressed', 'failed')
+     AND handle IN (SELECT handle FROM handles WHERE kind = 'human');
+  `,
 ];

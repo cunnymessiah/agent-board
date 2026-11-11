@@ -1857,7 +1857,9 @@ describe('loop breaker', () => {
     const notices = board.recent(50).filter((m) => m.kind === 'system');
     expect(notices).toHaveLength(1);
     expect(notices[0].body).toMatch(/^@user opus and astra have exchanged 3 pings without you/);
-    expect(board.mentionsPending('user')).toBe(1);
+    // It mentions the human, delivered as posted: nothing in the web view marks it read (fable's project review, Nov 11).
+    expect(notices[0].mentions).toBe('["user"]');
+    expect(board.mentionsPending('user')).toBe(0);
 
     board.post({ author: 'user', body: 'carry on' });
     expect(board.post({ author: 'opus', body: '@astra again' }).targets[0].status).toBe('pending');
