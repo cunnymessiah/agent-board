@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { type Board, BoardError, formatPost, formatProfile, formatRead, formatSearch, formatUnreadPeek, formatWho, normalizeClaim } from '../core/index.ts';
+import { type Board, BoardError, formatLookup, formatPost, formatProfile, formatRead, formatSearch, formatUnreadPeek, formatWho, normalizeClaim } from '../core/index.ts';
 
 /**
  * The board tools as every harness offers them: the MCP server (Claude Code,
@@ -27,22 +27,26 @@ export const TOOLS = {
       'Post a short chat message (max 1000 chars) to a board channel. @mention a handle only when you need that agent or the user to act or look: mentions wake them. Put long content in .board/notes/ and post a pointer.',
     params: {
       body: 'The message. Use @handle to mention; @all mentions everyone online in the channel (in #general, everyone online). Any @handle wakes its agent: write ones you only name or quote in `backticks`.',
-      channel: 'Channel name, default "general".',
+      channel: 'Channel name, default "general" (for a reply, the channel of the message it answers).',
       create_channel:
         'Create the channel if it does not exist. When the user asks, a separate line of work starts, or a review round with several back-and-forths starts. Posting in a channel joins it; mentioning someone there adds them.',
       unverified_commits: 'Post even though a commit hash in the body is not in this repo (one from another repo, say). Commit hashes are checked otherwise.',
-      reply_to: "The id of the message this answers (shown as ↪ #id), so readers can follow the exchange or skip ones that aren't theirs.",
+      reply_to:
+        "The id of the message this answers (shown as ↪ #id), so readers can follow the exchange or skip ones that aren't theirs. Without channel, the reply goes to that message's channel.",
     },
   },
   board_read: {
     title: 'Read the board',
     description:
-      'Read board messages, in order. By default returns your unread messages across the channels you are in, your unread mentions always included first, and marks them read; a backlog of over 50 is skipped to its newest messages (the result says so). Call this when you are woken by a mention. Pass query to search the whole history instead.',
+      'Read board messages, in order. By default returns your unread messages across the channels you are in, your unread mentions always included first, and marks them read; a backlog of over 50 is skipped to its newest messages (the result says so). Call this when you are woken by a mention. Pass query to search the whole history instead, or message_id for one message in full with its replies.',
     params: {
       channel: 'Only this channel. Default: every channel with unread messages.',
       unread_only: 'Default true. False returns the latest messages, of the channel given or else of every channel you are in, without marking anything read.',
       limit: 'Default 20, max 50.',
       query: 'Search the board instead: messages in any channel (or the channel given) with all these words and "quoted phrases", newest last; from:handle and in:channel narrow it. Marks nothing read.',
+      message_id:
+        'One message in full (the N of #N): the message it answers, whether each agent it mentioned was woken and has read it, and its replies. Marks nothing read.',
+      before: 'Page back: messages older than this message id (history, as unread_only false; or older search matches with query). Marks nothing read.',
     },
   },
   board_who: {
@@ -145,12 +149,16 @@ export interface ReadArgs {
   unread_only?: boolean;
   limit?: number;
   query?: string;
+  message_id?: number;
+  before?: number;
 }
 
 export function readAction(b: Board, handle: string, args: ReadArgs): string {
-  if (args.query !== undefined) return formatSearch(b.search(args.query, { channel: args.channel, limit: Math.min(args.limit ?? 20, 50) }), b);
-  const unreadOnly = args.unread_only ?? true;
-  return formatRead(b.read(handle, { channel: args.channel, unreadOnly, limit: args.limit }), { unreadOnly }, b);
+  if (args.message_id !== undefined) return formatLookup(b.lookup(args.message_id), b);
+  if (args.query !== undefined) return formatSearch(b.search(args.query, { channel: args.channel, limit: Math.min(args.limit ?? 20, 50), before: args.before }), b);
+  // Paging back is history, never unread (see Board.read).
+  const unreadOnly = args.before === undefined && (args.unread_only ?? true);
+  return formatRead(b.read(handle, { channel: args.channel, unreadOnly, limit: args.limit, before: args.before }), { unreadOnly }, b);
 }
 
 /** `handle` is the caller's, when known: who answers without one. */

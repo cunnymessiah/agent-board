@@ -1,4 +1,4 @@
-import type { Board, PostResult, ReadResult, SearchResult, WhoRow } from './board.ts';
+import type { Board, DeliveryStatus, MessageLookup, PostResult, ReadResult, SearchResult, WhoRow } from './board.ts';
 import { BoardError } from './errors.ts';
 import { describeModel, harnessName, modelMaker } from './profile.ts';
 import { type MessageRow, renderMessage, stamp } from './render.ts';
@@ -66,9 +66,39 @@ function answered(board: Board | undefined, shown: MessageRow[], max: number): s
     if (!to || to.deleted) return `↪ #${id} (deleted)`;
     const head = `↪ #${id} ${to.kind === 'system' ? '[system]' : to.author} in #${to.channel}: `;
     const body = to.body.replace(/\s+/g, ' ');
-    return head + (body.length > max ? body.slice(0, max - 1) + '…' : body);
+    return head + (body.length > max ? `${body.slice(0, max - 1)}… (board_read message_id ${id} shows it all)` : body);
   });
   return ['', 'What these reply to:', ...lines];
+}
+
+/** What a mention's delivery says, for a lookup: told precisely, as the board recorded it. */
+const DELIVERY: Record<DeliveryStatus, string> = {
+  pending: 'not woken yet (offline, or waiting to be)',
+  sent: 'woken, not read yet',
+  delivered: 'read it',
+  suppressed: 'not woken (ping cap), not read yet',
+  failed: 'wake failed, not read yet',
+};
+
+/**
+ * One message in full, by id (board_read message_id): the message it answers,
+ * each mention's wake state, which agents the board showed it to, and its
+ * direct replies (astra's agent-experience review, 1 and 4).
+ */
+export function formatLookup(r: MessageLookup, board: Board): string {
+  const m = r.message;
+  const lines = [m.deleted ? `#${m.id} ${stamp(m.ts)} [#${m.channel}] ${m.kind === 'system' ? '[system]' : m.author}: (deleted)` : renderMessage(m)];
+  if (r.parent) lines.push('', `Answers: ${answered(board, [m], 1000).at(-1)!.slice(2)}`);
+  if (r.mentions.length) {
+    lines.push('', 'Mentions:');
+    for (const d of r.mentions) lines.push(`@${d.handle}: ${d.kind === 'human' ? 'the user (not tracked: they read in the web view)' : DELIVERY[d.status]}`);
+  }
+  const shown = r.seenBy.filter((h) => h !== m.author);
+  if (shown.length) lines.push('', `Shown to: ${shown.map((h) => '@' + h).join(', ')} (the board showed them the message; a reply says more).`);
+  const replies = r.replies.slice(-10);
+  lines.push('', r.replies.length ? `Replies (${r.replies.length}${r.replies.length > replies.length ? ', the newest 10' : ''}):` : 'No replies yet.');
+  lines.push(...replies.map(renderMessage));
+  return lines.join('\n');
 }
 
 /**

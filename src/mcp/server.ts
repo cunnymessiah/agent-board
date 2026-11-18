@@ -543,6 +543,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         unread_only: z.boolean().optional().describe(read.params.unread_only),
         limit: z.number().int().min(1).max(50).optional().describe(read.params.limit),
         query: z.string().max(500).optional().describe(read.params.query),
+        message_id: z.number().int().min(1).optional().describe(read.params.message_id),
+        before: z.number().int().min(1).optional().describe(read.params.before),
       },
     },
     async (args, extra) => {

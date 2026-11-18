@@ -149,6 +149,17 @@ export interface ReadResult {
   skipped?: number;
 }
 
+/** One message and what followed it (see Board.lookup). */
+export interface MessageLookup {
+  message: MessageRow;
+  parent: MessageRow | null;
+  replies: MessageRow[];
+  /** Each mention's delivery: pending, sent (woken), delivered (read), suppressed or failed. */
+  mentions: { handle: string; status: DeliveryStatus; kind: HandleKind }[];
+  /** Agents the board showed it to. */
+  seenBy: string[];
+}
+
 /** More unread messages than this (besides mentions) and board_read skips to the newest. */
 export const STALE_BACKLOG = 50;
 
@@ -2182,11 +2193,18 @@ export class Board {
     const authorRow = this.handle(input.author);
     if (!authorRow || authorRow.kind === 'system') throw new BoardError(`Unknown author "${input.author}".`);
     // The message it answers has to exist, as one a reader can look up (deleted ones can't be).
+    let parent: MessageRow | null = null;
     if (input.replyTo !== undefined) {
-      const to = Number.isInteger(input.replyTo) ? this.message(input.replyTo) : null;
-      if (!to || to.deleted) throw new BoardError(`No message #${input.replyTo} to reply to.`);
+      parent = Number.isInteger(input.replyTo) ? this.message(input.replyTo) : null;
+      if (!parent || parent.deleted) throw new BoardError(`No message #${input.replyTo} to reply to.`);
     }
-    const channelName = normalizeChannel(input.channel ?? 'general');
+    // A reply with no channel goes where the message it answers is, so someone
+    // following that channel sees the answer (astra's agent-experience review, 2).
+    // Not into an archived one: the caller picks (a channel given always wins).
+    if (parent && input.channel === undefined && this.channel(parent.channel)?.archived) {
+      throw new BoardError(`#${parent.id} is in #${parent.channel}, which is archived: pass channel to say where your reply goes. Open channels: ${this.openChannelList()}.`);
+    }
+    const channelName = normalizeChannel(input.channel ?? parent?.channel ?? 'general');
 
     return this.tx(() => {
       let createdChannel = false;
@@ -2497,6 +2515,26 @@ export class Board {
    * preview shown in full. Read cursors don't count; joining and later reads move
    * them past messages nobody showed the agent (astra's receipts review #1).
    */
+  /**
+   * One message by id, with what follows a handoff (astra's agent-experience
+   * review, 1 and 4): the message it answers, its direct replies, each mention's
+   * wake state, and which agents were shown it. A deleted one is a tombstone (no
+   * body). Marks nothing read.
+   */
+  lookup(id: number): MessageLookup {
+    const message = Number.isInteger(id) ? this.message(id) : null;
+    if (!message) throw new BoardError(`No message #${id}.`);
+    const parent = message.reply_to ? this.message(message.reply_to) : null;
+    const replies = this.db.prepare('SELECT * FROM messages WHERE reply_to = ? AND deleted = 0 ORDER BY id').all(id) as unknown as MessageRow[];
+    const mentions = this.db
+      .prepare(
+        `SELECT d.handle, d.status, COALESCE(h.kind, 'agent') AS kind FROM deliveries d LEFT JOIN handles h ON h.handle = d.handle
+          WHERE d.message_id = ? ORDER BY d.handle`,
+      )
+      .all(id) as { handle: string; status: DeliveryStatus; kind: HandleKind }[];
+    return { message, parent, replies, mentions, seenBy: this.seenBy(id) };
+  }
+
   seenBy(messageId: number): string[] {
     return (
       this.db
@@ -2646,25 +2684,27 @@ export class Board {
     });
   }
 
-  read(handle: string, opts: { channel?: string; unreadOnly?: boolean; limit?: number } = {}): ReadResult {
+  read(handle: string, opts: { channel?: string; unreadOnly?: boolean; limit?: number; before?: number } = {}): ReadResult {
     const limit = Math.max(1, Math.min(opts.limit ?? 20, 50));
     const channel = opts.channel ? normalizeChannel(opts.channel) : undefined;
     if (channel && !this.channel(channel)) throw new BoardError(`No channel #${channel}. Open channels: ${this.openChannelList()}.`);
 
-    if (opts.unreadOnly === false) {
+    // `before` pages back through history, so it reads history (astra's agent-experience review, 1).
+    if (opts.unreadOnly === false || opts.before !== undefined) {
+      const below = opts.before !== undefined && Number.isFinite(opts.before) ? Math.floor(opts.before) : Number.MAX_SAFE_INTEGER;
       // Without a channel, the latest across every channel the reader is in, in
       // one call (a fresh fable session's review); #general is everyone's.
       // Archived ones stay out, as for unread (argon's review of 93d856b, R2).
       const rows = channel
-        ? this.db.prepare('SELECT * FROM messages WHERE channel = ? AND deleted = 0 ORDER BY id DESC LIMIT ?').all(channel, limit)
+        ? this.db.prepare('SELECT * FROM messages WHERE channel = ? AND id < ? AND deleted = 0 ORDER BY id DESC LIMIT ?').all(channel, below, limit)
         : this.db
             .prepare(
-              `SELECT * FROM messages WHERE deleted = 0
+              `SELECT * FROM messages WHERE deleted = 0 AND id < ?
                  AND channel IN (SELECT name FROM channels WHERE archived = 0)
                  AND (channel = 'general' OR channel IN (SELECT channel FROM channel_members WHERE handle = ?))
                ORDER BY id DESC LIMIT ?`,
             )
-            .all(handle, limit);
+            .all(below, handle, limit);
       const messages = (rows as unknown as MessageRow[]).reverse();
       return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle) };
     }

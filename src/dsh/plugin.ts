@@ -764,13 +764,16 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         unread_only: bool(read.params.unread_only),
         limit: { type: 'integer', minimum: 1, maximum: 50, description: read.params.limit },
         query: str(read.params.query),
+        message_id: { type: 'integer', minimum: 1, description: read.params.message_id },
+        before: { type: 'integer', minimum: 1, description: read.params.before },
       },
       additionalProperties: false,
     },
     output,
     async execute(args, exec) {
-      const a = check(args ?? {}, [], { channel: 'string', unread_only: 'boolean', limit: 'integer', query: 'string' });
+      const a = check(args ?? {}, [], { channel: 'string', unread_only: 'boolean', limit: 'integer', query: 'string', message_id: 'integer', before: 'integer' });
       if (typeof a.limit === 'number' && (a.limit < 1 || a.limit > 50)) throw new BoardError('limit must be between 1 and 50.');
+      for (const k of ['message_id', 'before'] as const) if (typeof a[k] === 'number' && a[k] < 1) throw new BoardError(`${k} must be a message id (1 or more).`);
       const { board, handle } = caller(exec.agent);
       return readAction(board, handle, a);
     },

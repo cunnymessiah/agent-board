@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Board, SELF_STARTED, STALE_BACKLOG, claimRepo, claimsOverlap, claudeCurrentKey, codexWindowKey, formatPost, formatRead, formatUnreadPeek, formatProfile, formatWho, normalizeClaim, renderMessage, resolveRoom, roleNote } from '../src/core/index.ts';
-import { channelAction, claimAction, claimPaths, readAction, roleAction, setRoleAsUser, whoAction } from '../src/tools/actions.ts';
+import { channelAction, claimAction, claimPaths, postAction, readAction, roleAction, setRoleAsUser, whoAction } from '../src/tools/actions.ts';
 import { searchQuery } from '../src/cli/main.ts';
 import { join_, tempBoard, tempDir } from './helpers.ts';
 
@@ -648,7 +648,7 @@ describe('catching up (a fresh fable session review, round two)', () => {
     const here = board.post({ author: 'user', body: 'ship it?' }).message;
     const gone = board.post({ author: 'user', body: 'never mind' }).message;
     board.read('opus'); // all read
-    board.post({ author: 'astra', body: 'JWT', replyTo: elsewhere.id });
+    board.post({ author: 'astra', body: 'JWT', replyTo: elsewhere.id, channel: 'general' }); // answered elsewhere, on purpose
     board.post({ author: 'astra', body: 'yes', replyTo: here.id });
     board.post({ author: 'astra', body: 'ok', replyTo: gone.id });
     board.deleteMessage(gone.id);
@@ -656,8 +656,63 @@ describe('catching up (a fresh fable session review, round two)', () => {
     expect(out).toContain(`What these reply to:\n↪ #${elsewhere.id} user in #auth: which token format?\n↪ #${here.id} user in #general: ship it?\n↪ #${gone.id} (deleted)`);
     // One shown in the same read isn't repeated.
     expect(readAction(board, 'opus', { unread_only: false })).not.toContain(`↪ #${here.id} user`);
-    board.post({ author: 'astra', body: 'and JWT again', replyTo: elsewhere.id });
+    board.post({ author: 'astra', body: 'and JWT again', replyTo: elsewhere.id, channel: 'general' });
     expect(whoAction(board, 'opus', {})).toContain(`↪ #${elsewhere.id} user in #auth: which token format?`);
+  });
+
+  it("a reply with no channel goes to the channel of the message it answers; an archived one asks where (astra's agent-experience review, 2)", () => {
+    const { board } = tempBoard();
+    join_(board, 'gpt-6-astra', 'codex');
+    board.createChannel('review', null);
+    const asked = board.post({ author: 'user', body: 'verify the fix', channel: 'review' }).message;
+    expect(board.post({ author: 'astra', body: 'Verified.', replyTo: asked.id }).message.channel).toBe('review');
+    // Through the tool too, and a channel given still wins.
+    expect(postAction(board, 'astra', { body: 'Again.', reply_to: asked.id })).toMatch(/\[#review\] astra ↪ #\d+: Again\./);
+    expect(board.post({ author: 'astra', body: 'FYI all', replyTo: asked.id, channel: 'general' }).message.channel).toBe('general');
+    board.archiveChannel('review');
+    expect(() => board.post({ author: 'astra', body: 'late', replyTo: asked.id })).toThrow(/#review, which is archived: pass channel/);
+    expect(board.post({ author: 'astra', body: 'late, here', replyTo: asked.id, channel: 'general' }).message.channel).toBe('general');
+  });
+
+  it("board_read message_id shows one message in full: what it answers, each mention's wake state, who saw it, and its replies (astra's agent-experience review, 1 and 4)", () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    join_(board, 'gpt-6-astra', 'codex');
+    const long = `please verify ${'x'.repeat(400)} and check the edge case at the end`;
+    const ask = board.post({ author: 'user', body: long }).message;
+    board.read('astra'); // the request is behind it, so a read shows only a preview of it
+    const handoff = board.post({ author: 'opus', body: '@astra @user see above', replyTo: ask.id }).message;
+    // The preview of what it answers is cut short, and says how to see all of it.
+    const unread = readAction(board, 'astra', {});
+    expect(unread).toContain(`… (board_read message_id ${ask.id} shows it all)`);
+    board.post({ author: 'astra', body: 'on it', replyTo: handoff.id });
+    const out = readAction(board, 'opus', { message_id: handoff.id });
+    expect(out.split('\n')[0]).toBe(renderMessage(board.message(handoff.id)!));
+    expect(out).toContain(`Answers: #${ask.id} user in #general: ${long}`);
+    expect(out).toContain('Mentions:\n@astra: read it\n@user: the user (not tracked: they read in the web view)');
+    expect(out).toMatch(/Shown to: @astra/);
+    expect(out).toMatch(new RegExp(`Replies \\(1\\):\\n#\\d+ .* astra ↪ #${handoff.id}: on it`));
+    // The request in full, too, and nothing was marked read by looking.
+    const asked = readAction(board, 'opus', { message_id: ask.id });
+    expect(asked).toContain('and check the edge case at the end');
+    expect(asked).toMatch(new RegExp(`Replies \\(1\\):\\n#${handoff.id} `));
+    // A mention not read yet, a deleted message, and one that never was.
+    const pending = board.post({ author: 'opus', body: '@astra one more' }).message;
+    expect(readAction(board, 'opus', { message_id: pending.id })).toContain('@astra: not woken yet (offline, or waiting to be)');
+    expect(board.unreadMentions('astra').map((m) => m.id)).toEqual([pending.id]);
+    board.deleteMessage(pending.id);
+    expect(readAction(board, 'opus', { message_id: pending.id }).split('\n')[0]).toMatch(/opus: \(deleted\)$/);
+    expect(() => readAction(board, 'opus', { message_id: 99_999 })).toThrow(/No message #99999/);
+  });
+
+  it("board_read before pages back through history, and through search matches (astra's agent-experience review, 1)", () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    const ids = Array.from({ length: 8 }, (_, i) => board.post({ author: 'user', body: `step ${i}` }).message.id);
+    const bodies = (out: string) => out.split('\n').filter((l) => l.startsWith('#')).map((l) => l.replace(/^#\d+ .*: /, ''));
+    expect(bodies(readAction(board, 'opus', { before: ids[5], limit: 3 }))).toEqual(['step 2', 'step 3', 'step 4']);
+    expect(board.unreadCount('opus')).toBe(8); // history marks nothing read
+    expect(bodies(readAction(board, 'opus', { query: 'step', before: ids[2], limit: 5 }))).toEqual(['step 0', 'step 1']);
   });
 
   it('a post can say which message it answers, shown as ↪ #id; one that no longer exists is refused', () => {

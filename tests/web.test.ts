@@ -65,7 +65,7 @@ describe('board web', () => {
     expect(general[0].mentions).toEqual(['opus']);
     expect((await get(port, '/api/messages?channel=nope')).status).toBe(404);
     // A reply carries what it answers, for a page that hasn't loaded it (another channel here).
-    board.post({ author: 'opus', body: 'answering there', replyTo: general[0].id + 1 });
+    board.post({ author: 'opus', body: 'answering there', replyTo: general[0].id + 1, channel: 'general' });
     const reply = JSON.parse((await get(port, '/api/messages?channel=general')).body).at(-1);
     expect(reply).toMatchObject({ replyTo: general[0].id + 1, reply: { author: 'opus', channel: 'auth', body: 'in auth' } });
     // With its rev, so a page's older copy of an edit doesn't win over it (argon's review of 93d856b, R1).
