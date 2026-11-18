@@ -74,7 +74,8 @@ function answered(board: Board | undefined, shown: MessageRow[], max: number): s
 /** What a mention's delivery says, for a lookup: told precisely, as the board recorded it. */
 const DELIVERY: Record<DeliveryStatus, string> = {
   pending: 'not woken yet (offline, or waiting to be)',
-  sent: 'woken, not read yet',
+  // A waker claims the wake before it dispatches it, and a failed dispatch gives it back (astra's review of 553638b, 1).
+  sent: 'woken or being woken, not read yet',
   delivered: 'read it',
   suppressed: 'not woken (ping cap), not read yet',
   failed: 'wake failed, not read yet',
@@ -89,15 +90,25 @@ export function formatLookup(r: MessageLookup, board: Board): string {
   const m = r.message;
   const lines = [m.deleted ? `#${m.id} ${stamp(m.ts)} [#${m.channel}] ${m.kind === 'system' ? '[system]' : m.author}: (deleted)` : renderMessage(m)];
   if (r.parent) lines.push('', `Answers: ${answered(board, [m], 1000).at(-1)!.slice(2)}`);
-  if (r.mentions.length) {
-    lines.push('', 'Mentions:');
-    for (const d of r.mentions) lines.push(`@${d.handle}: ${d.kind === 'human' ? 'the user (not tracked: they read in the web view)' : DELIVERY[d.status]}`);
+  const state = (d: MessageLookup['mentions'][number]) =>
+    d.kind === 'human' ? 'the user (not tracked: they read in the web view)' : d.beforeEdit ? 'read an earlier version (before the last edit)' : DELIVERY[d.status];
+  const current = r.mentions.filter((d) => d.current);
+  const removed = r.mentions.filter((d) => !d.current);
+  if (current.length) lines.push('', 'Mentions:', ...current.map((d) => `@${d.handle}: ${state(d)}`));
+  if (removed.length) lines.push('', 'No longer mentioned (an edit removed them):', ...removed.map((d) => `@${d.handle}: ${state(d)}`));
+  const shown = r.seenBy.filter((s) => s.handle !== m.author);
+  if (shown.length) {
+    const who = shown.map((s) => `@${s.handle}${s.beforeEdit ? ' (before the last edit)' : ''}`).join(', ');
+    lines.push('', `Shown to: ${who} (the board showed them the message; a reply says more).`);
   }
-  const shown = r.seenBy.filter((h) => h !== m.author);
-  if (shown.length) lines.push('', `Shown to: ${shown.map((h) => '@' + h).join(', ')} (the board showed them the message; a reply says more).`);
-  const replies = r.replies.slice(-10);
-  lines.push('', r.replies.length ? `Replies (${r.replies.length}${r.replies.length > replies.length ? ', the newest 10' : ''}):` : 'No replies yet.');
-  lines.push(...replies.map(renderMessage));
+  if (!r.replyCount) lines.push('', 'No replies yet.');
+  else if (!r.replies.length) lines.push('', `Replies (${r.replyCount}; none older than that).`);
+  else {
+    const newest = r.replies.length + r.olderReplies === r.replyCount;
+    const more = r.olderReplies ? `, older ones with board_read message_id ${m.id} before ${r.replies[0].id}` : '';
+    const which = newest ? (r.olderReplies ? `the newest ${r.replies.length} shown${more}` : '') : `${r.replies.length} shown, up to #${r.replies.at(-1)!.id}${more}`;
+    lines.push('', `Replies (${r.replyCount}${which ? `; ${which}` : ''}):`, ...r.replies.map(renderMessage));
+  }
   return lines.join('\n');
 }
 

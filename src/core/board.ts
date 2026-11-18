@@ -153,11 +153,18 @@ export interface ReadResult {
 export interface MessageLookup {
   message: MessageRow;
   parent: MessageRow | null;
+  /** A page of direct replies, oldest first; how many there are in all, and how many are older than the page. */
   replies: MessageRow[];
-  /** Each mention's delivery: pending, sent (woken), delivered (read), suppressed or failed. */
-  mentions: { handle: string; status: DeliveryStatus; kind: HandleKind }[];
-  /** Agents the board showed it to. */
-  seenBy: string[];
+  replyCount: number;
+  olderReplies: number;
+  /**
+   * Each mention's delivery: pending, sent (a wake claimed, maybe not dispatched
+   * yet), delivered (read), suppressed or failed. `current`: the message still
+   * mentions it (an edit can remove one); `beforeEdit`: read before the last edit.
+   */
+  mentions: { handle: string; status: DeliveryStatus; kind: HandleKind; current: boolean; beforeEdit: boolean }[];
+  /** Agents the board showed it to, and whether that was before its last edit. */
+  seenBy: { handle: string; beforeEdit: boolean }[];
 }
 
 /** More unread messages than this (besides mentions) and board_read skips to the newest. */
@@ -2521,18 +2528,43 @@ export class Board {
    * wake state, and which agents were shown it. A deleted one is a tombstone (no
    * body). Marks nothing read.
    */
-  lookup(id: number): MessageLookup {
+  lookup(id: number, opts: { before?: number; limit?: number } = {}): MessageLookup {
     const message = Number.isInteger(id) ? this.message(id) : null;
     if (!message) throw new BoardError(`No message #${id}.`);
     const parent = message.reply_to ? this.message(message.reply_to) : null;
-    const replies = this.db.prepare('SELECT * FROM messages WHERE reply_to = ? AND deleted = 0 ORDER BY id').all(id) as unknown as MessageRow[];
-    const mentions = this.db
+    // The newest `limit` replies older than `before`, a page at a time (astra's review of 553638b, 3).
+    const limit = Math.max(1, Math.min(opts.limit ?? 10, 50));
+    const below = opts.before !== undefined && Number.isFinite(opts.before) ? Math.floor(opts.before) : Number.MAX_SAFE_INTEGER;
+    const replies = (
+      this.db.prepare('SELECT * FROM messages WHERE reply_to = ? AND id < ? AND deleted = 0 ORDER BY id DESC LIMIT ?').all(id, below, limit) as unknown as MessageRow[]
+    ).reverse();
+    const count = (sql: string, ...args: number[]) => (this.db.prepare(sql).get(...args) as { n: number }).n;
+    const replyCount = count('SELECT COUNT(*) AS n FROM messages WHERE reply_to = ? AND deleted = 0', id);
+    const olderReplies = replies.length ? count('SELECT COUNT(*) AS n FROM messages WHERE reply_to = ? AND id < ? AND deleted = 0', id, replies[0].id) : 0;
+    // After an edit, a read or showing that came before it was of the old text, and
+    // a mention it removed is no longer the message's (astra's review of 553638b, 2).
+    // A delivery stands for its own handle, or for the ones it was moved from (a
+    // rename): current while the message still mentions one of them.
+    const now = new Set(JSON.parse(message.mentions) as string[]);
+    const rows = this.db
       .prepare(
-        `SELECT d.handle, d.status, COALESCE(h.kind, 'agent') AS kind FROM deliveries d LEFT JOIN handles h ON h.handle = d.handle
+        `SELECT d.handle, d.status, d.updated, COALESCE(h.kind, 'agent') AS kind FROM deliveries d LEFT JOIN handles h ON h.handle = d.handle
           WHERE d.message_id = ? ORDER BY d.handle`,
       )
-      .all(id) as { handle: string; status: DeliveryStatus; kind: HandleKind }[];
-    return { message, parent, replies, mentions, seenBy: this.seenBy(id) };
+      .all(id) as { handle: string; status: DeliveryStatus; updated: number; kind: HandleKind }[];
+    const origins = this.db.prepare('SELECT mentioned FROM delivery_origins WHERE message_id = ? AND handle = ?');
+    const edited = message.edited ?? null;
+    const mentions = rows.map((r) => {
+      const from = (origins.all(id, r.handle) as { mentioned: string }[]).map((o) => o.mentioned);
+      const current = now.has(r.handle) || from.some((o) => o === '*' || now.has(o));
+      return { handle: r.handle, status: r.status, kind: r.kind, current, beforeEdit: edited !== null && r.status === 'delivered' && r.updated < edited };
+    });
+    const seenBy = (
+      this.db
+        .prepare("SELECT r.handle, r.read_at FROM receipts r JOIN handles h ON h.handle = r.handle WHERE r.message_id = ? AND h.kind = 'agent' ORDER BY r.handle")
+        .all(id) as { handle: string; read_at: number }[]
+    ).map((r) => ({ handle: r.handle, beforeEdit: edited !== null && r.read_at < edited }));
+    return { message, parent, replies, replyCount, olderReplies, mentions, seenBy };
   }
 
   seenBy(messageId: number): string[] {

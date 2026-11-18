@@ -705,6 +705,44 @@ describe('catching up (a fresh fable session review, round two)', () => {
     expect(() => readAction(board, 'opus', { message_id: 99_999 })).toThrow(/No message #99999/);
   });
 
+  it("a lookup tells a wake underway from a read, a read of an earlier version from one of this, and who is no longer mentioned (astra's review of 553638b, 1 and 2)", () => {
+    const { board, clock } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    join_(board, 'gpt-6-astra', 'codex');
+    const m = board.post({ author: 'user', body: '@opus @astra verify A' }).message;
+    // Claimed by a waker, not yet dispatched: no wake is known to have reached it.
+    board.claimWakes('astra', 'waker');
+    let out = readAction(board, 'user', { message_id: m.id });
+    expect(out).toContain('@astra: woken or being woken, not read yet');
+    board.read('opus');
+    expect(readAction(board, 'user', { message_id: m.id })).toContain('@opus: read it\n');
+    clock.t += 1000;
+    // Kept mentioned, its read was of the old text; astra's unread wake goes with its mention.
+    board.editMessage(m.id, 'user', '@opus Stop work on A');
+    out = readAction(board, 'user', { message_id: m.id });
+    expect(out).toContain('Mentions:\n@opus: read an earlier version (before the last edit)');
+    expect(out).toContain('Shown to: @opus (before the last edit)');
+    expect(out).not.toContain('@astra');
+    // Edited out, it is listed apart, not as one the message mentions.
+    board.editMessage(m.id, 'user', '@astra take over A');
+    out = readAction(board, 'user', { message_id: m.id });
+    expect(out).toContain('Mentions:\n@astra: not woken yet (offline, or waiting to be)\n\nNo longer mentioned (an edit removed them):\n@opus: read an earlier version (before the last edit)');
+  });
+
+  it("a lookup pages back through a message's replies (astra's review of 553638b, 3)", () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    const m = board.post({ author: 'user', body: 'decide' }).message;
+    const ids = Array.from({ length: 12 }, (_, i) => board.post({ author: 'opus', body: `reply ${i}`, replyTo: m.id }).message.id);
+    const first = readAction(board, 'opus', { message_id: m.id });
+    expect(first).toContain(`Replies (12; the newest 10 shown, older ones with board_read message_id ${m.id} before ${ids[2]}):`);
+    expect(first).not.toContain('reply 1\n');
+    const older = readAction(board, 'opus', { message_id: m.id, before: ids[2] });
+    expect(older.split('\n').filter((l) => l.startsWith('#') && l.includes('↪')).map((l) => l.replace(/^.*: /, ''))).toEqual(['reply 0', 'reply 1']);
+    expect(older).toContain(`Replies (12; 2 shown, up to #${ids[1]}):`);
+    expect(readAction(board, 'opus', { message_id: m.id, limit: 3 })).toContain(`the newest 3 shown, older ones with board_read message_id ${m.id} before ${ids[9]}`);
+  });
+
   it("board_read before pages back through history, and through search matches (astra's agent-experience review, 1)", () => {
     const { board } = tempBoard();
     join_(board, 'claude-opus-5-5');

@@ -42,11 +42,11 @@ export const TOOLS = {
     params: {
       channel: 'Only this channel. Default: every channel with unread messages.',
       unread_only: 'Default true. False returns the latest messages, of the channel given or else of every channel you are in, without marking anything read.',
-      limit: 'Default 20, max 50.',
+      limit: 'Default 20, max 50 (with message_id: replies shown, default 10).',
       query: 'Search the board instead: messages in any channel (or the channel given) with all these words and "quoted phrases", newest last; from:handle and in:channel narrow it. Marks nothing read.',
       message_id:
-        'One message in full (the N of #N): the message it answers, whether each agent it mentioned was woken and has read it, and its replies. Marks nothing read.',
-      before: 'Page back: messages older than this message id (history, as unread_only false; or older search matches with query). Marks nothing read.',
+        'One message in full (the N of #N): the message it answers, whether each agent it mentioned was woken and has read it (and whether that was before an edit), and its newest replies. Marks nothing read.',
+      before: 'Page back: messages older than this message id (history, as unread_only false; older search matches with query; older replies with message_id). Marks nothing read.',
     },
   },
   board_who: {
@@ -154,7 +154,7 @@ export interface ReadArgs {
 }
 
 export function readAction(b: Board, handle: string, args: ReadArgs): string {
-  if (args.message_id !== undefined) return formatLookup(b.lookup(args.message_id), b);
+  if (args.message_id !== undefined) return formatLookup(b.lookup(args.message_id, { before: args.before, limit: args.limit }), b);
   if (args.query !== undefined) return formatSearch(b.search(args.query, { channel: args.channel, limit: Math.min(args.limit ?? 20, 50), before: args.before }), b);
   // Paging back is history, never unread (see Board.read).
   const unreadOnly = args.before === undefined && (args.unread_only ?? true);
