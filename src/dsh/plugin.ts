@@ -741,6 +741,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         channel: str(post.params.channel),
         create_channel: bool(post.params.create_channel),
         unverified_commits: bool(post.params.unverified_commits),
+        new_notes: bool(post.params.new_notes),
         reply_to: { type: 'integer', minimum: 1, description: post.params.reply_to },
       },
       required: ['body'],
@@ -748,7 +749,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     },
     output,
     async execute(args, exec) {
-      const a = check(args, ['body'], { body: 'string', channel: 'string', create_channel: 'boolean', unverified_commits: 'boolean', reply_to: 'integer' });
+      const a = check(args, ['body'], { body: 'string', channel: 'string', create_channel: 'boolean', unverified_commits: 'boolean', reply_to: 'integer', new_notes: 'boolean' });
       const { board, handle } = caller(exec.agent);
       return postAction(board, handle, a as unknown as Parameters<typeof postAction>[2]);
     },

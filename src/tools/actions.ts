@@ -31,6 +31,8 @@ export const TOOLS = {
       create_channel:
         'Create the channel if it does not exist. When the user asks, a separate line of work starts, or a review round with several back-and-forths starts. Posting in a channel joins it; mentioning someone there adds them.',
       unverified_commits: 'Post even though a commit hash in the body is not in this repo (one from another repo, say). Commit hashes are checked otherwise.',
+      new_notes:
+        "Post even though a .board/notes/ path in the body isn't there yet: a note you're asking someone to write. Otherwise a post that wakes someone to a note that isn't there is refused.",
       reply_to:
         "The id of the message this answers (shown as ↪ #id), so readers can follow the exchange or skip ones that aren't theirs. Without channel, the reply goes to that message's channel.",
     },
@@ -96,7 +98,7 @@ export function unreadPeek(b: Board, handle: string): string {
   const peek = b.peekUnread(handle);
   const shown = formatUnreadPeek(peek, b);
   // The claim notes it summed up count as shown, as the messages it showed in full.
-  if (shown.complete) b.markRead(handle, [...peek.latest, ...peek.claims]);
+  if (shown.complete) b.markRead(handle, peek.latest, peek.claims);
   return shown.text;
 }
 
@@ -106,6 +108,7 @@ export interface PostArgs {
   create_channel?: boolean;
   unverified_commits?: boolean;
   reply_to?: number;
+  new_notes?: boolean;
 }
 
 export function postAction(b: Board, handle: string, args: PostArgs, viaSubagent?: boolean): string {
@@ -121,7 +124,8 @@ export function postAction(b: Board, handle: string, args: PostArgs, viaSubagent
   // A note that isn't there, in a post that mentions an agent: refused, with the
   // post undone, so nobody is woken to open a file that isn't there (astra's
   // agent-experience review, 5). Mentioning nobody, it posts with a warning.
-  const missing = missingNoteNames(b, args.body);
+  // new_notes: the notes are ones the post asks someone to write (astra's review of cf74bf2, 5).
+  const missing = args.new_notes ? [] : missingNoteNames(b, args.body);
   const r = b.tx(() => {
     const r = b.post({ author: handle, body: args.body, channel: args.channel, createChannel: args.create_channel, viaSubagent, replyTo: args.reply_to });
     const asked = r.targets.filter((t) => !t.human).map((t) => '@' + t.handle);
@@ -129,12 +133,12 @@ export function postAction(b: Board, handle: string, args: PostArgs, viaSubagent
       const list = missing.map((n) => `.board/notes/${n}`).join(', ');
       throw new BoardError(
         `Not posted: ${list} ${missing.length > 1 ? "aren't" : "isn't"} in the board's notes folder, ${join(b.room.dir, 'notes')}, and this post would wake ${asked.join(', ')} to open it. ` +
-          `Write it there first (or move it from another worktree's .board/notes/), then post; or leave the path out.`,
+          `Write it there first (or move it from another worktree's .board/notes/), then post; if you're asking them to write it, pass new_notes: true.`,
       );
     }
     return r;
   });
-  return formatPost(r) + missingNotes(b, args.body) + unreadPeek(b, handle);
+  return formatPost(r) + (args.new_notes ? '' : missingNotes(b, args.body)) + unreadPeek(b, handle);
 }
 
 /**
@@ -157,9 +161,20 @@ function missingNoteNames(b: Board, body: string): string[] {
   // A * or ? is a glob or emphasis either way: nothing to check.
   // Nor a pattern (`ncp-<area>.md`, `{name}.md`): the name stops at its placeholder
   // and isn't a file (the user, live in a swarm test).
-  const names = [...body.matchAll(/\.board[\\/]notes[\\/]([^\s`'"()<>[\]{}]+)/g)]
-    .filter((m) => !/[<{[]/.test(body[m.index + m[0].length] ?? ''))
-    .map((m) => m[1].replace(/[.,;:!]+$/, ''))
+  // A path quoted whole (`…` or "…") is the whole path, spaces and all (astra's
+  // review of cf74bf2, 4); taken out, so the rest isn't read as a shorter one.
+  const quoted: string[] = [];
+  const plain = body.replace(/`([^`\n]+)`|"([^"\n]+)"/g, (all, code?: string, text?: string) => {
+    const whole = /^\S*?\.board[\\/]notes[\\/](.*\s.*)$/.exec((code ?? text ?? '').trim());
+    if (!whole) return all;
+    quoted.push(whole[1]);
+    return ' ';
+  });
+  const names = [
+    ...quoted.filter((n) => !/[<{[]/.test(n)),
+    ...[...plain.matchAll(/\.board[\\/]notes[\\/]([^\s`'"()<>[\]{}]+)/g)].filter((m) => !/[<{[]/.test(plain[m.index + m[0].length] ?? '')).map((m) => m[1]),
+  ]
+    .map((n) => n.replace(/[.,;:!]+$/, ''))
     .filter((n) => !/[*?]/.test(n))
     .map((n) => n.replace(/[_~]+$/, '').replace(/#.*$/, '').replace(/:\d+(:\d+)?$/, '').replace(/[.,;:!]+$/, ''));
   return [...new Set(names)].filter((n) => n && !existsSync(join(dir, n)));

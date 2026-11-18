@@ -519,6 +519,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         channel: z.string().optional().describe(post.params.channel),
         create_channel: z.boolean().optional().describe(post.params.create_channel),
         unverified_commits: z.boolean().optional().describe(post.params.unverified_commits),
+        new_notes: z.boolean().optional().describe(post.params.new_notes),
         reply_to: z.number().int().min(1).optional().describe(post.params.reply_to),
       },
     },

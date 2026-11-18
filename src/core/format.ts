@@ -146,7 +146,7 @@ export function formatUnreadPeek(peek: { total: number; latest: MessageRow[]; cl
  */
 export function claimSummary(claims: MessageRow[]): string {
   const parts = claims.map((m) => {
-    const said = `@${m.author}: ${m.body.replace(/\s+/g, ' ')}`;
+    const said = `#${m.id} @${m.author}: ${m.body.replace(/\s+/g, ' ')}`;
     return said.length > CLAIM_CHARS ? said.slice(0, CLAIM_CHARS - 1) + '…' : said;
   });
   const shown = parts.slice(-3);
@@ -162,6 +162,7 @@ export function formatRead(r: ReadResult, opts: { unreadOnly: boolean }, board?:
   const said = r.messages.filter((m) => m.kind !== 'claim');
   const lines = [...said.map(renderMessage), ...(claims.length ? [claimSummary(claims)] : []), ...answered(board, said, ANSWERED_CHARS)];
   const tail: string[] = [];
+  if (r.older) tail.push(`Older messages: board_read before ${r.older}.`);
   if (r.skipped) tail.push(`Skipped ${r.skipped} older unread message${r.skipped > 1 ? 's' : ''} to show the latest (marked read); board_read with unread_only false shows a channel's recent history.`);
   if (r.remainingUnread) tail.push(`${r.remainingUnread} more unread; call board_read again.`);
   if (r.mentionsPending) tail.push(`${r.mentionsPending} mention${r.mentionsPending > 1 ? 's' : ''} of you still unread.`);

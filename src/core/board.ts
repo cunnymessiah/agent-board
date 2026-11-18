@@ -147,6 +147,8 @@ export interface ReadResult {
   mentionsPending: number;
   /** Older unread messages passed over as a stale backlog (marked read without being shown). */
   skipped?: number;
+  /** History only: there are older messages; pass this as `before` for them. */
+  older?: number;
 }
 
 /** One message and what followed it (see Board.lookup). */
@@ -169,6 +171,9 @@ export interface MessageLookup {
 
 /** More unread messages than this (besides mentions) and board_read skips to the newest. */
 export const STALE_BACKLOG = 50;
+
+/** A receipt's rev for a claim note only summed up in a "Claim updates" line, not shown (see noteSummed). */
+const SUMMED = -1;
 
 export interface WakeItem {
   message: MessageRow;
@@ -2486,14 +2491,14 @@ export class Board {
    * when an agent has been shown them in full some other way (an unread peek).
    * Cursors only move forward, so a message newer than these stays unread.
    */
-  markRead(handle: string, messages: MessageRow[]): boolean {
-    if (!messages.length) return false;
+  markRead(handle: string, messages: MessageRow[], summed: MessageRow[] = []): boolean {
+    if (!messages.length && !summed.length) return false;
     return this.tx(() => {
       // Only as shown: one edited or deleted since (an edit can add a mention)
       // leaves them all unread, for board_read to show as they are now (astra's
       // project review, F2).
       const now = this.db.prepare('SELECT rev, deleted FROM messages WHERE id = ?');
-      for (const m of messages) {
+      for (const m of [...messages, ...summed]) {
         const cur = now.get(m.id) as { rev: number | null; deleted: number } | undefined;
         if (!cur || cur.deleted || (cur.rev ?? 0) !== (m.rev ?? 0)) return false;
       }
@@ -2502,7 +2507,8 @@ export class Board {
       );
       for (const m of messages) delivered.run(this.now(), m.id, handle);
       this.noteReceipts(handle, messages);
-      this.advanceOver(handle, messages);
+      this.noteSummed(handle, summed);
+      this.advanceOver(handle, [...messages, ...summed]);
       return true;
     });
   }
@@ -2535,6 +2541,16 @@ export class Board {
       'INSERT INTO receipts (message_id, handle, read_at, rev) VALUES (?, ?, ?, ?) ON CONFLICT(message_id, handle) DO UPDATE SET rev = excluded.rev',
     );
     for (const m of messages) add.run(m.id, handle, this.now(), m.rev ?? 0);
+  }
+
+  /**
+   * Marks claim notes read as summed up in a "Claim updates" line, not shown: a
+   * receipt with rev SUMMED, which seenBy and lookups pass over (astra's review of
+   * 29f1a56, 3). One that was shown keeps its receipt.
+   */
+  private noteSummed(handle: string, claims: MessageRow[]): void {
+    const add = this.db.prepare('INSERT OR IGNORE INTO receipts (message_id, handle, read_at, rev) VALUES (?, ?, ?, ?)');
+    for (const m of claims) add.run(m.id, handle, this.now(), SUMMED);
   }
 
   /**
@@ -2577,7 +2593,7 @@ export class Board {
     // Every receipt, a renamed handle's too: a delivery that stayed under the old
     // name is judged by its own (astra's verification of 91147a6, 1). Shown to: agents on the roster.
     const all = this.db
-      .prepare("SELECT r.handle, r.read_at, r.rev, COALESCE(h.kind, 'agent') AS kind, h.handle IS NOT NULL AS listed FROM receipts r LEFT JOIN handles h ON h.handle = r.handle WHERE r.message_id = ? ORDER BY r.handle")
+      .prepare(`SELECT r.handle, r.read_at, r.rev, COALESCE(h.kind, 'agent') AS kind, h.handle IS NOT NULL AS listed FROM receipts r LEFT JOIN handles h ON h.handle = r.handle WHERE r.message_id = ? AND (r.rev IS NULL OR r.rev <> ${SUMMED}) ORDER BY r.handle`)
       .all(id) as { handle: string; read_at: number; rev: number | null; kind: HandleKind; listed: number }[];
     const receipts = new Map(all.map((r) => [r.handle, r]));
     // Shown before the last edit: by the version it was shown, which orders a read and
@@ -2600,7 +2616,7 @@ export class Board {
   seenBy(messageId: number): string[] {
     return (
       this.db
-        .prepare("SELECT r.handle FROM receipts r JOIN handles h ON h.handle = r.handle WHERE r.message_id = ? AND h.kind = 'agent' ORDER BY r.handle")
+        .prepare(`SELECT r.handle FROM receipts r JOIN handles h ON h.handle = r.handle WHERE r.message_id = ? AND h.kind = 'agent' AND (r.rev IS NULL OR r.rev <> ${SUMMED}) ORDER BY r.handle`)
         .all(messageId) as { handle: string }[]
     ).map((r) => r.handle);
   }
@@ -2757,18 +2773,23 @@ export class Board {
       // Without a channel, the latest across every channel the reader is in, in
       // one call (a fresh fable session's review); #general is everyone's.
       // Archived ones stay out, as for unread (argon's review of 93d856b, R2).
-      const rows = channel
-        ? this.db.prepare('SELECT * FROM messages WHERE channel = ? AND id < ? AND deleted = 0 ORDER BY id DESC LIMIT ?').all(channel, below, limit)
-        : this.db
-            .prepare(
-              `SELECT * FROM messages WHERE deleted = 0 AND id < ?
-                 AND channel IN (SELECT name FROM channels WHERE archived = 0)
-                 AND (channel = 'general' OR channel IN (SELECT channel FROM channel_members WHERE handle = ?))
-               ORDER BY id DESC LIMIT ?`,
-            )
-            .all(below, handle, limit);
-      const messages = (rows as unknown as MessageRow[]).reverse();
-      return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle) };
+      // Claim notes left out, so a page is conversation; one over the limit tells
+      // whether there's an older page, named by its cursor (astra's review of 29f1a56, 2).
+      const rows = (
+        channel
+          ? this.db.prepare("SELECT * FROM messages WHERE channel = ? AND id < ? AND deleted = 0 AND kind <> 'claim' ORDER BY id DESC LIMIT ?").all(channel, below, limit + 1)
+          : this.db
+              .prepare(
+                `SELECT * FROM messages WHERE deleted = 0 AND id < ? AND kind <> 'claim'
+                   AND channel IN (SELECT name FROM channels WHERE archived = 0)
+                   AND (channel = 'general' OR channel IN (SELECT channel FROM channel_members WHERE handle = ?))
+                 ORDER BY id DESC LIMIT ?`,
+              )
+              .all(below, handle, limit + 1)
+      ) as unknown as MessageRow[];
+      const messages = rows.slice(0, limit).reverse();
+      const older = rows.length > limit ? messages[0].id : undefined;
+      return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle), older };
     }
 
     return this.tx(() => {
@@ -2779,7 +2800,11 @@ export class Board {
       // Mentions first, wherever they are: a woken agent sees what woke it
       // rather than the oldest of a backlog (a fresh fable session's review).
       const mentions = this.db.prepare(`SELECT m.* ${where} AND ${mention} ORDER BY m.id LIMIT $limit`).all({ ...params, $limit: limit }) as unknown as MessageRow[];
-      const rest = `${where} AND NOT ${mention}`;
+      // Claim notes don't count toward the limit or a stale backlog: a burst of them
+      // mustn't push a message past the read (astra's review of 29f1a56, 1). They are
+      // all summed up, and marked read as summed up, not shown (3).
+      const rest = `${where} AND NOT ${mention} AND m.kind <> 'claim'`;
+      const claims = this.db.prepare(`SELECT m.* ${where} AND m.kind = 'claim' AND NOT ${mention} ORDER BY m.id`).all(params) as unknown as MessageRow[];
       const room = limit - mentions.length;
       const backlog = room > 0 ? (this.db.prepare(`SELECT COUNT(*) AS n ${rest}`).get(params) as { n: number }).n : 0;
       // A backlog too long to page through (a handle back after days away) is
@@ -2804,14 +2829,15 @@ export class Board {
       );
       for (const m of messages) markDelivered.run(this.now(), m.id, handle);
       this.noteReceipts(handle, messages);
+      this.noteSummed(handle, claims);
       const advance = this.db.prepare(
         `INSERT INTO cursors (handle, channel, last_read_id) VALUES (?, ?, ?)
          ON CONFLICT(handle, channel) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`,
       );
       for (const r of skipTo) advance.run(handle, r.channel, r.id);
-      this.advanceOver(handle, messages);
+      this.advanceOver(handle, [...messages, ...claims]);
 
-      return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle), skipped };
+      return { messages: [...messages, ...claims].sort((a, b) => a.id - b.id), remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle), skipped };
     });
   }
 

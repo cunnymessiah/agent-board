@@ -138,6 +138,14 @@ describe('resolveRoom', () => {
       expect(() => postAction(board, 'user', { body: '@astra see .board/notes/fix.md and .board/notes/gone.md' })).toThrow(/\.board\/notes\/gone\.md isn't/);
       // Mentioning only the user, it posts with the warning, as before.
       expect(postAction(board, 'astra', { body: '@user planning .board/notes/plan.md' })).toContain(': .board/notes/plan.md.');
+      // A quoted path is the whole path, spaces and all (astra's review of cf74bf2, 4).
+      writeFileSync(join(room.dir, 'notes', 'Review Summary.md'), 'summary');
+      expect(postAction(board, 'user', { body: '@astra see `.board/notes/Review Summary.md` please' })).toMatch(/Will wake: @astra/);
+      expect(postAction(board, 'user', { body: '@astra and ".board/notes/Review Summary.md" too' })).toMatch(/Will wake: @astra/);
+      expect(() => postAction(board, 'user', { body: '@astra see `.board/notes/Other Summary.md`' })).toThrow(/\.board\/notes\/Other Summary\.md isn't/);
+      // Asking for a note to be written: new_notes says it isn't there yet on purpose (5).
+      expect(() => postAction(board, 'user', { body: '@astra write findings to .board/notes/new-review.md' })).toThrow(/pass new_notes/);
+      expect(postAction(board, 'user', { body: '@astra write findings to .board/notes/new-review.md', new_notes: true })).toMatch(/Will wake: @astra/);
     } finally {
       board.close();
     }

@@ -803,7 +803,9 @@ describe('catching up (a fresh fable session review, round two)', () => {
     // The preview attached to a tool result shows the verdict, not two claim notes and "1 more".
     const peek = whoAction(board, 'opus', {});
     expect(peek).toContain(`New since your last read (3):\n#${verdict.id} `);
-    expect(peek).toContain('Claim updates (2): @astra: Claiming `.board/notes/review.md` for verify the review fixes.; @astra: Done with `.board/notes/review.md`. (board_who lists who holds what).');
+    expect(peek).toContain(
+      `Claim updates (2): #${verdict.id - 1} @astra: Claiming \`.board/notes/review.md\` for verify the review fixes.; #${verdict.id + 1} @astra: Done with \`.board/notes/review.md\`. (board_who lists who holds what).`,
+    );
     expect(peek).not.toMatch(/more; call board_read/);
     expect(board.unreadCount('opus')).toBe(0); // all of it shown, claims summed up: read
 
@@ -812,7 +814,7 @@ describe('catching up (a fresh fable session review, round two)', () => {
     board.post({ author: 'astra', body: 'Starting on a.ts' });
     const out = readAction(board, 'opus', {});
     expect(out.split('\n').filter((l) => l.startsWith('#')).map((l) => l.replace(/^#\d+ .*: /, ''))).toEqual(['Starting on a.ts']);
-    expect(out).toContain('Claim updates (1): @astra: Claiming `src/a.ts`.');
+    expect(out).toMatch(/Claim updates \(1\): #\d+ @astra: Claiming `src\/a\.ts`\./);
     // Search: the verdict, not the notes about the file it names.
     const found = readAction(board, 'opus', { query: 'review' });
     expect(found.split('\n').filter((l) => l.startsWith('#'))).toHaveLength(1);
@@ -820,6 +822,43 @@ describe('catching up (a fresh fable session review, round two)', () => {
     // Many claims are cut to the newest three.
     for (let i = 0; i < 5; i++) claimAction(board, 'astra', { action: 'claim', paths: `src/f${i}.ts` });
     expect(readAction(board, 'opus', {})).toMatch(/^Claim updates \(5\): .*f2\.ts.*f3\.ts.*f4\.ts.*; and 2 more \(board_who/);
+  });
+
+  it("a burst of claim notes neither skips an unread verdict nor counts as shown; history leaves them out and names the next page (astra's review of 29f1a56, 1-3)", () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    join_(board, 'gpt-6-astra', 'codex');
+    board.read('opus');
+    // 1: 52 claim notes, a verdict, 22 more: the verdict is read, not skipped as backlog.
+    const burst = (n: number, from: number) => {
+      for (let i = 0; i < n; i++) claimAction(board, 'astra', { action: 'claim', paths: `src/b${from + i}.ts` });
+    };
+    burst(52, 0);
+    const verdict = board.post({ author: 'astra', body: 'Verdict: ship it.' }).message;
+    burst(22, 52);
+    const out = readAction(board, 'opus', {});
+    expect(out).toContain(`#${verdict.id} `);
+    expect(out).toContain('Claim updates (74):');
+    expect(out).not.toMatch(/Skipped/);
+    expect(board.unreadCount('opus')).toBe(0);
+    // 3: a claim note only counted isn't "shown"; the verdict is.
+    const counted = board.recent(200).find((m) => m.kind === 'claim')!;
+    expect(board.seenBy(counted.id)).not.toContain('opus');
+    expect(board.seenBy(verdict.id)).toContain('opus');
+    expect(readAction(board, 'user', { message_id: counted.id })).not.toMatch(/Shown to: .*@opus/);
+    // The summary names the notes it shows, so one can be looked up.
+    expect(out).toMatch(/Claim updates \(74\): #\d+ @astra: Claiming/);
+    // 2: history leaves claim notes out, and a full page says where the next one starts.
+    const page = readAction(board, 'opus', { unread_only: false, limit: 5 });
+    expect(page).not.toContain('Claim updates');
+    expect(page).toContain(`#${verdict.id} `);
+    const earlier = board.post({ author: 'user', body: 'decision: use JWT' }).message;
+    for (let i = 0; i < 4; i++) board.post({ author: 'user', body: `chat ${i}` });
+    const full = readAction(board, 'opus', { unread_only: false, limit: 4 });
+    const oldest = Number(/^#(\d+)/m.exec(full)![1]);
+    expect(full).toContain(`Older messages: board_read before ${oldest}.`);
+    expect(readAction(board, 'opus', { before: oldest, limit: 4 })).toContain('decision: use JWT');
+    expect(earlier.id).toBeLessThan(oldest);
   });
 
   it("board_read before pages back through history, and through search matches (astra's agent-experience review, 1)", () => {
