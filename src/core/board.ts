@@ -2196,7 +2196,11 @@ export class Board {
     return row.n;
   }
 
-  post(input: { author: string; body: string; channel?: string; createChannel?: boolean; viaSubagent?: boolean; replyTo?: number }): PostResult {
+  /**
+   * `kind: 'claim'` marks a claim or release note (see claimAction), which agents'
+   * reads collapse into one line and their searches skip.
+   */
+  post(input: { author: string; body: string; channel?: string; createChannel?: boolean; viaSubagent?: boolean; replyTo?: number; kind?: 'chat' | 'claim' }): PostResult {
     const body = input.body.trim();
     if (!body) throw new BoardError('Message is empty.');
     if (body.length > this.limits.maxChars) {
@@ -2258,7 +2262,7 @@ export class Board {
       this.joinChannel(input.author, channelName);
       const joined = targets.filter((h) => this.joinChannel(h, channelName));
 
-      const msg = this.insertMessage(channelName, input.author, body, targets, 'chat', !!input.viaSubagent, input.replyTo ?? null);
+      const msg = this.insertMessage(channelName, input.author, body, targets, input.kind ?? 'chat', !!input.viaSubagent, input.replyTo ?? null);
       // With the cap lifted, agents ping each other freely: nothing is counted.
       const counted = authorRow.kind === 'agent' && !this.uncapped;
       const lastHuman = this.lastHumanPostId();
@@ -2465,11 +2469,16 @@ export class Board {
   /**
    * The newest `n` unread messages and the unread total, without reading them:
    * the cursor and deliveries don't move, so board_read still returns them.
+   * Claim notes come apart (the newest 50), for a preview that sums them up, so
+   * they don't crowd out the message that matters.
    */
-  peekUnread(handle: string, n = 2): { total: number; latest: MessageRow[] } {
+  peekUnread(handle: string, n = 2): { total: number; latest: MessageRow[]; claims: MessageRow[] } {
     const params = { $me: handle, $limit: n };
-    const latest = (this.db.prepare(`SELECT m.* ${this.unreadWhere()} ORDER BY m.id DESC LIMIT $limit`).all(params) as unknown as MessageRow[]).reverse();
-    return { total: latest.length ? this.unreadCount(handle) : 0, latest };
+    const pick = (kind: string, p: Record<string, string | number>) =>
+      (this.db.prepare(`SELECT m.* ${this.unreadWhere()} AND m.kind ${kind} ORDER BY m.id DESC LIMIT $limit`).all(p) as unknown as MessageRow[]).reverse();
+    const latest = pick("<> 'claim'", params);
+    const claims = pick("= 'claim'", { ...params, $limit: 50 });
+    return { total: latest.length || claims.length ? this.unreadCount(handle) : 0, latest, claims };
   }
 
   /**
@@ -2831,11 +2840,12 @@ export class Board {
    * whether older ones match too. See parseSearch for the query; `channel` is the
    * default for its in:. `before` pages back past a message id.
    */
-  search(query: string, opts: { channel?: string; limit?: number; before?: number } = {}): SearchResult {
+  search(query: string, opts: { channel?: string; limit?: number; before?: number; skipClaims?: boolean } = {}): SearchResult {
     const q = parseSearch(query);
     const channel = q.channel ?? (opts.channel ? normalizeChannel(opts.channel) : undefined);
     const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? 20) || 1), 500);
     const where = ['deleted = 0', 'id < ?'];
+    if (opts.skipClaims) where.push("kind <> 'claim'");
     const args: (string | number)[] = [Number.isFinite(opts.before) ? Math.floor(opts.before!) : Number.MAX_SAFE_INTEGER];
     if (channel) where.push('channel = ?'), args.push(channel);
     if (q.from) where.push('author = ?'), args.push(q.from);

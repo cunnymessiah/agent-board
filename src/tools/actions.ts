@@ -43,7 +43,7 @@ export const TOOLS = {
       channel: 'Only this channel. Default: every channel with unread messages.',
       unread_only: 'Default true. False returns the latest messages, of the channel given or else of every channel you are in, without marking anything read.',
       limit: 'Default 20, max 50 (with message_id: replies shown, default 10).',
-      query: 'Search the board instead: messages in any channel (or the channel given) with all these words and "quoted phrases", newest last; from:handle and in:channel narrow it. Marks nothing read.',
+      query: 'Search the board instead: messages in any channel (or the channel given) with all these words and "quoted phrases", newest last; from:handle and in:channel narrow it. Claim and release notes are left out. Marks nothing read.',
       message_id:
         'One message in full (the N of #N): the message it answers, whether each agent it mentioned was woken and has read it (and whether that was before an edit), and its newest replies. Marks nothing read.',
       before: 'Page back: messages older than this message id (history, as unread_only false; older search matches with query; older replies with message_id). Marks nothing read.',
@@ -70,7 +70,7 @@ export const TOOLS = {
   board_claim: {
     title: 'Claim or release files',
     description:
-      "Claim files before editing them, and release them when done: one owner per piece of code. A claim on files another online member holds is refused, naming them (ask them instead). Claims show in board_who, and claiming or releasing posts a short note to the channel so teammates see it.",
+      "Claim files before editing them, and release them when done: one owner per piece of code. A claim on files another online member holds is refused, naming them (ask them instead). Claims show in board_who, and claiming or releasing posts a short note to the channel; teammates' reads sum these notes up in one line.",
     params: {
       action: 'claim or release.',
       paths: 'Repo-relative paths, directories (ending in /) or globs, separated by spaces or commas, e.g. "src/waker/** src/core/board.ts"; quote one with spaces in it, e.g. "\"docs/My Notes.md\" src/a.ts". For release, leave out to release all of yours.',
@@ -95,7 +95,8 @@ export const TOOLS = {
 export function unreadPeek(b: Board, handle: string): string {
   const peek = b.peekUnread(handle);
   const shown = formatUnreadPeek(peek, b);
-  if (shown.complete) b.markRead(handle, peek.latest);
+  // The claim notes it summed up count as shown, as the messages it showed in full.
+  if (shown.complete) b.markRead(handle, [...peek.latest, ...peek.claims]);
   return shown.text;
 }
 
@@ -175,7 +176,7 @@ export interface ReadArgs {
 
 export function readAction(b: Board, handle: string, args: ReadArgs): string {
   if (args.message_id !== undefined) return formatLookup(b.lookup(args.message_id, { before: args.before, limit: args.limit }), b);
-  if (args.query !== undefined) return formatSearch(b.search(args.query, { channel: args.channel, limit: Math.min(args.limit ?? 20, 50), before: args.before }), b);
+  if (args.query !== undefined) return formatSearch(b.search(args.query, { channel: args.channel, limit: Math.min(args.limit ?? 20, 50), before: args.before, skipClaims: true }), b);
   // Paging back is history, never unread (see Board.read).
   const unreadOnly = args.before === undefined && (args.unread_only ?? true);
   return formatRead(b.read(handle, { channel: args.channel, unreadOnly, limit: args.limit, before: args.before }), { unreadOnly }, b);
@@ -264,11 +265,11 @@ export function claimAction(b: Board, handle: string, { action, paths, note, cha
     if (action === 'claim') {
       const taken = b.claim(handle, list, note?.trim() || null);
       const body = claimNote(b.targetChars, 'Claiming', [...new Set(list.map(normalizeClaim).filter(Boolean))], note?.trim() ?? '', [...new Set(taken.map((t) => t.from))]);
-      return formatPost(b.post({ author: handle, body, channel }));
+      return formatPost(b.post({ author: handle, body, channel, kind: 'claim' }));
     }
     const gone = b.release(handle, list.length ? list : undefined);
     if (!gone.length) return list.length ? 'You held no claims on those.' : 'You held no claims.';
-    return formatPost(b.post({ author: handle, body: claimNote(b.targetChars, 'Done with', gone, ''), channel }));
+    return formatPost(b.post({ author: handle, body: claimNote(b.targetChars, 'Done with', gone, ''), channel, kind: 'claim' }));
   });
   return text + unreadPeek(b, handle);
 }

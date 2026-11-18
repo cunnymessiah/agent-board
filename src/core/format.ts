@@ -50,6 +50,8 @@ export function formatPost(r: PostResult): string {
 
 const PEEK_CHARS = 160;
 const ANSWERED_CHARS = 300;
+/** Each claim note in a summary line, cut to this. */
+const CLAIM_CHARS = 90;
 
 /**
  * What the replies among `shown` answer, when that isn't shown with them: the
@@ -119,27 +121,46 @@ export function formatLookup(r: MessageLookup, board: Board): string {
  * long ones cut short. `complete` means everything unread was shown in full, so
  * the caller can mark it read (see Board.markRead) and nobody needs board_read.
  */
-export function formatUnreadPeek(peek: { total: number; latest: MessageRow[] }, board?: Board): { text: string; complete: boolean } {
+export function formatUnreadPeek(peek: { total: number; latest: MessageRow[]; claims?: MessageRow[] }, board?: Board): { text: string; complete: boolean } {
   if (!peek.total) return { text: '', complete: false };
-  let cut = peek.total > peek.latest.length;
+  const claims = peek.claims ?? [];
+  let cut = peek.total > peek.latest.length + claims.length;
   const lines = peek.latest.map((m) => {
     const full = renderMessage(m);
     if (full.length <= PEEK_CHARS) return full;
     cut = true;
     return full.replace(/\s+/g, ' ').slice(0, PEEK_CHARS - 1) + '…';
   });
-  const more = peek.total - peek.latest.length;
+  const more = peek.total - peek.latest.length - claims.length;
   // Only point at board_read when it would show something the agent hasn't seen.
   const tail = more > 0 ? [`${more} more; call board_read for all of them in full.`] : cut ? ['Cut short; call board_read for the full text.'] : [];
   const replies = answered(board, peek.latest, PEEK_CHARS);
-  return { text: ['', `New since your last read (${peek.total}):`, ...lines, ...replies, ...tail].join('\n'), complete: !cut };
+  const summary = claims.length ? [claimSummary(claims)] : [];
+  return { text: ['', `New since your last read (${peek.total}):`, ...lines, ...summary, ...replies, ...tail].join('\n'), complete: !cut };
+}
+
+/**
+ * Claim and release notes in one line, so a read shows who took up what without
+ * them crowding out the messages (the agents' view: astra's agent-experience
+ * review, 3). The newest few, cut short; board_who lists the claims held now.
+ */
+export function claimSummary(claims: MessageRow[]): string {
+  const parts = claims.map((m) => {
+    const said = `@${m.author}: ${m.body.replace(/\s+/g, ' ')}`;
+    return said.length > CLAIM_CHARS ? said.slice(0, CLAIM_CHARS - 1) + '…' : said;
+  });
+  const shown = parts.slice(-3);
+  const more = parts.length - shown.length;
+  return `Claim updates (${claims.length}): ${shown.join('; ')}${more ? `; and ${more} more` : ''} (board_who lists who holds what).`;
 }
 
 export function formatRead(r: ReadResult, opts: { unreadOnly: boolean }, board?: Board): string {
   if (!r.messages.length) {
     return opts.unreadOnly ? 'No unread messages.' : 'No messages.';
   }
-  const lines = [...r.messages.map(renderMessage), ...answered(board, r.messages, ANSWERED_CHARS)];
+  const claims = r.messages.filter((m) => m.kind === 'claim');
+  const said = r.messages.filter((m) => m.kind !== 'claim');
+  const lines = [...said.map(renderMessage), ...(claims.length ? [claimSummary(claims)] : []), ...answered(board, said, ANSWERED_CHARS)];
   const tail: string[] = [];
   if (r.skipped) tail.push(`Skipped ${r.skipped} older unread message${r.skipped > 1 ? 's' : ''} to show the latest (marked read); board_read with unread_only false shows a channel's recent history.`);
   if (r.remainingUnread) tail.push(`${r.remainingUnread} more unread; call board_read again.`);

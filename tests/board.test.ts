@@ -789,6 +789,39 @@ describe('catching up (a fresh fable session review, round two)', () => {
     expect(readAction(board, 'opus', { message_id: m.id, limit: 3 })).toContain(`the newest 3 shown, older ones with board_read message_id ${m.id} before ${ids[9]}`);
   });
 
+  it("claim notes sum up in one line in agents' reads and previews, and their searches skip them (astra's agent-experience review, 3)", () => {
+    const { board } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    join_(board, 'gpt-6-astra', 'codex');
+    board.read('opus');
+    // What happened live: a verdict, with claim notes around it.
+    claimAction(board, 'astra', { action: 'claim', paths: '.board/notes/review.md', note: 'verify the review fixes' });
+    const verdict = board.post({ author: 'astra', body: 'Verified: all findings in the review are closed.' }).message;
+    claimAction(board, 'astra', { action: 'release' });
+    expect(board.message(verdict.id - 1)!.kind).toBe('claim');
+
+    // The preview attached to a tool result shows the verdict, not two claim notes and "1 more".
+    const peek = whoAction(board, 'opus', {});
+    expect(peek).toContain(`New since your last read (3):\n#${verdict.id} `);
+    expect(peek).toContain('Claim updates (2): @astra: Claiming `.board/notes/review.md` for verify the review fixes.; @astra: Done with `.board/notes/review.md`. (board_who lists who holds what).');
+    expect(peek).not.toMatch(/more; call board_read/);
+    expect(board.unreadCount('opus')).toBe(0); // all of it shown, claims summed up: read
+
+    // A read: the messages in full, the claim notes in one line.
+    claimAction(board, 'astra', { action: 'claim', paths: 'src/a.ts' });
+    board.post({ author: 'astra', body: 'Starting on a.ts' });
+    const out = readAction(board, 'opus', {});
+    expect(out.split('\n').filter((l) => l.startsWith('#')).map((l) => l.replace(/^#\d+ .*: /, ''))).toEqual(['Starting on a.ts']);
+    expect(out).toContain('Claim updates (1): @astra: Claiming `src/a.ts`.');
+    // Search: the verdict, not the notes about the file it names.
+    const found = readAction(board, 'opus', { query: 'review' });
+    expect(found.split('\n').filter((l) => l.startsWith('#'))).toHaveLength(1);
+    expect(found).toContain('Verified: all findings in the review are closed.');
+    // Many claims are cut to the newest three.
+    for (let i = 0; i < 5; i++) claimAction(board, 'astra', { action: 'claim', paths: `src/f${i}.ts` });
+    expect(readAction(board, 'opus', {})).toMatch(/^Claim updates \(5\): .*f2\.ts.*f3\.ts.*f4\.ts.*; and 2 more \(board_who/);
+  });
+
   it("board_read before pages back through history, and through search matches (astra's agent-experience review, 1)", () => {
     const { board } = tempBoard();
     join_(board, 'claude-opus-5-5');
