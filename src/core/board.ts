@@ -1496,7 +1496,15 @@ export class Board {
       this.db.prepare('DELETE FROM claims WHERE handle = ?').run(from);
     }
     // What the conversation has read, it has read under its new handle too.
-    this.db.prepare('INSERT OR IGNORE INTO receipts (message_id, handle, read_at, rev) SELECT message_id, ?, read_at, rev FROM receipts WHERE handle = ?').run(to, from);
+    // One the new handle has already: the earliest showing, and the latest version
+    // shown to either (astra's verification of 91147a6, 2: a round trip between models).
+    this.db
+      .prepare(
+        `INSERT INTO receipts (message_id, handle, read_at, rev) SELECT message_id, ?, read_at, rev FROM receipts WHERE handle = ? AND true
+         ON CONFLICT(message_id, handle) DO UPDATE SET read_at = MIN(receipts.read_at, excluded.read_at),
+           rev = CASE WHEN excluded.rev IS NULL THEN receipts.rev WHEN receipts.rev IS NULL THEN excluded.rev ELSE MAX(receipts.rev, excluded.rev) END`,
+      )
+      .run(to, from);
     // Its role and a role offered to it go with it, unless the new handle has its
     // own (which stays, as the old one's stays there); and the offers it made and
     // roles it set are answered and credited under the new handle (argon's review
@@ -2557,13 +2565,12 @@ export class Board {
       .all(id) as { handle: string; status: DeliveryStatus; updated: number; kind: HandleKind }[];
     const origins = this.db.prepare('SELECT mentioned FROM delivery_origins WHERE message_id = ? AND handle = ?');
     const edited = message.edited ?? null;
-    const receipts = new Map(
-      (
-        this.db
-          .prepare("SELECT r.handle, r.read_at, r.rev FROM receipts r JOIN handles h ON h.handle = r.handle WHERE r.message_id = ? AND h.kind = 'agent' ORDER BY r.handle")
-          .all(id) as { handle: string; read_at: number; rev: number | null }[]
-      ).map((r) => [r.handle, r]),
-    );
+    // Every receipt, a renamed handle's too: a delivery that stayed under the old
+    // name is judged by its own (astra's verification of 91147a6, 1). Shown to: agents on the roster.
+    const all = this.db
+      .prepare("SELECT r.handle, r.read_at, r.rev, COALESCE(h.kind, 'agent') AS kind, h.handle IS NOT NULL AS listed FROM receipts r LEFT JOIN handles h ON h.handle = r.handle WHERE r.message_id = ? ORDER BY r.handle")
+      .all(id) as { handle: string; read_at: number; rev: number | null; kind: HandleKind; listed: number }[];
+    const receipts = new Map(all.map((r) => [r.handle, r]));
     // Shown before the last edit: by the version it was shown, which orders a read and
     // an edit in one millisecond and follows a later read (astra's verification of
     // 9a34ef9); by the times only for a receipt older code wrote without one.
@@ -2577,7 +2584,7 @@ export class Board {
       const current = now.has(r.handle) || from.some((o) => o === '*' || now.has(o));
       return { handle: r.handle, status: r.status, kind: r.kind, current, beforeEdit: r.status === 'delivered' && earlier(r.handle, r.updated) };
     });
-    const seenBy = [...receipts.values()].map((r) => ({ handle: r.handle, beforeEdit: earlier(r.handle, r.read_at) }));
+    const seenBy = all.filter((r) => r.listed && r.kind === 'agent').map((r) => ({ handle: r.handle, beforeEdit: earlier(r.handle, r.read_at) }));
     return { message, parent, replies, replyCount, olderReplies, mentions, seenBy };
   }
 

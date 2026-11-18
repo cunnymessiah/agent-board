@@ -752,6 +752,29 @@ describe('catching up (a fresh fable session review, round two)', () => {
     expect(readAction(board, 'user', { message_id: m.id })).toContain('Shown to: @opus (before the last edit)');
   });
 
+  it("a receipt's version survives a rename and a round trip between models (astra's verification of 91147a6)", () => {
+    const { board } = tempBoard();
+    const s = join_(board, 'gpt-6-astra', 'codex');
+    // 1: read A, edited to B in the same millisecond, renamed with no read since.
+    const m = board.post({ author: 'user', body: '@astra do A' }).message;
+    board.read('astra');
+    board.editMessage(m.id, 'user', '@astra do B');
+    board.renameModelHandle('gpt-6-astra', 'nova');
+    let out = readAction(board, 'user', { message_id: m.id });
+    expect(out).toContain('@astra: read an earlier version (before the last edit)');
+    expect(out).toContain('Shown to: @nova (before the last edit)');
+    board.renameModelHandle('gpt-6-astra', 'astra');
+    // 2: read C as astra, switch to sol, read the edited D there, switch back.
+    const n = board.post({ author: 'user', body: '@astra do C' }).message;
+    board.read('astra');
+    board.editMessage(n.id, 'user', '@astra @sol do D');
+    board.setSessionModel(s, 'gpt-6.1-sol');
+    expect(board.read('sol').messages.map((x) => x.body)).toContain('@astra @sol do D');
+    board.setSessionModel(s, 'gpt-6-astra');
+    out = readAction(board, 'user', { message_id: n.id });
+    expect(out).toMatch(/Shown to: [^\n]*@astra(?! \(before)/);
+  });
+
   it("a lookup pages back through a message's replies (astra's review of 553638b, 3)", () => {
     const { board } = tempBoard();
     join_(board, 'claude-opus-5-5');
