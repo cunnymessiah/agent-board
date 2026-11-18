@@ -147,8 +147,9 @@ export interface ReadResult {
   mentionsPending: number;
   /** Older unread messages passed over as a stale backlog (marked read without being shown). */
   skipped?: number;
-  /** History only: there are older messages; pass this as `before` for them. */
+  /** History only: there are older messages; pass this as `before` for them, with `channel` when one was asked for. */
   older?: number;
+  channel?: string;
 }
 
 /** One message and what followed it (see Board.lookup). */
@@ -2789,7 +2790,7 @@ export class Board {
       ) as unknown as MessageRow[];
       const messages = rows.slice(0, limit).reverse();
       const older = rows.length > limit ? messages[0].id : undefined;
-      return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle), older };
+      return { messages, remainingUnread: this.unreadCount(handle, channel), mentionsPending: this.mentionsPending(handle), older, channel };
     }
 
     return this.tx(() => {

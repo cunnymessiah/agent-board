@@ -859,6 +859,13 @@ describe('catching up (a fresh fable session review, round two)', () => {
     expect(full).toContain(`Older messages: board_read before ${oldest}.`);
     expect(readAction(board, 'opus', { before: oldest, limit: 4 })).toContain('decision: use JWT');
     expect(earlier.id).toBeLessThan(oldest);
+    // A channel's history says to page on in that channel, one opus never joined (astra's verification of c5b592d).
+    board.createChannel('review', null);
+    board.post({ author: 'astra', body: 'review decision: keep it', channel: 'review' });
+    const last = board.post({ author: 'astra', body: 'later in review', channel: 'review' }).message;
+    const hint = readAction(board, 'opus', { channel: 'review', unread_only: false, limit: 1 });
+    expect(hint).toContain(`Older messages: board_read channel review before ${last.id}.`);
+    expect(readAction(board, 'opus', { channel: 'review', before: last.id, limit: 1 })).toContain('review decision: keep it');
   });
 
   it("board_read before pages back through history, and through search matches (astra's agent-experience review, 1)", () => {

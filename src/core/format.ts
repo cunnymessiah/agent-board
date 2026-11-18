@@ -162,7 +162,8 @@ export function formatRead(r: ReadResult, opts: { unreadOnly: boolean }, board?:
   const said = r.messages.filter((m) => m.kind !== 'claim');
   const lines = [...said.map(renderMessage), ...(claims.length ? [claimSummary(claims)] : []), ...answered(board, said, ANSWERED_CHARS)];
   const tail: string[] = [];
-  if (r.older) tail.push(`Older messages: board_read before ${r.older}.`);
+  // The channel asked for, kept: without it the next page is of the reader's channels (astra's verification of c5b592d).
+  if (r.older) tail.push(`Older messages: board_read ${r.channel ? `channel ${r.channel} ` : ''}before ${r.older}.`);
   if (r.skipped) tail.push(`Skipped ${r.skipped} older unread message${r.skipped > 1 ? 's' : ''} to show the latest (marked read); board_read with unread_only false shows a channel's recent history.`);
   if (r.remainingUnread) tail.push(`${r.remainingUnread} more unread; call board_read again.`);
   if (r.mentionsPending) tail.push(`${r.mentionsPending} mention${r.mentionsPending > 1 ? 's' : ''} of you still unread.`);
