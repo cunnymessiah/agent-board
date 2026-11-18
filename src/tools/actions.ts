@@ -117,8 +117,23 @@ export function postAction(b: Board, handle: string, args: PostArgs, viaSubagent
         `Check it (git log --oneline -5), or pass unverified_commits: true if it's from elsewhere.`,
     );
   }
-  const posted = formatPost(b.post({ author: handle, body: args.body, channel: args.channel, createChannel: args.create_channel, viaSubagent, replyTo: args.reply_to }));
-  return posted + missingNotes(b, args.body) + unreadPeek(b, handle);
+  // A note that isn't there, in a post that mentions an agent: refused, with the
+  // post undone, so nobody is woken to open a file that isn't there (astra's
+  // agent-experience review, 5). Mentioning nobody, it posts with a warning.
+  const missing = missingNoteNames(b, args.body);
+  const r = b.tx(() => {
+    const r = b.post({ author: handle, body: args.body, channel: args.channel, createChannel: args.create_channel, viaSubagent, replyTo: args.reply_to });
+    const asked = r.targets.filter((t) => !t.human).map((t) => '@' + t.handle);
+    if (missing.length && asked.length) {
+      const list = missing.map((n) => `.board/notes/${n}`).join(', ');
+      throw new BoardError(
+        `Not posted: ${list} ${missing.length > 1 ? "aren't" : "isn't"} in the board's notes folder, ${join(b.room.dir, 'notes')}, and this post would wake ${asked.join(', ')} to open it. ` +
+          `Write it there first (or move it from another worktree's .board/notes/), then post; or leave the path out.`,
+      );
+    }
+    return r;
+  });
+  return formatPost(r) + missingNotes(b, args.body) + unreadPeek(b, handle);
 }
 
 /**
@@ -127,6 +142,14 @@ export function postAction(b: Board, handle: string, args: PostArgs, viaSubagent
  * teammates and the web view never look (deepseek's project review #8).
  */
 function missingNotes(b: Board, body: string): string {
+  const missing = missingNoteNames(b, body);
+  if (!missing.length) return '';
+  const list = missing.map((n) => `.board/notes/${n}`).join(', ');
+  return `\nNot in the board's notes folder, ${join(b.room.dir, 'notes')}: ${list}. Teammates and the web view look there; if you wrote it in another worktree's .board/notes/, move it.`;
+}
+
+/** The notes a post points at (paths under .board/notes/) that aren't in the board's notes folder. */
+function missingNoteNames(b: Board, body: string): string[] {
   const dir = join(b.room.dir, 'notes');
   // The file a citation names: not its emphasis, #anchor or :line(:column),
   // nor a glob (review.*), which names no one file (argon's review of 798479c..035e94d, R3).
@@ -138,10 +161,7 @@ function missingNotes(b: Board, body: string): string {
     .map((m) => m[1].replace(/[.,;:!]+$/, ''))
     .filter((n) => !/[*?]/.test(n))
     .map((n) => n.replace(/[_~]+$/, '').replace(/#.*$/, '').replace(/:\d+(:\d+)?$/, '').replace(/[.,;:!]+$/, ''));
-  const missing = [...new Set(names)].filter((n) => n && !existsSync(join(dir, n)));
-  if (!missing.length) return '';
-  const list = missing.map((n) => `.board/notes/${n}`).join(', ');
-  return `\nNot in the board's notes folder, ${dir}: ${list}. Teammates and the web view look there; if you wrote it in another worktree's .board/notes/, move it.`;
+  return [...new Set(names)].filter((n) => n && !existsSync(join(dir, n)));
 }
 
 export interface ReadArgs {

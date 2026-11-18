@@ -122,6 +122,22 @@ describe('resolveRoom', () => {
       // A naming pattern is no file (the user, live in a swarm test: `ncp-<area>.md` warned about `ncp-`).
       const pattern = 'Name yours .board/notes/ncp-<area>.md, `.board/notes/{name}-review.md` or .board/notes/[topic].md';
       expect(postAction(board, 'user', { body: pattern })).not.toContain('notes folder');
+
+      // Waking an agent to open a note that isn't there is refused, and nothing is
+      // posted or queued (astra's agent-experience review, 5).
+      board.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      const before = board.recent(1)[0].id;
+      expect(() => postAction(board, 'user', { body: '@astra verify the fix in .board/notes/fix.md' })).toThrow(
+        `Not posted: .board/notes/fix.md isn't in the board's notes folder, ${join(room.dir, 'notes')}, and this post would wake @astra to open it.`,
+      );
+      expect(board.recent(1)[0].id).toBe(before);
+      expect(board.mentionsPending('astra')).toBe(0);
+      // Once it's there, the same post goes; a note that's there with one that isn't is still refused.
+      writeFileSync(join(room.dir, 'notes', 'fix.md'), 'the fix');
+      expect(postAction(board, 'user', { body: '@astra verify the fix in .board/notes/fix.md' })).toMatch(/Will wake: @astra/);
+      expect(() => postAction(board, 'user', { body: '@astra see .board/notes/fix.md and .board/notes/gone.md' })).toThrow(/\.board\/notes\/gone\.md isn't/);
+      // Mentioning only the user, it posts with the warning, as before.
+      expect(postAction(board, 'astra', { body: '@user planning .board/notes/plan.md' })).toContain(': .board/notes/plan.md.');
     } finally {
       board.close();
     }

@@ -91,7 +91,7 @@ describe('MCP server', () => {
     expect(before.text).toMatch(/call board_join/);
 
     expect((await call(astra, 'board_join', { model: 'gpt-6-astra' })).text).toBe('You are @astra.');
-    expect((await call(astra, 'board_post', { body: '@opus review done, notes in .board/notes/r.md' })).text).toMatch(
+    expect((await call(astra, 'board_post', { body: '@opus review done, all clear' })).text).toMatch(
       /Posted #1 .*\[#general\] astra → @opus: .*\nOffline \(they'll see it when they next start\): @opus\./,
     );
   });
