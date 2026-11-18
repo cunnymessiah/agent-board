@@ -1466,8 +1466,8 @@ export class Board {
     // two mentions), those would come back unread under `to` (argon's review of bbe7676, R1).
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO receipts (message_id, handle, read_at)
-         SELECT id, ?, ts FROM messages WHERE author = ? AND id > COALESCE((SELECT MIN(last_read_id) FROM cursors WHERE handle = ?), 0)`,
+        `INSERT OR IGNORE INTO receipts (message_id, handle, read_at, rev)
+         SELECT id, ?, ts, rev FROM messages WHERE author = ? AND id > COALESCE((SELECT MIN(last_read_id) FROM cursors WHERE handle = ?), 0)`,
       )
       .run(to, from, from);
     this.db
@@ -1496,7 +1496,7 @@ export class Board {
       this.db.prepare('DELETE FROM claims WHERE handle = ?').run(from);
     }
     // What the conversation has read, it has read under its new handle too.
-    this.db.prepare('INSERT OR IGNORE INTO receipts (message_id, handle, read_at) SELECT message_id, ?, read_at FROM receipts WHERE handle = ?').run(to, from);
+    this.db.prepare('INSERT OR IGNORE INTO receipts (message_id, handle, read_at, rev) SELECT message_id, ?, read_at, rev FROM receipts WHERE handle = ?').run(to, from);
     // Its role and a role offered to it go with it, unless the new handle has its
     // own (which stays, as the old one's stays there); and the offers it made and
     // roles it set are answered and credited under the new handle (argon's review
@@ -2513,8 +2513,11 @@ export class Board {
 
   /** Records that `handle` was shown these messages (see seenBy). */
   private noteReceipts(handle: string, messages: MessageRow[]): void {
-    const add = this.db.prepare('INSERT OR IGNORE INTO receipts (message_id, handle, read_at) VALUES (?, ?, ?)');
-    for (const m of messages) add.run(m.id, handle, this.now());
+    // The version shown, kept up to date by later showings; when it was first shown stays.
+    const add = this.db.prepare(
+      'INSERT INTO receipts (message_id, handle, read_at, rev) VALUES (?, ?, ?, ?) ON CONFLICT(message_id, handle) DO UPDATE SET rev = excluded.rev',
+    );
+    for (const m of messages) add.run(m.id, handle, this.now(), m.rev ?? 0);
   }
 
   /**
@@ -2554,16 +2557,27 @@ export class Board {
       .all(id) as { handle: string; status: DeliveryStatus; updated: number; kind: HandleKind }[];
     const origins = this.db.prepare('SELECT mentioned FROM delivery_origins WHERE message_id = ? AND handle = ?');
     const edited = message.edited ?? null;
+    const receipts = new Map(
+      (
+        this.db
+          .prepare("SELECT r.handle, r.read_at, r.rev FROM receipts r JOIN handles h ON h.handle = r.handle WHERE r.message_id = ? AND h.kind = 'agent' ORDER BY r.handle")
+          .all(id) as { handle: string; read_at: number; rev: number | null }[]
+      ).map((r) => [r.handle, r]),
+    );
+    // Shown before the last edit: by the version it was shown, which orders a read and
+    // an edit in one millisecond and follows a later read (astra's verification of
+    // 9a34ef9); by the times only for a receipt older code wrote without one.
+    const earlier = (handle: string, at: number) => {
+      if (edited === null) return false;
+      const r = receipts.get(handle);
+      return r && r.rev !== null ? r.rev < (message.rev ?? 0) : at < edited;
+    };
     const mentions = rows.map((r) => {
       const from = (origins.all(id, r.handle) as { mentioned: string }[]).map((o) => o.mentioned);
       const current = now.has(r.handle) || from.some((o) => o === '*' || now.has(o));
-      return { handle: r.handle, status: r.status, kind: r.kind, current, beforeEdit: edited !== null && r.status === 'delivered' && r.updated < edited };
+      return { handle: r.handle, status: r.status, kind: r.kind, current, beforeEdit: r.status === 'delivered' && earlier(r.handle, r.updated) };
     });
-    const seenBy = (
-      this.db
-        .prepare("SELECT r.handle, r.read_at FROM receipts r JOIN handles h ON h.handle = r.handle WHERE r.message_id = ? AND h.kind = 'agent' ORDER BY r.handle")
-        .all(id) as { handle: string; read_at: number }[]
-    ).map((r) => ({ handle: r.handle, beforeEdit: edited !== null && r.read_at < edited }));
+    const seenBy = [...receipts.values()].map((r) => ({ handle: r.handle, beforeEdit: earlier(r.handle, r.read_at) }));
     return { message, parent, replies, replyCount, olderReplies, mentions, seenBy };
   }
 

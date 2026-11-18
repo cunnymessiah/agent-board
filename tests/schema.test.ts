@@ -81,7 +81,11 @@ describe('mentions of the human (fable project review, Nov 11)', () => {
     old.post({ author: 'astra', body: '@user reviewed' });
     // As older code left it, at the version before this fix.
     old.db.prepare("UPDATE deliveries SET status = 'pending' WHERE handle = 'user'").run();
-    old.setMeta('schema_version', String(MIGRATIONS.length - 1));
+    // v17, before v18 delivered them: what came after it undone too, so it migrates again.
+    const v18 = MIGRATIONS.findIndex((sql) => sql.includes("kind = 'human'"));
+    expect(v18).toBe(17);
+    old.db.exec('ALTER TABLE receipts DROP COLUMN rev'); // v19
+    old.setMeta('schema_version', String(v18));
     old.close();
     const reopened = Board.open(room);
     try {
@@ -89,6 +93,27 @@ describe('mentions of the human (fable project review, Nov 11)', () => {
       expect(reopened.mentionsPending('astra')).toBe(1);
       expect(reopened.claimableCount('astra')).toBe(1);
       expect(message.id).toBeGreaterThan(0);
+    } finally {
+      reopened.close();
+    }
+  });
+});
+
+describe('receipts record the version shown (astra, verifying 9a34ef9)', () => {
+  it('a receipt older code wrote has no version, and a showing by this code records it', () => {
+    const room = tempRoom();
+    const old = Board.open(room);
+    old.registerSession({ sessionId: 'a', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+    const { message } = old.post({ author: 'user', body: '@astra review' });
+    old.db.exec('ALTER TABLE receipts DROP COLUMN rev');
+    old.db.prepare('INSERT INTO receipts (message_id, handle, read_at) VALUES (?, ?, ?)').run(message.id, 'astra', 1);
+    old.setMeta('schema_version', String(MIGRATIONS.length - 1));
+    old.close();
+    const reopened = Board.open(room);
+    try {
+      expect(reopened.db.prepare('SELECT rev FROM receipts WHERE message_id = ?').get(message.id)).toEqual({ rev: null });
+      reopened.read('astra');
+      expect(reopened.db.prepare('SELECT read_at, rev FROM receipts WHERE message_id = ?').get(message.id)).toEqual({ read_at: 1, rev: 0 });
     } finally {
       reopened.close();
     }

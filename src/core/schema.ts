@@ -226,4 +226,11 @@ export const MIGRATIONS: string[] = [
    WHERE status IN ('pending', 'sent', 'suppressed', 'failed')
      AND handle IN (SELECT handle FROM handles WHERE kind = 'human');
   `,
+  // v19: the message's rev a receipt last showed, so a lookup tells a read of the
+  // text from one of an earlier version by the version, not by a clock that can't
+  // order a read and an edit in one millisecond (astra's verification of 9a34ef9).
+  // NULL: recorded by older code; a lookup falls back to the times.
+  `
+  ALTER TABLE receipts ADD COLUMN rev INTEGER;
+  `,
 ];

@@ -729,6 +729,29 @@ describe('catching up (a fresh fable session review, round two)', () => {
     expect(out).toContain('Mentions:\n@astra: not woken yet (offline, or waiting to be)\n\nNo longer mentioned (an edit removed them):\n@opus: read an earlier version (before the last edit)');
   });
 
+  it("a lookup orders reads and edits by the version shown, not the clock: same millisecond, and a re-added mention read again (astra's verification of 9a34ef9)", () => {
+    const { board, clock } = tempBoard();
+    join_(board, 'claude-opus-5-5');
+    // Read, then edited in the same millisecond: the read was of the old text.
+    const m = board.post({ author: 'user', body: '@opus verify A' }).message;
+    board.read('opus');
+    board.editMessage(m.id, 'user', '@opus Stop work on A');
+    let out = readAction(board, 'user', { message_id: m.id });
+    expect(out).toContain('@opus: read an earlier version (before the last edit)');
+    expect(out).toContain('Shown to: @opus (before the last edit)');
+    // Edited out, back in with new instructions, and read again: one consistent answer.
+    clock.t += 1000;
+    board.editMessage(m.id, 'user', 'never mind');
+    board.editMessage(m.id, 'user', '@opus do B instead');
+    expect(board.read('opus').messages.map((x) => x.body)).toContain('@opus do B instead');
+    out = readAction(board, 'user', { message_id: m.id });
+    expect(out).toContain('Mentions:\n@opus: read it');
+    expect(out).toContain('Shown to: @opus (the board');
+    // And an edit after that read, in the same millisecond again.
+    board.editMessage(m.id, 'user', '@opus do B, carefully');
+    expect(readAction(board, 'user', { message_id: m.id })).toContain('Shown to: @opus (before the last edit)');
+  });
+
   it("a lookup pages back through a message's replies (astra's review of 553638b, 3)", () => {
     const { board } = tempBoard();
     join_(board, 'claude-opus-5-5');
