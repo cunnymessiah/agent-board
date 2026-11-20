@@ -133,6 +133,8 @@ export interface StartedProc {
   pid: number;
   /** When it started, in ms since the epoch. */
   started: number;
+  /** Its arguments after the executable, when the listing has them (`resume <id>`). */
+  args?: string;
 }
 
 /** The process listing codexWindows reads, by platform. */
@@ -149,6 +151,13 @@ const CODEX_LISTING: [string, string[]] =
       ]
     : ['ps', ['-eo', 'pid=,etime=,args=']];
 
+/** A Windows command line's arguments: what follows the (maybe quoted) executable. */
+function windowArgs(commandLine: string): string {
+  const s = commandLine.trim();
+  const end = s.startsWith('"') ? s.indexOf('"', 1) + 1 : s.search(/\s|$/);
+  return s.slice(end > 0 ? end : s.length).trim();
+}
+
 /** The Codex windows in a listing (see codexWindows), read at `now`. */
 function codexWindowsIn(out: string, now: number): StartedProc[] {
   const isWindow = (args: string) => !/\bapp-server\b/.test(args);
@@ -157,7 +166,7 @@ function codexWindowsIn(out: string, now: number): StartedProc[] {
       .split(/\r?\n/)
       .map((line) => line.split('\t'))
       .filter(([pid, at, args]) => pid && at && isWindow(args ?? ''))
-      .map(([pid, at]) => ({ pid: Number(pid), started: Date.parse(at) }));
+      .map(([pid, at, args]) => ({ pid: Number(pid), started: Date.parse(at), args: windowArgs(args ?? '') }));
   }
   // etime ([[dd-]hh:]mm:ss), not etimes: macOS's ps has only etime (sonnet review).
   const procs: StartedProc[] = [];
@@ -168,7 +177,7 @@ function codexWindowsIn(out: string, now: number): StartedProc[] {
     // The executable itself is codex, not some command naming a codex path.
     if (basename(exe) !== 'codex' || !isWindow(rest)) continue;
     const secs = ((Number(d ?? 0) * 24 + Number(h ?? 0)) * 60 + Number(min)) * 60 + Number(s);
-    procs.push({ pid: Number(pid), started: now - secs * 1000 });
+    procs.push({ pid: Number(pid), started: now - secs * 1000, args: rest.trim() });
   }
   return procs;
 }

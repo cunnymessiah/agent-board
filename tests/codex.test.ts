@@ -8,7 +8,7 @@ import { checkWindow, forgetWindow, recordWindow, windowClosed } from '../src/ad
 import { INSTRUCTION_BLOCK, codexBoardProblem, codexHasBoard, installClaude, installCodex, tomlPairs, upsertBlock } from '../src/cli/setup.ts';
 import { Board, codexEndKey, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
-import { type DiscoverNotes, claimedElsewhere, discover, discoverThread, noteResumeDetection, registerThread, resumeDetectionMissed, resumeMissedText, rolloutApprovalsReviewer, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
+import { type DiscoverNotes, RESUME_WINDOW_MS, claimedElsewhere, discover, discoverThread, noteResumeDetection, registerThread, resumeArgs, resumeDetectionMissed, resumeMissedText, resumeWindowSignal, rolloutApprovalsReviewer, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
 import { type CodexApi, DaemonCodexApi, runWaker } from '../src/waker/index.ts';
 import { tempDir } from './helpers.ts';
 
@@ -1470,6 +1470,57 @@ describe('Codex thread discovery (MCP server startup)', () => {
     } finally {
       b.close();
     }
+  });
+});
+
+describe("a resume told by its window's command line (Codex 0.171 leaves nothing else; the user, live, Nov 21)", () => {
+  it('reads codex resume, with or without a thread, past options before it', () => {
+    expect(resumeArgs('resume')).toEqual({ thread: null });
+    expect(resumeArgs('resume --last')).toEqual({ thread: null });
+    expect(resumeArgs('resume 01A1F971-769F-7392-B146-51911D70D119')).toEqual({ thread: '01a1f971-769f-7392-b146-51911d70d119' });
+    expect(resumeArgs('-m gpt-6.2-sol -c model_reasoning_effort=high resume 01a1f971-769f-7392-b146-51911d70d119')).toEqual({
+      thread: '01a1f971-769f-7392-b146-51911d70d119',
+    });
+    expect(resumeArgs('')).toBeNull();
+    expect(resumeArgs('-m gpt-6.2-sol')).toBeNull();
+    expect(resumeArgs('exec resume')).toBeNull(); // another subcommand
+    expect(resumeArgs('"please resume the work"')).toBeNull(); // a prompt
+  });
+
+  it('takes the newest window opened shortly before the server, and only when it is a resume', () => {
+    const t0 = Date.UTC(2026, 10, 20, 15, 5, 16);
+    const w = (secsBefore: number, args: string, pid = 1) => ({ pid, started: t0 - secsBefore * 1000, args });
+    // Live: the picker window 3 s before the server.
+    expect(resumeWindowSignal([w(3, 'resume')], t0)).toEqual({ thread: null });
+    // A picker browsed for a minute still counts; past the limit it doesn't.
+    expect(resumeWindowSignal([w(60, 'resume')], t0)).toEqual({ thread: null });
+    expect(resumeWindowSignal([w(RESUME_WINDOW_MS / 1000 + 1, 'resume')], t0)).toBeNull();
+    // A newer window that isn't a resume wins: an older resume window (another directory's) vouches for nothing.
+    expect(resumeWindowSignal([w(30, 'resume', 1), w(2, '', 2)], t0)).toBeNull();
+    // One opened after the server isn't the one that started it.
+    expect(resumeWindowSignal([w(30, 'resume', 1), w(-20, '', 2)], t0)).toEqual({ thread: null });
+    expect(resumeWindowSignal(null, t0)).toBeNull();
+    expect(resumeWindowSignal([{ pid: 1, started: t0 - 1000 }], t0)).toBeNull(); // no command line read
+  });
+
+  it('discovery adopts the one thread loaded here as resumed, and fails closed beside another', async () => {
+    const t0 = Date.UTC(2026, 10, 20, 15, 5, 16);
+    const hex = (ms: number) => ms.toString(16).padStart(12, '0');
+    const id = (ms: number, n: number) => `${hex(ms).slice(0, 8)}-${hex(ms).slice(8)}-7000-8000-00000000000${n}`;
+    const thread = (tid: string): CodexThread => ({ id: tid, model: 'gpt-6.2-sol', cwd: 'F:/project', status: { type: 'idle' }, parentThreadId: null });
+    const source = (threads: CodexThread[]) => ({ listLoaded: async () => threads.map((t) => t.id), readThread: async (x: string) => threads.find((t) => t.id === x)! });
+    const resumed = thread(id(t0 - 13 * 60_000, 1)); // made 13 minutes ago, resumed now
+    const signal = resumeWindowSignal([{ pid: 1, started: t0 - 3000, args: 'resume' }], t0)!;
+    const at = (t: CodexThread) => (signal.thread === null || signal.thread === t.id ? t0 : null);
+    // Without the window's word, nothing marks it resumed: the miss the user hit.
+    expect((await discover(source([resumed]), 'F:/project', t0)).thread).toBeNull();
+    expect((await discover(source([resumed]), 'F:/project', t0, undefined, undefined, at)).thread?.id).toBe(resumed.id);
+    // Another thread left loaded here: the picker's choice can't be told, so nothing.
+    const left = thread(id(t0 - 40 * 60_000, 2));
+    expect((await discover(source([resumed, left]), 'F:/project', t0, undefined, undefined, at)).thread).toBeNull();
+    // `resume <id>` names it.
+    const named = (t: CodexThread) => (t.id === resumed.id ? t0 : null);
+    expect((await discover(source([resumed]), 'F:/project', t0, undefined, undefined, named)).thread?.id).toBe(resumed.id);
   });
 });
 

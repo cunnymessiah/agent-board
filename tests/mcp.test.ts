@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, linkSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -360,6 +360,41 @@ describe('MCP server', () => {
     expect(read((x) => x.session(fresh.id))).toBeNull();
     expect(read((x) => x.handles().map((h) => h.handle))).not.toContain('terra');
   }, 15_000);
+
+  it("finds a thread resumed with no record and no guardian from its window's command line, codex resume (Codex 0.171; the user, live, Nov 21)", async () => {
+    const dir = tempDir();
+    const id = '01a00000-0000-7000-8000-000000000001';
+    // Closed ten minutes ago: no session end near this start (the live case: six minutes).
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }), { now: () => Date.now() - 10 * 60_000 });
+    b.takeLock('waker', String(process.pid));
+    b.registerSession({ sessionId: id, harness: 'codex', model: 'gpt-6.2-sol', cwd: process.cwd(), state: 'idle' });
+    b.setSessionState(id, 'offline');
+    b.close();
+    // The window: a process named codex, run as `codex … resume` (Node keeping itself alive).
+    const exe = join(tempDir(), process.platform === 'win32' ? 'codex.exe' : 'codex');
+    try {
+      linkSync(process.execPath, exe);
+    } catch {
+      copyFileSync(process.execPath, exe);
+    }
+    const window = spawn(exe, ['-e', 'setTimeout(()=>{},60000)', 'resume'], { stdio: 'ignore', windowsHide: true });
+    try {
+      await new Promise((r) => setTimeout(r, 500));
+      await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([{ ...thread(id, null), model: 'gpt-6.2-sol' }]) });
+      const read = () => {
+        const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+        try {
+          return x.session(id);
+        } finally {
+          x.close();
+        }
+      };
+      for (let i = 0; i < 50 && read()?.state !== 'idle'; i++) await new Promise((r) => setTimeout(r, 100));
+      expect(read()).toMatchObject({ handle: 'sol2', state: 'idle' });
+    } finally {
+      window.kill();
+    }
+  }, 20_000);
 
   it("finds its resumed thread at startup next to one of Codex's helper threads (the user, live: ctrl-c, then codex resume)", async () => {
     const dir = tempDir();

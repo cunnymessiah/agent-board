@@ -755,7 +755,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   if (harness === 'codex' && !env.BOARD_NO_WAKER) {
     const startedAt = Date.now();
     const { DaemonCodexApi, ensureWaker } = await import('../waker/index.ts');
-    const { claimedElsewhere, discover, noteResumeDetection, rolloutResumedAt } = await import('./codex-session.ts');
+    const { claimedElsewhere, discover, noteResumeDetection, resumeWindowSignal, rolloutResumedAt } = await import('./codex-session.ts');
     const { checkWindow, recordWindow, windowClosed } = await import('../adapters/codex-window.ts');
     let attempts = 0;
     let answers = 0; // discovery attempts the daemon answered: the first two say what was loaded at our start
@@ -817,11 +817,15 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             // thread still loaded: Codex restarted straight onto it, which leaves no
             // rollout record and starts no new guardian (the user, live, Nov 2: 0.7 s
             // apart). Within the same window, and counted like any other candidate.
+            // And the window that started us saying it is `codex resume`: all Codex
+            // 0.171 leaves (no record, no guardian; the user, live, Nov 21).
+            const byWindow = resumeWindowSignal(windowsAtStart ?? null, startedAt);
             const resumedAt = (t: CodexThread) => {
               const s = b.session(t.id);
               const ended = s && s.state === 'offline' && b.getMeta(codexEndKey(t.id)) !== 'clear' ? s.updated : null;
+              const window = byWindow && (byWindow.thread === null || byWindow.thread === t.id.toLowerCase()) ? startedAt : null;
               // The nearer of the two to our start: an earlier resume's record mustn't hide this one (sol's review of ef70c77, F2).
-              const signals = [rolloutResumedAt(t.path), ended].filter((x): x is number => x !== null);
+              const signals = [rolloutResumedAt(t.path), ended, window].filter((x): x is number => x !== null);
               return signals.length ? signals.reduce((a, b) => (Math.abs(b - startedAt) < Math.abs(a - startedAt) ? b : a)) : null;
             };
             const found = await discover(api, process.cwd(), startedAt, claimed, undefined, resumedAt, undefined, (id) => windowClosed(b, id), notes);
