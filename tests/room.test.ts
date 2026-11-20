@@ -248,6 +248,20 @@ describe('resolveRoom', () => {
       expect(hint).toMatch(/"[^"]*Feature A"$/);
       runCommand(board, hint, 'general');
       expect(readFileSync(join(base, 'Feature A', '.agents', 'skills', 'agent-board', 'SKILL.md'), 'utf8')).not.toBe('an old skill\n');
+      // A folder named like an /init word (all, a harness) is given by its path, so the hint
+      // sets up only it, not every worktree (astra's verification of bbaa970).
+      for (const name of ['all', 'codex']) {
+        git(repo, 'worktree', 'add', '-q', join(base, name), '-b', `b-${name}`);
+        initHarnesses(board.room, ['opencode'], join(base, name));
+        writeFileSync(join(base, name, '.agents', 'skills', 'agent-board', 'SKILL.md'), 'an old skill\n');
+      }
+      const lines = runCommand(board, '/worktrees', 'general').text.split('\n');
+      for (const name of ['all', 'codex']) {
+        const h = /\((\/init [^)]*)\)/.exec(lines.find((l) => l.startsWith(`${name}:`))!)![1];
+        expect(h, name).toMatch(new RegExp(`"[^"]*${name}"$`));
+        runCommand(board, h, 'general');
+      }
+      expect(existsSync(join(base, 'one', 'review', 'opencode.json'))).toBe(false); // a sibling left alone
       // 7: someone else's hook isn't the board's; the board's instructions alone are said apart.
       mkdirSync(join(base, 'one', 'review', '.claude'), { recursive: true });
       writeFileSync(join(base, 'one', 'review', '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node my-hook.js' }] }] } }));

@@ -682,7 +682,10 @@ export function worktreeReport(room: Room, entry: string = CLI_ENTRY): string {
       const stale = staleSetup(room, t, entry);
       // A name /init can take as it's shown: the folder's when it's plain and only its,
       // else the path, quoted (astra's verification of 6e14aa2, 3).
-      const plain = /^\S+$/.test(basename(t)) && trees.filter((x) => basename(x).toLowerCase() === basename(t).toLowerCase()).length === 1;
+      // Nor one /init would read as another word: `all`, a harness, an option (astra's verification of bbaa970).
+      const word = basename(t).toLowerCase().replace(/^--/, '');
+      const plain =
+        /^[^\s-]\S*$/.test(basename(t)) && word !== 'all' && !(HARNESSES as readonly string[]).includes(word) && trees.filter((x) => basename(x).toLowerCase() === basename(t).toLowerCase()).length === 1;
       const target = plain ? basename(t) : `"${t}"`;
       const fix = stale.length ? `; older than board init writes (/init ${initFor(stale).join(' ')} ${target})` : '';
       // Pi and DeepSeek Harness load the board machine-wide; here they leave only the instructions (7).
