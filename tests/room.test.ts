@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { initHarnesses } from '../src/cli/setup.ts';
+import { harnessesIn, initHarnesses, pickWorktrees, worktrees } from '../src/cli/setup.ts';
 import { runCommand } from '../src/web/commands.ts';
 import { Board, NoRoomError, ancestors, boardExcludePattern, boardInGitDir, coreBare, isGitDir, notesHint, resolveRoom, worktreeOf } from '../src/core/index.ts';
 import { sessionStart } from '../src/hooks/claude.ts';
@@ -209,6 +209,68 @@ describe('resolveRoom', () => {
       expect(() => runCommand(board, '/init --all', 'general')).toThrow(/Usage: \/init/);
     } finally {
       board.close();
+    }
+  });
+
+  it("worktree setup sticks to this repo's checkouts, names them unambiguously, and reports only the board's own setup (astra's review of d716808, 4-7)", () => {
+    const base = tempDir();
+    const repo = join(base, 'repo');
+    execFileSync('git', ['init', '-q', repo]);
+    git(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    mkdirSync(join(base, 'one'));
+    mkdirSync(join(base, 'two'));
+    git(repo, 'worktree', 'add', '-q', join(base, 'one', 'review'), '-b', 'r1');
+    git(repo, 'worktree', 'add', '-q', join(base, 'two', 'review'), '-b', 'r2');
+    git(repo, 'worktree', 'add', '-q', join(base, 'Feature A'), '-b', 'fa');
+    git(repo, 'worktree', 'add', '-q', join(base, 'moved'), '-b', 'mv');
+    // 4: a worktree moved by hand, and another repo now where it was.
+    renameSync(join(base, 'moved'), join(base, 'moved-away'));
+    execFileSync('git', ['init', '-q', join(base, 'moved')]);
+    const board = Board.open(resolveRoom(repo, {}));
+    try {
+      const trees = worktrees(board.room).map((t) => t.replace(/\\/g, '/').toLowerCase());
+      expect(trees.some((t) => t.endsWith('/moved'))).toBe(false);
+      expect(trees).toHaveLength(4); // repo, one/review, two/review, Feature A
+      // 5: a folder name two worktrees share is ambiguous; a path or a quoted name is exact.
+      expect(() => runCommand(board, '/init codex review', 'general')).toThrow(/"review" names 2 worktrees/);
+      runCommand(board, `/init codex ${join(base, 'two', 'review')}`, 'general');
+      expect(existsSync(join(base, 'two', 'review', '.codex', 'hooks.json'))).toBe(true);
+      expect(existsSync(join(base, 'one', 'review', '.codex', 'hooks.json'))).toBe(false);
+      runCommand(board, '/init codex "Feature A"', 'general');
+      expect(existsSync(join(base, 'Feature A', '.codex', 'hooks.json'))).toBe(true);
+      // 7: someone else's hook isn't the board's; the board's instructions alone are said apart.
+      mkdirSync(join(base, 'one', 'review', '.claude'), { recursive: true });
+      writeFileSync(join(base, 'one', 'review', '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node my-hook.js' }] }] } }));
+      expect(harnessesIn(join(base, 'one', 'review'))).toEqual([]);
+      expect(harnessesIn(join(base, 'two', 'review'))).toEqual(['codex']);
+      writeFileSync(join(base, 'one', 'review', 'AGENTS.md'), '<!-- agent-board:begin -->\nboard\n<!-- agent-board:end -->\n');
+      const report = runCommand(board, '/worktrees', 'general').text;
+      expect(report).toMatch(/review: the board instructions only \(Pi and DeepSeek Harness load the board machine-wide\)/);
+      // 6: a setup file outside this repo's checkouts (Pi's settings in a repo of its own) adds no rule here.
+      const piHome = join(base, 'pi-home');
+      execFileSync('git', ['init', '-q', piHome]);
+      const before = process.env.PI_CODING_AGENT_DIR;
+      process.env.PI_CODING_AGENT_DIR = piHome;
+      try {
+        initHarnesses(board.room, ['pi'], repo);
+      } finally {
+        if (before === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = before;
+      }
+      expect(existsSync(join(piHome, 'settings.json'))).toBe(true);
+      expect(readFileSync(join(board.room.gitCommonDir!, 'info', 'exclude'), 'utf8')).not.toMatch(/^\/settings\.json$/m);
+    } finally {
+      board.close();
+    }
+    // 4: a bare repo with no checkouts has none to set up, not its git dir.
+    const bare = join(base, 'bare.git');
+    execFileSync('git', ['init', '-q', '--bare', bare]);
+    const bareBoard = Board.open(resolveRoom(bare, {}));
+    try {
+      expect(worktrees(bareBoard.room)).toEqual([]);
+      expect(() => pickWorktrees(bareBoard.room, [], true, bare)).toThrow(/no worktrees to set up/);
+    } finally {
+      bareBoard.close();
     }
   });
 

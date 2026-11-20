@@ -823,7 +823,11 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             const resumedAt = (t: CodexThread) => {
               const s = b.session(t.id);
               const ended = s && s.state === 'offline' && b.getMeta(codexEndKey(t.id)) !== 'clear' ? s.updated : null;
-              const window = byWindow && (byWindow.thread === null || byWindow.thread === t.id.toLowerCase()) ? startedAt : null;
+              // The thread it names (by id or session name), or any without a name. Dated
+              // when the window opened, within discovery's 15 s: never later than a
+              // subagent made since, so it can't outrank one (astra's review of 076e726, 2).
+              const named = byWindow && (byWindow.thread ? byWindow.thread === t.id.toLowerCase() : byWindow.name ? byWindow.name === t.name : true);
+              const window = byWindow && named ? Math.max(byWindow.at, startedAt - 15_000 + 1) : null;
               // The nearer of the two to our start: an earlier resume's record mustn't hide this one (sol's review of ef70c77, F2).
               const signals = [rolloutResumedAt(t.path), ended, window].filter((x): x is number => x !== null);
               return signals.length ? signals.reduce((a, b) => (Math.abs(b - startedAt) < Math.abs(a - startedAt) ? b : a)) : null;

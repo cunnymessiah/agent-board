@@ -1,6 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import type { CodexThread } from '../adapters/codex-client.ts';
-import { type Board, type SessionRow, type StartedProc, samePath } from '../core/index.ts';
+import { type Board, type SessionRow, type StartedProc, samePath, splitCommandLine } from '../core/index.ts';
 
 export interface ThreadSource {
   listLoaded(): Promise<string[]>;
@@ -230,45 +230,67 @@ export async function discover(
 /** How long before its board server a `codex resume` window may have opened: the picker takes a while. */
 export const RESUME_WINDOW_MS = 2 * 60_000;
 
+/** Codex's options that take a value (`codex --help`, `codex resume --help`, 0.171). */
+const VALUE_OPTIONS = new Set([
+  '-c', '--config', '--enable', '--disable', '--remote', '--remote-auth-token-env', '-i', '--image', '-m', '--model',
+  '--local-provider', '--oss-provider', '-p', '--profile', '-s', '--sandbox', '-C', '--cd', '--add-dir', '-a', '--ask-for-approval',
+]);
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * The resume a Codex window says it is, from its command line: `codex resume
- * <id>` names the thread; `codex resume` (the picker) or `codex resume --last`
- * names none. Null for any other window (a launch, `codex exec`, ...).
+ * [SESSION_ID] [PROMPT]`, where the session is a UUID (`thread`) or a session's
+ * name (`name`); neither for the picker or `--last`. Options and their values
+ * are passed over, quoted ones whole (`--cd "C:/Work Tree"`); only the first
+ * positional after `resume` is the session, so a UUID in the prompt isn't one
+ * (astra's review of 076e726, 3). Null for any other window (a launch, `codex exec`).
  */
-export function resumeArgs(args: string): { thread: string | null } | null {
-  const words = args.trim().split(/\s+/).filter(Boolean);
-  // The subcommand is the first word that isn't an option or an option's value
-  // (`-m gpt-6.1-sol resume`, `-c key=value resume`).
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    if (w === 'resume') {
-      const id = words.slice(i + 1).find((x) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x));
-      return { thread: id?.toLowerCase() ?? null };
+export function resumeArgs(args: string): { thread: string | null; name: string | null } | null {
+  const words = splitCommandLine(args);
+  /** The index of the first positional word from `from`, past options and their values. */
+  const positional = (from: number): number => {
+    for (let i = from; i < words.length; i++) {
+      const w = words[i];
+      if (w === '--') return i + 1 < words.length ? i + 1 : -1;
+      if (w.startsWith('-') && w.length > 1) {
+        if (!w.includes('=') && VALUE_OPTIONS.has(w)) i++;
+        continue;
+      }
+      return i;
     }
-    if (/^-/.test(w)) {
-      if (!w.includes('=') && /^(-[a-zA-Z]|--(model|config|profile|cd|sandbox|ask-for-approval|image|add-dir|oss-provider|local-provider))$/.test(w)) i++;
-      continue;
-    }
-    return null; // another subcommand, or a prompt: not a resume
-  }
-  return null;
+    return -1;
+  };
+  const at = positional(0);
+  if (at < 0 || words[at] !== 'resume') return null; // another subcommand, a prompt, or a launch
+  const s = positional(at + 1);
+  const session = s < 0 ? null : words[s];
+  if (!session) return { thread: null, name: null };
+  return UUID.test(session) ? { thread: session.toLowerCase(), name: null } : { thread: null, name: session };
 }
 
 /**
  * Codex 0.171 leaves nothing on a resume (no rollout record, no guardian, seen live
  * Nov 21), but the window that resumed says so on its command line. The resume a
- * board server just started for: the newest Codex window opened up to
- * RESUME_WINDOW_MS before it (the picker), when that window is a resume. Newest,
- * so an older resume window in another directory can't vouch for a thread left
- * loaded here; discover still takes one only when it is the one unclaimed thread
- * here, and `resume <id>` only the thread named.
+ * board server just started for: the one Codex window opened in the RESUME_WINDOW_MS
+ * before it (the picker takes a while), when that window is a resume. Only one: the
+ * listing is machine-wide and says no window's directory, so any other window opened
+ * in that span, or just after the server (up to 5 s), might be the one, and nothing is
+ * taken (astra's review of 076e726, 1); nor a window opened after the server, which
+ * can't have started it. `at` is when the window opened, so a subagent made since
+ * still reads as newer (2). discover still takes a thread only when it is the one
+ * unclaimed thread here, or the one `resume <id>` or `resume <name>` names.
  */
-export function resumeWindowSignal(windows: StartedProc[] | null, startedAt: number): { thread: string | null } | null {
-  const before = (windows ?? []).filter((w) => w.started <= startedAt + 5000);
-  if (!before.length) return null;
-  const newest = before.reduce((a, b) => (b.started > a.started ? b : a));
-  if (startedAt - newest.started > RESUME_WINDOW_MS) return null;
-  return newest.args === undefined ? null : resumeArgs(newest.args);
+export function resumeWindowSignal(
+  windows: StartedProc[] | null,
+  startedAt: number,
+): { thread: string | null; name: string | null; at: number } | null {
+  const near = (windows ?? []).filter((w) => w.started >= startedAt - RESUME_WINDOW_MS && w.started <= startedAt + 5000);
+  if (near.length !== 1) return null;
+  const [w] = near;
+  if (w.started > startedAt || w.args === undefined) return null;
+  const r = resumeArgs(w.args);
+  return r && { ...r, at: w.started };
 }
 
 /** What discover saw, beyond its answer: for noticing when it misses a resume. */

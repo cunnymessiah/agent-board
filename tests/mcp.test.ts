@@ -377,7 +377,8 @@ describe('MCP server', () => {
     } catch {
       copyFileSync(process.execPath, exe);
     }
-    const window = spawn(exe, ['-e', 'setTimeout(()=>{},60000)', 'resume'], { stdio: 'ignore', windowsHide: true });
+    // --eval=…: an option with its value inline, which the resume parser passes over as Codex's own.
+    const window = spawn(exe, ['--eval=setTimeout(()=>{},60000)', 'resume'], { stdio: 'ignore', windowsHide: true });
     try {
       await new Promise((r) => setTimeout(r, 500));
       await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([{ ...thread(id, null), model: 'gpt-6.2-sol' }]) });

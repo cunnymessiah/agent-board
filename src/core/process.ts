@@ -151,6 +151,32 @@ const CODEX_LISTING: [string, string[]] =
       ]
     : ['ps', ['-eo', 'pid=,etime=,args=']];
 
+/**
+ * Splits a command line into words as a shell would for these purposes: on
+ * whitespace, a double-quoted part ("C:/Work Tree") kept whole without its quotes.
+ */
+export function splitCommandLine(line: string): string[] {
+  const words: string[] = [];
+  let cur = '';
+  let quoted = false;
+  let any = false;
+  for (const c of line) {
+    if (c === '"') {
+      quoted = !quoted;
+      any = true;
+    } else if (!quoted && /\s/.test(c)) {
+      if (any) words.push(cur);
+      cur = '';
+      any = false;
+    } else {
+      cur += c;
+      any = true;
+    }
+  }
+  if (any) words.push(cur);
+  return words;
+}
+
 /** A Windows command line's arguments: what follows the (maybe quoted) executable. */
 function windowArgs(commandLine: string): string {
   const s = commandLine.trim();

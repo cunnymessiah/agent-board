@@ -128,6 +128,31 @@ export function resolveRoom(cwd: string = process.cwd(), env: NodeJS.ProcessEnv 
 }
 
 /**
+ * The checkout of the room's repo whose top is `dir`, or that holds `dir` when
+ * `within`, by its real path; null when it is another repo's (a folder now in the
+ * place of a worktree that moved), a git dir, or no repo's (astra's review of
+ * d716808, 4 and 6).
+ */
+export function checkoutOf(room: Room, dir: string, within = false): string | null {
+  if (!room.gitCommonDir) return null;
+  try {
+    const [top, common] = execFileSync('git', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], {
+      cwd: dir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    })
+      .trim()
+      .split(/\r?\n/);
+    if (!top || !common || realpathSync(common) !== realpathSync(room.gitCommonDir)) return null;
+    const real = realpathSync(top);
+    return within || real === realpathSync(dir) ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Where harness configs go for a command run in `cwd`: the worktree it is in,
  * when that belongs to the room's repo, else the room's root. The board is shared
  * by every worktree of a repo, but Claude Code, Codex and OpenCode read their
@@ -224,11 +249,14 @@ export function excludeFromGit(gitCommonDir: string | null, pattern: string): vo
  * tracks (its own CLAUDE.md, say) is left as it is: the block init added shows as
  * an edit, for the owner to commit or not. Returns the files excluded.
  */
-export function excludeSetupFiles(gitCommonDir: string | null, files: string[]): string[] {
+export function excludeSetupFiles(room: Room, files: string[]): string[] {
+  const gitCommonDir = room.gitCommonDir;
   if (!gitCommonDir || !files.length) return [];
   const done: string[] = [];
   for (const file of files) {
-    const top = worktreeContaining(dirname(file));
+    // Only a file in a checkout of this repo: one of another (Pi's settings.json in
+    // a repo of its own, say) would put an unrelated rule here (astra's review of d716808, 6).
+    const top = existsSync(dirname(file)) ? checkoutOf(room, dirname(file), true) : null;
     if (!top) continue;
     let real: string;
     try {

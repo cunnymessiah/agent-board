@@ -1,6 +1,6 @@
 import { HARNESSES, type HarnessName, initHarnesses, pickWorktrees, worktreeReport } from '../cli/setup.ts';
 import { claimPaths, clearClaimsAsUser, renameAsUser, setRoleAsUser } from '../tools/actions.ts';
-import { type Board, BoardError, capText, claimLines, formatProfile, formatWho, normalizeChannel, worktreeOf } from '../core/index.ts';
+import { type Board, BoardError, capText, claimLines, formatProfile, formatWho, normalizeChannel, splitCommandLine, worktreeOf } from '../core/index.ts';
 
 /**
  * Slash commands typed in the web view's composer: the admin side of the board
@@ -272,6 +272,8 @@ function run(board: Board, input: string, current: string): CommandResult {
     }
 
     case 'init': {
+      // A quoted worktree name or path is one word: "Feature A" (astra's review of d716808, 5).
+      const words = splitCommandLine(input.trim().slice(1)).slice(1);
       const isHarness = (w: string) => (HARNESSES as readonly string[]).includes(w.toLowerCase().replace(/^--/, ''));
       const which = words.filter(isHarness).map((w) => w.toLowerCase().replace(/^--/, '')) as HarnessName[];
       const all = words.some((w) => /^(--)?all$/i.test(w));

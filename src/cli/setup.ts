@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BoardError, type Room, excludeFromGit, excludeSetupFiles } from '../core/index.ts';
+import { BoardError, type Room, checkoutOf, excludeFromGit, excludeSetupFiles } from '../core/index.ts';
 
 /** The etiquette skill shipped with the package (works from src/ and dist/). */
 const SKILL_SOURCE = fileURLToPath(new URL('../../skill/SKILL.md', import.meta.url));
@@ -630,57 +630,95 @@ export function worktrees(room: Room): string[] {
     for (const block of out.replace(/\r\n/g, '\n').split('\n\n')) {
       const path = /^worktree (.+)$/m.exec(block)?.[1];
       if (!path || /^bare$/m.test(block) || !existsSync(path)) continue;
-      trees.push(resolve(path));
+      // Still a checkout of this repo there: a worktree moved by hand leaves its
+      // old path registered, which another repo may now hold (astra's review of d716808, 4).
+      const real = checkoutOf(room, path);
+      if (real && !trees.includes(real)) trees.push(real);
     }
-    return trees.length ? trees : [room.root];
+    // No checkouts (a bare repo with none): nothing to set up, not the git dir.
+    return trees;
   } catch {
-    return [room.root];
+    return [];
   }
 }
 
 /**
- * The worktrees `/init` or `board init` sets up: every one for `all`; those named
- * by path or folder name; else `current`. An unknown name is an error listing them.
+ * The worktrees `/init` or `board init` sets up: every one for `all`; those named,
+ * by path (exactly) or folder name (when only one has it); else `current`. An
+ * unknown or ambiguous name is an error listing the choices (astra's review of d716808, 5).
  */
 export function pickWorktrees(room: Room, names: string[], all: boolean, current: string): string[] {
   const trees = worktrees(room);
-  if (all) return trees;
+  if (all) {
+    if (!trees.length) throw new BoardError('This repo has no worktrees to set up (a bare repo with none checked out).');
+    return trees;
+  }
   if (!names.length) return [current];
   const same = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const real = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
   return names.map((n) => {
-    const hit = trees.find((t) => same(t, resolve(room.root, n)) || same(basename(t), n));
-    if (!hit) throw new BoardError(`No worktree "${n}". Worktrees: ${trees.map((t) => basename(t)).join(', ')} (or --all).`);
-    return hit;
+    const exact = trees.find((t) => same(t, real(resolve(room.root, n))));
+    if (exact) return exact;
+    const byName = trees.filter((t) => same(basename(t), n));
+    if (byName.length === 1) return byName[0];
+    if (byName.length > 1) throw new BoardError(`"${n}" names ${byName.length} worktrees: ${byName.join(', ')}. Give its path.`);
+    throw new BoardError(`No worktree "${n}". Worktrees: ${trees.map((t) => basename(t)).join(', ')} (or --all).`);
   });
 }
 
 /** Each worktree's setup: which harnesses, and what board init would update there. */
 export function worktreeReport(room: Room, entry: string = CLI_ENTRY): string {
   const trees = worktrees(room);
+  if (!trees.length) return 'No worktrees: this repo has none checked out.';
   return trees
     .map((t, i) => {
       const has = harnessesIn(t);
-      const stale = has.length ? staleSetup(room, t, entry) : [];
-      const state = !has.length ? 'not set up' : `set up for ${has.join(', ')}${stale.length ? `; older than board init writes (/init ${initFor(stale).join(' ')} ${basename(t)})` : ''}`;
-      return `${basename(t)}${i === 0 && room.gitCommonDir ? ' (main)' : ''}: ${state}  ${t}`;
+      const stale = staleSetup(room, t, entry);
+      const fix = stale.length ? `; older than board init writes (/init ${initFor(stale).join(' ')} ${basename(t)})` : '';
+      // Pi and DeepSeek Harness load the board machine-wide; here they leave only the instructions (7).
+      const state = has.length ? `set up for ${has.join(', ')}` : boardInstructionsIn(t) ? 'the board instructions only (Pi and DeepSeek Harness load the board machine-wide)' : 'not set up';
+      return `${basename(t)}${i === 0 ? ' (main)' : ''}: ${state}${fix}  ${t}`;
     })
     .join('\n');
 }
 
-/** The harnesses whose board setup a worktree has: its MCP entries and hooks (dsh and Pi are machine-wide). */
+/**
+ * The harnesses whose board setup a worktree has: the board's own MCP entry or
+ * hooks (a hook running the board CLI's `hook` command), not just any hook (astra's
+ * review of d716808, 7). Pi and DeepSeek Harness are set up machine-wide, not here.
+ */
 export function harnessesIn(tree: string): HarnessName[] {
-  const read = (...p: string[]) => {
+  const json = (...p: string[]): Record<string, any> => {
     try {
-      return readFileSync(join(tree, ...p), 'utf8');
+      const v = JSON.parse(stripJsonc(readFileSync(join(tree, ...p), 'utf8')).trim() || '{}');
+      return isObject(v) ? v : {};
     } catch {
-      return '';
+      return {};
     }
   };
+  const commands = (v: unknown): string[] =>
+    Array.isArray(v) ? v.flatMap(commands) : isObject(v) ? Object.entries(v).flatMap(([k, x]) => (k === 'command' && typeof x === 'string' ? [x] : commands(x))) : [];
+  const boardHook = (cmds: string[], codex: boolean) => cmds.some((c) => (codex ? /\shook codex\s/ : /\shook (?!codex\b)[a-z-]+\s*$/).test(c) && /index\.[cm]?[jt]s|\bboard\b/.test(c));
   const has: HarnessName[] = [];
-  if (/"board"\s*:/.test(read('.mcp.json')) || /\bhook\b/.test(read('.claude', 'settings.local.json'))) has.push('claude');
-  if (/\bhook codex\b/.test(read('.codex', 'hooks.json'))) has.push('codex');
-  if (/"board"\s*:/.test(read('opencode.json') || read('opencode.jsonc'))) has.push('opencode');
+  if (isObject(json('.mcp.json').mcpServers?.board) || boardHook(commands(json('.claude', 'settings.local.json').hooks), false)) has.push('claude');
+  if (boardHook(commands(json('.codex', 'hooks.json')), true)) has.push('codex');
+  if (isObject(json(existsSync(join(tree, 'opencode.json')) ? 'opencode.json' : 'opencode.jsonc').mcp?.board)) has.push('opencode');
   return has;
+}
+
+/** Whether a worktree has the board's instructions (the AGENTS.md block or a skill copy). */
+function boardInstructionsIn(tree: string): boolean {
+  let agents = '';
+  try {
+    agents = readFileSync(join(tree, 'AGENTS.md'), 'utf8');
+  } catch {}
+  return agents.includes(BLOCK_BEGIN) || existsSync(join(tree, '.agents', 'skills', 'agent-board', 'SKILL.md'));
 }
 
 /** The CLI the installed configs launch: this checkout's entry point, as source or as built. */
@@ -1022,7 +1060,7 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
   // Out of git, as .board/ is: they hold this machine's paths, or only the board's
   // instructions (the user, Nov 21). Not ones the repo already tracks.
   const written = lines.filter((l) => l.startsWith('Wrote ')).map((l) => l.slice('Wrote '.length));
-  const excluded = excludeSetupFiles(room.gitCommonDir, [...new Set(written)]);
+  const excluded = excludeSetupFiles(room, [...new Set(written)]);
   if (excluded.length) lines.push(`Kept out of git (in .git/info/exclude; tracked files are left alone): ${excluded.join(', ')}.`);
   return lines;
 }

@@ -1474,31 +1474,39 @@ describe('Codex thread discovery (MCP server startup)', () => {
 });
 
 describe("a resume told by its window's command line (Codex 0.171 leaves nothing else; the user, live, Nov 21)", () => {
-  it('reads codex resume, with or without a thread, past options before it', () => {
-    expect(resumeArgs('resume')).toEqual({ thread: null });
-    expect(resumeArgs('resume --last')).toEqual({ thread: null });
-    expect(resumeArgs('resume 01A1F971-769F-7392-B146-51911D70D119')).toEqual({ thread: '01a1f971-769f-7392-b146-51911d70d119' });
-    expect(resumeArgs('-m gpt-6.2-sol -c model_reasoning_effort=high resume 01a1f971-769f-7392-b146-51911d70d119')).toEqual({
-      thread: '01a1f971-769f-7392-b146-51911d70d119',
-    });
+  it('reads codex resume [SESSION_ID] [PROMPT]: the session by id or name, past options and their quoted values', () => {
+    const id = '01a1f971-769f-7392-b146-51911d70d119';
+    expect(resumeArgs('resume')).toEqual({ thread: null, name: null });
+    expect(resumeArgs('resume --last')).toEqual({ thread: null, name: null });
+    expect(resumeArgs(`resume ${id.toUpperCase()}`)).toEqual({ thread: id, name: null });
+    expect(resumeArgs(`-m gpt-6.2-sol -c model_reasoning_effort=high resume ${id}`)).toEqual({ thread: id, name: null });
+    // A named session, with a UUID in its prompt: the name is the session (astra's review of 076e726, 3).
+    expect(resumeArgs(`resume named-session ${id}`)).toEqual({ thread: null, name: 'named-session' });
+    expect(resumeArgs(`resume "my session" "look at ${id}"`)).toEqual({ thread: null, name: 'my session' });
+    // A quoted option value with a space is one value.
+    expect(resumeArgs(`--cd "C:/Work Tree" resume ${id}`)).toEqual({ thread: id, name: null });
+    expect(resumeArgs(`-C "C:/Work Tree" resume --last`)).toEqual({ thread: null, name: null });
     expect(resumeArgs('')).toBeNull();
     expect(resumeArgs('-m gpt-6.2-sol')).toBeNull();
     expect(resumeArgs('exec resume')).toBeNull(); // another subcommand
     expect(resumeArgs('"please resume the work"')).toBeNull(); // a prompt
+    expect(resumeArgs('-m resume')).toBeNull(); // an option's value, not the subcommand
   });
 
-  it('takes the newest window opened shortly before the server, and only when it is a resume', () => {
+  it('takes the one window opened shortly before the server, when it is a resume; another window near it makes it ambiguous', () => {
     const t0 = Date.UTC(2026, 10, 20, 15, 5, 16);
     const w = (secsBefore: number, args: string, pid = 1) => ({ pid, started: t0 - secsBefore * 1000, args });
     // Live: the picker window 3 s before the server.
-    expect(resumeWindowSignal([w(3, 'resume')], t0)).toEqual({ thread: null });
+    expect(resumeWindowSignal([w(3, 'resume')], t0)).toEqual({ thread: null, name: null, at: t0 - 3000 });
     // A picker browsed for a minute still counts; past the limit it doesn't.
-    expect(resumeWindowSignal([w(60, 'resume')], t0)).toEqual({ thread: null });
+    expect(resumeWindowSignal([w(60, 'resume')], t0)).toMatchObject({ thread: null });
     expect(resumeWindowSignal([w(RESUME_WINDOW_MS / 1000 + 1, 'resume')], t0)).toBeNull();
-    // A newer window that isn't a resume wins: an older resume window (another directory's) vouches for nothing.
+    // Another window in the span, before or just after: either could be the one (astra's review of 076e726, 1).
     expect(resumeWindowSignal([w(30, 'resume', 1), w(2, '', 2)], t0)).toBeNull();
-    // One opened after the server isn't the one that started it.
-    expect(resumeWindowSignal([w(30, 'resume', 1), w(-20, '', 2)], t0)).toEqual({ thread: null });
+    expect(resumeWindowSignal([w(1, '', 1), w(-1, 'resume', 2)], t0)).toBeNull(); // a launch, then a picker after the server
+    expect(resumeWindowSignal([w(-1, 'resume')], t0)).toBeNull(); // opened after the server: not its window
+    // Long before the span, or well after the server: not in question.
+    expect(resumeWindowSignal([w(30, 'resume', 1), w(-20, '', 2), w(600, '', 3)], t0)).toMatchObject({ thread: null });
     expect(resumeWindowSignal(null, t0)).toBeNull();
     expect(resumeWindowSignal([{ pid: 1, started: t0 - 1000 }], t0)).toBeNull(); // no command line read
   });
@@ -1511,7 +1519,7 @@ describe("a resume told by its window's command line (Codex 0.171 leaves nothing
     const source = (threads: CodexThread[]) => ({ listLoaded: async () => threads.map((t) => t.id), readThread: async (x: string) => threads.find((t) => t.id === x)! });
     const resumed = thread(id(t0 - 13 * 60_000, 1)); // made 13 minutes ago, resumed now
     const signal = resumeWindowSignal([{ pid: 1, started: t0 - 3000, args: 'resume' }], t0)!;
-    const at = (t: CodexThread) => (signal.thread === null || signal.thread === t.id ? t0 : null);
+    const at = (t: CodexThread) => (signal.thread === null || signal.thread === t.id ? signal.at : null);
     // Without the window's word, nothing marks it resumed: the miss the user hit.
     expect((await discover(source([resumed]), 'F:/project', t0)).thread).toBeNull();
     expect((await discover(source([resumed]), 'F:/project', t0, undefined, undefined, at)).thread?.id).toBe(resumed.id);
@@ -1521,6 +1529,10 @@ describe("a resume told by its window's command line (Codex 0.171 leaves nothing
     // `resume <id>` names it.
     const named = (t: CodexThread) => (t.id === resumed.id ? t0 : null);
     expect((await discover(source([resumed]), 'F:/project', t0, undefined, undefined, named)).thread?.id).toBe(resumed.id);
+    // A subagent made just before this server is newer than the window's resume: the
+    // server is the child's, not the parent's (astra's review of 076e726, 2).
+    const child: CodexThread = { ...thread(id(t0 - 200, 3)), parentThreadId: resumed.id };
+    expect(await discover(source([resumed, child]), 'F:/project', t0, undefined, undefined, at)).toEqual({ thread: null, subagent: true });
   });
 });
 

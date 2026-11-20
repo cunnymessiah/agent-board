@@ -241,6 +241,8 @@ export interface CodexThread {
   ephemeral?: boolean;
   /** Who started it: `user` for a conversation, `system` for Codex's own helper threads, `guardian_review` for its approval reviewer. */
   threadSource?: string | null;
+  /** The session's name, which `codex resume <name>` takes (0.171). */
+  name?: string | null;
   /** How it was started: `{ subAgent: { other: 'guardian' } }` for the approval reviewer, say. */
   source?: unknown;
 }
