@@ -1,4 +1,4 @@
-import { HARNESSES, type HarnessName, initHarnesses } from '../cli/setup.ts';
+import { HARNESSES, type HarnessName, initHarnesses, pickWorktrees, worktreeReport } from '../cli/setup.ts';
 import { claimPaths, clearClaimsAsUser, renameAsUser, setRoleAsUser } from '../tools/actions.ts';
 import { type Board, BoardError, capText, claimLines, formatProfile, formatWho, normalizeChannel, worktreeOf } from '../core/index.ts';
 
@@ -32,7 +32,8 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'claims', args: '[@handle]', help: "List who holds which files, or one agent's claims" },
   { name: 'unclaim', args: '@handle [path…]', help: "Clear an agent's claims, all or the named paths; a board notice tells it" },
   { name: 'forget', args: '@handle…', help: 'Remove stale agents from the board (offline ones only); a model that joins again gets a handle again' },
-  { name: 'init', args: 'claude|codex|opencode|dsh|pi…', help: 'Set up harnesses in this repo (hooks, MCP config, skill), as board init does' },
+  { name: 'init', args: 'claude|codex|opencode|dsh|pi… [--all|worktree…]', help: 'Set up harnesses in this repo (hooks, MCP config, skill), as board init does; --all or named worktrees for others' },
+  { name: 'worktrees', args: '', help: "List the repo's worktrees and which harnesses each is set up for" },
   { name: 'doctor', args: '', help: 'Check the setup, as board doctor does: harnesses, daemons, stale code' },
   { name: 'help', args: '', help: 'Show these commands' },
 ];
@@ -271,15 +272,25 @@ function run(board: Board, input: string, current: string): CommandResult {
     }
 
     case 'init': {
-      const which = words.map((w) => w.toLowerCase().replace(/^--/, ''));
-      const unknown = which.filter((w) => !(HARNESSES as readonly string[]).includes(w));
-      if (!which.length || unknown.length) {
-        throw new BoardError(`${unknown.length ? `Unknown harness ${unknown.join(', ')}. ` : ''}Usage: /init ${HARNESSES.join(' ')} (any of them).`);
+      const isHarness = (w: string) => (HARNESSES as readonly string[]).includes(w.toLowerCase().replace(/^--/, ''));
+      const which = words.filter(isHarness).map((w) => w.toLowerCase().replace(/^--/, '')) as HarnessName[];
+      const all = words.some((w) => /^(--)?all$/i.test(w));
+      const names = words.filter((w) => !isHarness(w) && !/^(--)?all$/i.test(w));
+      if (!which.length) {
+        throw new BoardError(`${names.length ? `Unknown harness ${names.join(', ')}. ` : ''}Usage: /init ${HARNESSES.join(' ')} (any of them) [--all | worktree…]; /worktrees lists the worktrees.`);
       }
-      // Into the worktree `board web` was started in, which serves the whole repo's board.
-      const dest = worktreeOf(board.room);
-      return { text: shortenWritten(initHarnesses(board.room, which as HarnessName[], dest), dest).join('\n') };
+      // Into the worktree `board web` was started in, unless others are named: each
+      // needs its own, since board init keeps its files out of git (the user, Nov 21).
+      const trees = pickWorktrees(board.room, names, all, worktreeOf(board.room));
+      const out = trees.map((dest) => {
+        const lines = shortenWritten(initHarnesses(board.room, which, dest), dest);
+        return trees.length > 1 ? [`In ${dest}:`, ...lines.map((l) => '  ' + l)].join('\n') : lines.join('\n');
+      });
+      return { text: out.join('\n') };
     }
+
+    case 'worktrees':
+      return { text: worktreeReport(board.room) };
 
     case 'doctor':
       throw new BoardError('Usage: /doctor (no arguments)'); // runSlash runs it

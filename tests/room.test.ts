@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { initHarnesses } from '../src/cli/setup.ts';
+import { runCommand } from '../src/web/commands.ts';
 import { Board, NoRoomError, ancestors, boardExcludePattern, boardInGitDir, coreBare, isGitDir, notesHint, resolveRoom, worktreeOf } from '../src/core/index.ts';
 import { sessionStart } from '../src/hooks/claude.ts';
 import { postAction } from '../src/tools/actions.ts';
@@ -173,6 +174,42 @@ describe('resolveRoom', () => {
     initHarnesses(room, ['claude', 'codex'], repo);
     const again = readFileSync(join(room.gitCommonDir!, 'info', 'exclude'), 'utf8').split(/\r?\n/);
     expect(again.filter((l) => l === '/.mcp.json')).toHaveLength(1);
+  });
+
+  it("/worktrees lists each worktree's setup, and /init sets up all of them or the ones named (the user, Nov 21)", () => {
+    const base = tempDir();
+    const repo = join(base, 'repo');
+    execFileSync('git', ['init', '-q', repo]);
+    git(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    git(repo, 'worktree', 'add', '-q', join(base, 'wt-a'), '-b', 'a');
+    git(repo, 'worktree', 'add', '-q', join(base, 'wt-b'), '-b', 'b');
+    const board = Board.open(resolveRoom(repo, {}));
+    try {
+      // Set up where board web runs: the others have nothing (their files aren't in git).
+      runCommand(board, '/init claude codex', 'general');
+      let report = runCommand(board, '/worktrees', 'general').text.split('\n');
+      expect(report).toHaveLength(3);
+      expect(report[0]).toMatch(/^repo \(main\): set up for claude, codex {2}/);
+      expect(report[1]).toMatch(/^wt-a: not set up {2}/);
+      expect(report[2]).toMatch(/^wt-b: not set up {2}/);
+      // One by name.
+      expect(runCommand(board, '/init codex wt-a', 'general').text).toMatch(/Wrote .*hooks\.json/);
+      expect(existsSync(join(base, 'wt-a', '.codex', 'hooks.json'))).toBe(true);
+      expect(existsSync(join(base, 'wt-b', '.codex', 'hooks.json'))).toBe(false);
+      expect(() => runCommand(board, '/init codex nowhere', 'general')).toThrow(/No worktree "nowhere"\. Worktrees: repo, wt-a, wt-b/);
+      // All of them, each said apart.
+      const all = runCommand(board, '/init claude codex --all', 'general').text;
+      expect(all.match(/^In .*$/gm)).toHaveLength(3);
+      report = runCommand(board, '/worktrees', 'general').text.split('\n');
+      expect(report.every((l) => /: set up for claude, codex {2}/.test(l))).toBe(true);
+      // Their files stay out of git in every worktree, through the shared info/exclude.
+      for (const wt of ['wt-a', 'wt-b']) {
+        expect(execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: join(base, wt), encoding: 'utf8' }).trim(), wt).toBe('');
+      }
+      expect(() => runCommand(board, '/init --all', 'general')).toThrow(/Usage: \/init/);
+    } finally {
+      board.close();
+    }
   });
 
   it('board init in a linked worktree sets up that worktree, on the shared board (sol project review #4)', () => {

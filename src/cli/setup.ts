@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -614,6 +615,73 @@ export function installPi(root: string, entry: string = CLI_ENTRY, env: NodeJS.P
 
 export const HARNESSES = ['claude', 'codex', 'opencode', 'dsh', 'pi'] as const;
 export type HarnessName = (typeof HARNESSES)[number];
+
+/**
+ * The repo's worktrees (`git worktree list`), the main one first: each needs its
+ * own setup, since board init keeps its files out of git and `git worktree add`
+ * checks out only tracked ones. Bare entries and ones whose folder is gone are
+ * left out. Just the room's root outside git.
+ */
+export function worktrees(room: Room): string[] {
+  if (!room.gitCommonDir) return [room.root];
+  try {
+    const out = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: room.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 10_000 });
+    const trees: string[] = [];
+    for (const block of out.replace(/\r\n/g, '\n').split('\n\n')) {
+      const path = /^worktree (.+)$/m.exec(block)?.[1];
+      if (!path || /^bare$/m.test(block) || !existsSync(path)) continue;
+      trees.push(resolve(path));
+    }
+    return trees.length ? trees : [room.root];
+  } catch {
+    return [room.root];
+  }
+}
+
+/**
+ * The worktrees `/init` or `board init` sets up: every one for `all`; those named
+ * by path or folder name; else `current`. An unknown name is an error listing them.
+ */
+export function pickWorktrees(room: Room, names: string[], all: boolean, current: string): string[] {
+  const trees = worktrees(room);
+  if (all) return trees;
+  if (!names.length) return [current];
+  const same = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  return names.map((n) => {
+    const hit = trees.find((t) => same(t, resolve(room.root, n)) || same(basename(t), n));
+    if (!hit) throw new BoardError(`No worktree "${n}". Worktrees: ${trees.map((t) => basename(t)).join(', ')} (or --all).`);
+    return hit;
+  });
+}
+
+/** Each worktree's setup: which harnesses, and what board init would update there. */
+export function worktreeReport(room: Room, entry: string = CLI_ENTRY): string {
+  const trees = worktrees(room);
+  return trees
+    .map((t, i) => {
+      const has = harnessesIn(t);
+      const stale = has.length ? staleSetup(room, t, entry) : [];
+      const state = !has.length ? 'not set up' : `set up for ${has.join(', ')}${stale.length ? `; older than board init writes (/init ${initFor(stale).join(' ')} ${basename(t)})` : ''}`;
+      return `${basename(t)}${i === 0 && room.gitCommonDir ? ' (main)' : ''}: ${state}  ${t}`;
+    })
+    .join('\n');
+}
+
+/** The harnesses whose board setup a worktree has: its MCP entries and hooks (dsh and Pi are machine-wide). */
+export function harnessesIn(tree: string): HarnessName[] {
+  const read = (...p: string[]) => {
+    try {
+      return readFileSync(join(tree, ...p), 'utf8');
+    } catch {
+      return '';
+    }
+  };
+  const has: HarnessName[] = [];
+  if (/"board"\s*:/.test(read('.mcp.json')) || /\bhook\b/.test(read('.claude', 'settings.local.json'))) has.push('claude');
+  if (/\bhook codex\b/.test(read('.codex', 'hooks.json'))) has.push('codex');
+  if (/"board"\s*:/.test(read('opencode.json') || read('opencode.jsonc'))) has.push('opencode');
+  return has;
+}
 
 /** The CLI the installed configs launch: this checkout's entry point, as source or as built. */
 export const CLI_ENTRY = fileURLToPath(new URL(`./index${extname(fileURLToPath(import.meta.url))}`, import.meta.url));

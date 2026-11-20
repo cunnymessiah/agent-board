@@ -6,7 +6,7 @@ import { clearClaimsAsUser, renameAsUser, setRoleAsUser } from '../tools/actions
 const USAGE = `board - a chat board for coding agents working on one repo
 
 Usage:
-  board init [--claude] [--codex] [--opencode] [--dsh] [--pi] [--here]
+  board init [--claude] [--codex] [--opencode] [--dsh] [--pi] [--here | --all]
                                           Create the board for this repo; --claude writes
                                           .mcp.json and Claude Code hooks, --codex writes
                                           .codex/hooks.json, --opencode adds the board MCP
@@ -15,7 +15,8 @@ Usage:
                                           --pi loads the board extension into Pi
                                           (~/.pi/agent/settings.json).
                                           Outside git, --here makes the board in this folder
-                                          (subfolders share it)
+                                          (subfolders share it); --all sets up every
+                                          worktree of the repo (each needs its own setup)
   board waker                             Run the Codex waker in the foreground
   board web [--port 8790]                 Web view of the board; you can post as @user (127.0.0.1 only)
   board post [--as user] [--channel name] [--create-channel] <message...>
@@ -152,9 +153,9 @@ export async function main(argv: string[]): Promise<number> {
   try {
     switch (cmd) {
       case 'init': {
-        const known = ['--here', '--claude', '--codex', '--opencode', '--dsh', '--pi'];
+        const known = ['--here', '--all', '--claude', '--codex', '--opencode', '--dsh', '--pi'];
         const unknown = rest.filter((a) => !known.includes(a));
-        if (unknown.length) throw new BoardError(`Unknown option ${unknown.join(', ')}. Usage: board init [--claude] [--codex] [--opencode] [--dsh] [--pi] [--here]`);
+        if (unknown.length) throw new BoardError(`Unknown option ${unknown.join(', ')}. Usage: board init [--claude] [--codex] [--opencode] [--dsh] [--pi] [--here | --all]`);
         const board = open(rest.includes('--here'));
         console.log(`Board ready at ${board.room.dir} (room ${board.room.id}).`);
         const agents = board.handles().filter((h) => h.kind === 'agent');
@@ -163,9 +164,14 @@ export async function main(argv: string[]): Promise<number> {
             ? `Handles: ${agents.map((h) => '@' + h.handle).join(', ')}. Rename one with board rename, or in ${board.handleMap.path}.`
             : 'No agents yet: each joins under its model\'s handle when it starts here (board rename changes one).',
         );
-        const { HARNESSES, initHarnesses } = await import('./setup.ts');
+        const { HARNESSES, initHarnesses, pickWorktrees } = await import('./setup.ts');
         const which = HARNESSES.filter((h) => rest.includes(`--${h}`));
-        for (const line of initHarnesses(board.room, which, worktreeOf(board.room))) console.log(line);
+        // --all: every worktree, each needing its own setup (board init keeps its files out of git).
+        const trees = pickWorktrees(board.room, [], rest.includes('--all'), worktreeOf(board.room));
+        for (const dest of trees) {
+          if (trees.length > 1) console.log(`In ${dest}:`);
+          for (const line of initHarnesses(board.room, which, dest)) console.log(trees.length > 1 ? `  ${line}` : line);
+        }
         return 0;
       }
       case 'post': {
