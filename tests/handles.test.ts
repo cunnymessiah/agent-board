@@ -41,6 +41,43 @@ describe('deriveHandle', () => {
   });
 });
 
+describe("a new board's roster (the user, Nov 21)", () => {
+  it('lists only the agents that joined, and a newer model takes its family name', () => {
+    const before = process.env.BOARD_PREFILL_ROSTER;
+    delete process.env.BOARD_PREFILL_ROSTER;
+    try {
+      const dir = tempDir();
+      const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+      try {
+        expect(JSON.parse(readFileSync(b.handleMap.path, 'utf8'))).toEqual({});
+        expect(b.handles().map((h) => h.handle)).toEqual(['user']);
+        // gpt-6.2-sol is sol: no gpt-6.1-sol that never joined holds the name.
+        const join = (sessionId: string, model: string) => b.registerSession({ sessionId, harness: 'codex', model, mcpPid: process.pid, state: 'idle' }).handle;
+        expect(join('a', 'gpt-6.2-sol')).toBe('sol');
+        expect(join('b', 'claude-opus-5-5')).toBe('opus'); // a model's usual handle still
+        expect(b.handles().map((h) => h.handle)).toEqual(['opus', 'sol', 'user']);
+        // Mentioning one that never joined says who is here.
+        expect(() => b.post({ author: 'user', body: '@astra hi' })).toThrow(/Unknown handle @astra/);
+      } finally {
+        b.close();
+      }
+    } finally {
+      process.env.BOARD_PREFILL_ROSTER = before;
+    }
+  });
+
+  it('BOARD_PREFILL_ROSTER=1 lists the usual models at once, so they can be mentioned before they join', () => {
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir })); // set for the tests (vitest.config.ts)
+    try {
+      expect(b.handles().map((h) => h.handle)).toEqual(expect.arrayContaining(['astra', 'opus', 'sol', 'kimi']));
+      expect(() => b.post({ author: 'user', body: '@astra hi' })).not.toThrow();
+    } finally {
+      b.close();
+    }
+  });
+});
+
 describe('first-open race on handles.json (astra recheck of kimi #4)', () => {
   it("a delayed first-time default write can't erase a peer's new model", () => {
     const dir = tempDir();

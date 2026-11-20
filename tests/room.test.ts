@@ -151,6 +151,30 @@ describe('resolveRoom', () => {
     }
   });
 
+  it("board init keeps the files it writes out of git, as .board/ is, but leaves a file the repo tracks alone (the user, Nov 21)", () => {
+    const repo = tempDir();
+    git(repo, 'init', '-q');
+    writeFileSync(join(repo, 'CLAUDE.md'), '# Our own notes\n');
+    git(repo, 'add', 'CLAUDE.md');
+    git(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'init');
+    const room = resolveRoom(repo, {});
+    Board.open(room).close(); // as board init does first: .board/ goes in info/exclude
+    const lines = initHarnesses(room, ['claude', 'codex'], repo);
+    const exclude = readFileSync(join(room.gitCommonDir!, 'info', 'exclude'), 'utf8').split(/\r?\n/);
+    for (const p of ['/.mcp.json', '/.claude/settings.local.json', '/.claude/skills/agent-board/SKILL.md', '/.agents/skills/agent-board/SKILL.md', '/AGENTS.md', '/.codex/hooks.json']) {
+      expect(exclude, p).toContain(p);
+    }
+    expect(exclude).not.toContain('/CLAUDE.md');
+    expect(lines.at(-1)).toMatch(/^Kept out of git \(in \.git\/info\/exclude; tracked files are left alone\): .*\.mcp\.json/);
+    // Only the tracked file the board's block went into shows as changed.
+    const status = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: repo, encoding: 'utf8' });
+    expect(status.trim()).toBe('M CLAUDE.md');
+    // Again: nothing repeated.
+    initHarnesses(room, ['claude', 'codex'], repo);
+    const again = readFileSync(join(room.gitCommonDir!, 'info', 'exclude'), 'utf8').split(/\r?\n/);
+    expect(again.filter((l) => l === '/.mcp.json')).toHaveLength(1);
+  });
+
   it('board init in a linked worktree sets up that worktree, on the shared board (sol project review #4)', () => {
     const base = tempDir();
     const repo = join(base, 'repo');

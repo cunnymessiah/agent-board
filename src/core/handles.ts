@@ -133,14 +133,21 @@ export class HandleMap {
   }
 
   /**
-   * Creates the file with the defaults unless it exists, atomically: a hard link
-   * fails if the target exists. Another process may have created the file and
-   * added a model between our check and this write, and a replacing write would
-   * erase that mapping (astra's recheck of kimi #4).
+   * Creates the file, empty, unless it exists, atomically: a hard link fails if
+   * the target exists. Another process may have created the file and added a
+   * model between our check and this write, and a replacing write would erase
+   * that mapping (astra's recheck of kimi #4). Empty: the roster lists the agents
+   * that joined, not every model with a default handle, which also reserved those
+   * handles from newer models (gpt-6.2-sol became sol2 beside a gpt-6.1-sol that
+   * never joined; the user, Nov 21). A model's default handle is still the one
+   * it gets when it joins (see handleFor).
    */
   createDefaults(): void {
     const tmp = `${this.path}.${process.pid}.init.tmp`;
-    writeFileSync(tmp, JSON.stringify(DEFAULT_HANDLES, null, 2) + '\n');
+    // BOARD_PREFILL_ROSTER=1: the usual models' handles at once, so they can be
+    // mentioned (and their mentions wait) before they first join.
+    const empty = JSON.stringify(process.env.BOARD_PREFILL_ROSTER === '1' ? DEFAULT_HANDLES : {}, null, 2) + '\n';
+    writeFileSync(tmp, empty);
     try {
       linkSync(tmp, this.path);
     } catch (e) {
@@ -149,7 +156,7 @@ export class HandleMap {
       // No hard links here (FAT32 or exFAT, some network drives): an exclusive
       // create, which still never replaces a file another process made (opus's final review, F15).
       try {
-        writeFileSync(this.path, JSON.stringify(DEFAULT_HANDLES, null, 2) + '\n', { flag: 'wx' });
+        writeFileSync(this.path, empty, { flag: 'wx' });
       } catch (e2) {
         if ((e2 as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
       }

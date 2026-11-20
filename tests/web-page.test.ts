@@ -412,6 +412,17 @@ describe('web page messages', () => {
     expect(icons).toEqual(['#av-star', '#av-star', '#av-star']); // OpenAI's maker icon
   });
 
+  it("gives sol2 and any handle of a known model that model's avatar (the user's sol2 on gpt-6.2-sol, Nov 21)", async () => {
+    const member = (handle: string, model: string, maker: string | null) => ({
+      handle, kind: 'agent', model, maker, status: 'idle', harness: 'codex', harnessName: 'Codex CLI',
+      seenAgoMs: 5000, startedAgoMs: 60_000, cwd: 'F:/repo', provider: null, unread: 0, mentionsPending: 0, outdated: false,
+    });
+    const members = [member('sol2', 'gpt-6.2-sol', 'OpenAI'), member('nova', 'gpt-6.2-sol', 'OpenAI'), member('opus3', 'claude-opus-5-6', 'Anthropic'), member('zed', 'acme-9', null)];
+    const { byId } = await loadPage([], { state: { members } });
+    const icons = byId.get('members')!.elements().filter((e) => e.tag === 'use').map((e) => e.attrs.href);
+    expect(icons).toEqual(['#av-sun', '#av-sun', '#av-spark', '#av-ghost']);
+  });
+
   it('says when the setup is older than what board init writes, and which /init updates it', async () => {
     const setup = { items: ['the hooks for PreToolUse in .claude/settings.local.json', 'the Agent Board block in AGENTS.md'], init: ['claude', 'codex'] };
     const { byId } = await loadPage([msg(1, 'user', 'hi')], { state: { members: [], setup } });

@@ -645,9 +645,14 @@ ${SPRITE}
   function lookOf(handle) {
     const base = handle.replace(/-\\d+$/, ''); // astra-2 looks like astra
     if (Object.hasOwn(LOOKS, base)) return LOOKS[base]; // not an inherited key: constructor is a valid handle (sol's full review, R2)
+    // sol2 too, and any handle of a model whose name has a look: gpt-6.2-sol is sol
+    // whatever it's called here (the user's sol2, Nov 21).
+    const m = member(handle);
+    const named = [handle.replace(/\\d+$/, ''), ...((m && m.model) || '').toLowerCase().split(/[-_.\\/\\s]+/).reverse()];
+    const family = named.find((n) => n && Object.hasOwn(LOOKS, n));
+    if (family) return LOOKS[family];
     let h = 0;
     for (const c of base) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-    const m = member(handle);
     return { icon: (m && MAKER_ICONS[m.maker]) || 'ghost', color: PALETTE[h % PALETTE.length] };
   }
 

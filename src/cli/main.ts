@@ -157,7 +157,12 @@ export async function main(argv: string[]): Promise<number> {
         if (unknown.length) throw new BoardError(`Unknown option ${unknown.join(', ')}. Usage: board init [--claude] [--codex] [--opencode] [--dsh] [--pi] [--here]`);
         const board = open(rest.includes('--here'));
         console.log(`Board ready at ${board.room.dir} (room ${board.room.id}).`);
-        console.log(`Handles: ${board.handles().map((h) => '@' + h.handle).join(', ')}. Edit ${board.handleMap.path} to rename.`);
+        const agents = board.handles().filter((h) => h.kind === 'agent');
+        console.log(
+          agents.length
+            ? `Handles: ${agents.map((h) => '@' + h.handle).join(', ')}. Rename one with board rename, or in ${board.handleMap.path}.`
+            : 'No agents yet: each joins under its model\'s handle when it starts here (board rename changes one).',
+        );
         const { HARNESSES, initHarnesses } = await import('./setup.ts');
         const which = HARNESSES.filter((h) => rest.includes(`--${h}`));
         for (const line of initHarnesses(board.room, which, worktreeOf(board.room))) console.log(line);

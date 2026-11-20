@@ -219,6 +219,39 @@ export function excludeFromGit(gitCommonDir: string | null, pattern: string): vo
 }
 
 /**
+ * Keeps the setup files board init wrote out of git, as `.board/` is: each one
+ * git doesn't track goes in `info/exclude`, rooted at its worktree. One the repo
+ * tracks (its own CLAUDE.md, say) is left as it is: the block init added shows as
+ * an edit, for the owner to commit or not. Returns the files excluded.
+ */
+export function excludeSetupFiles(gitCommonDir: string | null, files: string[]): string[] {
+  if (!gitCommonDir || !files.length) return [];
+  const done: string[] = [];
+  for (const file of files) {
+    const top = worktreeContaining(dirname(file));
+    if (!top) continue;
+    let real: string;
+    try {
+      real = realpathSync(file);
+    } catch {
+      continue;
+    }
+    const rel = relative(top, real).replace(/\\/g, '/');
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
+    try {
+      // Tracked: listed by ls-files. Untracked, or git unreadable: nothing listed.
+      const tracked = execFileSync('git', ['ls-files', '--', rel], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
+      if (tracked) continue;
+    } catch {
+      continue;
+    }
+    excludeFromGit(gitCommonDir, `/${rel}`);
+    done.push(rel);
+  }
+  return done;
+}
+
+/**
  * For an agent working in `cwd` whose own `.board/notes/` isn't the board's (in
  * a linked worktree, or with the board kept in a git dir): where notes go
  * instead, since one written there is a note nobody else finds and the web view

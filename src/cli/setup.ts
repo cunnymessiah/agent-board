@@ -2,7 +2,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BoardError, type Room, excludeFromGit } from '../core/index.ts';
+import { BoardError, type Room, excludeFromGit, excludeSetupFiles } from '../core/index.ts';
 
 /** The etiquette skill shipped with the package (works from src/ and dist/). */
 const SKILL_SOURCE = fileURLToPath(new URL('../../skill/SKILL.md', import.meta.url));
@@ -951,5 +951,10 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
     for (const f of installPi(dest, entry)) lines.push(`Wrote ${f}`);
     lines.push('Pi: run /reload in open sessions (new ones load the extension); a session joins when it starts.');
   }
+  // Out of git, as .board/ is: they hold this machine's paths, or only the board's
+  // instructions (the user, Nov 21). Not ones the repo already tracks.
+  const written = lines.filter((l) => l.startsWith('Wrote ')).map((l) => l.slice('Wrote '.length));
+  const excluded = excludeSetupFiles(room.gitCommonDir, [...new Set(written)]);
+  if (excluded.length) lines.push(`Kept out of git (in .git/info/exclude; tracked files are left alone): ${excluded.join(', ')}.`);
   return lines;
 }
