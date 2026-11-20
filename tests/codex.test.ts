@@ -1533,6 +1533,15 @@ describe("a resume told by its window's command line (Codex 0.171 leaves nothing
     // server is the child's, not the parent's (astra's review of 076e726, 2).
     const child: CodexThread = { ...thread(id(t0 - 200, 3)), parentThreadId: resumed.id };
     expect(await discover(source([resumed, child]), 'F:/project', t0, undefined, undefined, at)).toEqual({ thread: null, subagent: true });
+    // A picker opened a minute ago, counted near at the 15 s edge: a child made at that edge is
+    // still newer, by when the window really opened (astra's verification of 6e14aa2, 1).
+    const picker = (t: CodexThread) => (t.id === resumed.id ? { at: t0 - 14_999, opened: t0 - 60_000 } : null);
+    for (const age of [14_998, 14_999, 15_000]) {
+      const edge: CodexThread = { ...thread(id(t0 - age, 4)), parentThreadId: resumed.id };
+      expect(await discover(source([resumed, edge]), 'F:/project', t0, undefined, undefined, picker), `child ${age} ms old`).toEqual({ thread: null, subagent: true });
+    }
+    // With no child, the picker's resume is still found.
+    expect((await discover(source([resumed]), 'F:/project', t0, undefined, undefined, picker)).thread?.id).toBe(resumed.id);
   });
 });
 

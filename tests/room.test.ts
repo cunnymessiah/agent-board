@@ -238,6 +238,16 @@ describe('resolveRoom', () => {
       expect(existsSync(join(base, 'one', 'review', '.codex', 'hooks.json'))).toBe(false);
       runCommand(board, '/init codex "Feature A"', 'general');
       expect(existsSync(join(base, 'Feature A', '.codex', 'hooks.json'))).toBe(true);
+      // OpenCode, where its installer puts it, is reported (astra's verification of 6e14aa2, 2).
+      initHarnesses(board.room, ['opencode'], join(base, 'Feature A'));
+      expect(harnessesIn(join(base, 'Feature A'))).toEqual(['codex', 'opencode']);
+      // A stale setup's repair hint names a spaced worktree so that following it works (3).
+      writeFileSync(join(base, 'Feature A', '.agents', 'skills', 'agent-board', 'SKILL.md'), 'an old skill\n');
+      const stale = runCommand(board, '/worktrees', 'general').text.split('\n').find((l) => l.startsWith('Feature A'))!;
+      const hint = /\((\/init [^)]*)\)/.exec(stale)![1];
+      expect(hint).toMatch(/"[^"]*Feature A"$/);
+      runCommand(board, hint, 'general');
+      expect(readFileSync(join(base, 'Feature A', '.agents', 'skills', 'agent-board', 'SKILL.md'), 'utf8')).not.toBe('an old skill\n');
       // 7: someone else's hook isn't the board's; the board's instructions alone are said apart.
       mkdirSync(join(base, 'one', 'review', '.claude'), { recursive: true });
       writeFileSync(join(base, 'one', 'review', '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node my-hook.js' }] }] } }));

@@ -132,7 +132,7 @@ export async function discoverThread(
   startedAt: number,
   isClaimed: (threadId: string) => boolean = () => false,
   windowMs = 2 * 60_000,
-  resumedAt: (thread: CodexThread) => number | null = (t) => rolloutResumedAt(t.path),
+  resumedAt: (thread: CodexThread) => number | { at: number; opened: number } | null = (t) => rolloutResumedAt(t.path),
   resumeWindowMs = 15_000,
   windowClosed: (threadId: string) => boolean = () => false,
 ): Promise<CodexThread | null> {
@@ -157,7 +157,7 @@ export async function discover(
   startedAt: number,
   isClaimed: (threadId: string) => boolean = () => false,
   windowMs = 2 * 60_000,
-  resumedAt: (thread: CodexThread) => number | null = (t) => rolloutResumedAt(t.path),
+  resumedAt: (thread: CodexThread) => number | { at: number; opened: number } | null = (t) => rolloutResumedAt(t.path),
   resumeWindowMs = 15_000,
   windowClosed: (threadId: string) => boolean = () => false,
   notes?: DiscoverNotes,
@@ -213,13 +213,18 @@ export async function discover(
     // The rollout's record unless it's out of the window: one left by an earlier
     // resume mustn't hide this one's guardian (sol's review of 42481c9, R1).
     const near = (t: number | null) => t !== null && Math.abs(t - startedAt) <= resumeWindowMs;
-    const rollout = fresh ? null : resumedAt(thread);
+    // A signal may say when it happened apart from the time that counts it as near:
+    // a picker window opened a minute ago is counted near, but a subagent made since
+    // is still newer (astra's verification of 6e14aa2, 1).
+    const said = fresh ? null : resumedAt(thread);
+    const rollout = said !== null && typeof said === 'object' ? said.at : said;
     const resumed = fresh || near(rollout) ? rollout : ((await guardianAt(id)) ?? rollout);
     const recent = fresh || near(resumed);
     if (!recent) notes?.unrecognised.push(id);
     if (!recent && closed) continue;
     unclaimedInDir++;
-    if (recent) candidates.push({ thread, at: fresh ? created! : resumed!, resumed: !fresh });
+    const happened = said !== null && typeof said === 'object' && resumed === said.at ? said.opened : resumed;
+    if (recent) candidates.push({ thread, at: fresh ? created! : happened!, resumed: !fresh });
   }
   if (candidates.every((c) => c.at < newestChild)) return { thread: null, subagent: newestChild > -Infinity };
   const found = candidates.length === 1 && unclaimedInDir === 1 ? candidates[0] : null;

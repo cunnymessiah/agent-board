@@ -680,7 +680,11 @@ export function worktreeReport(room: Room, entry: string = CLI_ENTRY): string {
     .map((t, i) => {
       const has = harnessesIn(t);
       const stale = staleSetup(room, t, entry);
-      const fix = stale.length ? `; older than board init writes (/init ${initFor(stale).join(' ')} ${basename(t)})` : '';
+      // A name /init can take as it's shown: the folder's when it's plain and only its,
+      // else the path, quoted (astra's verification of 6e14aa2, 3).
+      const plain = /^\S+$/.test(basename(t)) && trees.filter((x) => basename(x).toLowerCase() === basename(t).toLowerCase()).length === 1;
+      const target = plain ? basename(t) : `"${t}"`;
+      const fix = stale.length ? `; older than board init writes (/init ${initFor(stale).join(' ')} ${target})` : '';
       // Pi and DeepSeek Harness load the board machine-wide; here they leave only the instructions (7).
       const state = has.length ? `set up for ${has.join(', ')}` : boardInstructionsIn(t) ? 'the board instructions only (Pi and DeepSeek Harness load the board machine-wide)' : 'not set up';
       return `${basename(t)}${i === 0 ? ' (main)' : ''}: ${state}${fix}  ${t}`;
@@ -708,7 +712,9 @@ export function harnessesIn(tree: string): HarnessName[] {
   const has: HarnessName[] = [];
   if (isObject(json('.mcp.json').mcpServers?.board) || boardHook(commands(json('.claude', 'settings.local.json').hooks), false)) has.push('claude');
   if (boardHook(commands(json('.codex', 'hooks.json')), true)) has.push('codex');
-  if (isObject(json(existsSync(join(tree, 'opencode.json')) ? 'opencode.json' : 'opencode.jsonc').mcp?.board)) has.push('opencode');
+  // Where its installer puts it, "mcp" → "servers" (astra's verification of 6e14aa2, 2).
+  const oc = json(existsSync(join(tree, 'opencode.json')) ? 'opencode.json' : 'opencode.jsonc').mcp;
+  if (isObject(oc?.servers?.board) || isObject(oc?.board)) has.push('opencode');
   return has;
 }
 
