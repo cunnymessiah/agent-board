@@ -792,6 +792,61 @@ describe('waker', () => {
     }
   }
 
+  it('steers a mention into the turn in progress, and falls back to the idle wake when the steer fails (the user, live, Nov 21)', async () => {
+    /** A daemon with turn/steer (Codex 0.171), its thread mid-turn. */
+    class SteeringCodex extends FakeCodex {
+      active: string | null = 'turn-user';
+      steered: { threadId: string; turnId: string; text: string }[] = [];
+      steerError: Error | null = null;
+      async activeTurn() {
+        return this.active;
+      }
+      async steerTurn(threadId: string, turnId: string, text: string) {
+        if (this.steerError) throw this.steerError;
+        this.steered.push({ threadId, turnId, text });
+      }
+    }
+    const { open, start } = setup();
+    start('th-1');
+    const board = open();
+    const codex = new SteeringCodex();
+    codex.thread('th-1', 'active');
+    const ac = new AbortController();
+    const log: string[] = [];
+    const running = runWaker(board, codex, { pollMs: 10, turnPollMs: 20, modelPollMs: 20, signal: ac.signal, log: (l) => log.push(l) });
+    try {
+      board.setSessionState('th-1', 'working');
+      // Mid-turn: into that turn, not a new one, with the wake text for its prompt hook.
+      const { message } = board.post({ author: 'opus', body: '@astra the client analysis too', channel: 'general' });
+      await until(() => codex.steered.length === 1);
+      expect(codex.steered[0]).toEqual({ threadId: 'th-1', turnId: 'turn-user', text: wakeMarker() });
+      expect(codex.started).toHaveLength(0);
+      expect(board.getMeta('wake-context:th-1')).toMatch(/^\[board\] @astra: new mention from opus/);
+      expect(board.db.prepare('SELECT status FROM deliveries WHERE message_id = ? AND handle = ?').get(message.id, 'astra')).toEqual({ status: 'sent' });
+      expect(log.some((l) => /^steered @astra in thread th-1 \(turn turn-user, 1 mention\)/.test(l))).toBe(true);
+      // That turn failing gives the mention back, and it isn't steered into again.
+      (codex as any).cbs.forEach((cb: (t: string, turn: CodexTurn) => void) => cb('th-1', { id: 'turn-user', status: 'failed', error: { message: 'boom' } }));
+      await until(() => (board.db.prepare('SELECT status FROM deliveries WHERE message_id = ? AND handle = ?').get(message.id, 'astra') as { status: string }).status === 'pending');
+      await new Promise((r) => setTimeout(r, 100));
+      expect(codex.steered).toHaveLength(1);
+      // A steer that fails (the turn just ended): released, tried once, then the idle wake takes it.
+      codex.active = 'turn-next';
+      codex.steerError = new Error('expected turn id does not match');
+      await until(() => log.some((l) => l.startsWith('turn/steer for @astra failed')));
+      expect(board.getMeta('wake-context:th-1')).toBeNull();
+      await new Promise((r) => setTimeout(r, 100));
+      expect(log.filter((l) => l.startsWith('turn/steer for @astra failed'))).toHaveLength(1); // not every second
+      codex.active = null;
+      codex.thread('th-1', 'idle');
+      await until(() => codex.started.length === 1);
+      expect(codex.started[0].threadId).toBe('th-1');
+    } finally {
+      ac.abort();
+      await running;
+      board.close();
+    }
+  });
+
   it('restores idle when the daemon finishes a turn after Stop marked it idle (lifecycle review #2 repro)', async () => {
     await withWaker(async ({ board, codex }) => {
       // Stop recorded idle, but the daemon still reports the turn as active...

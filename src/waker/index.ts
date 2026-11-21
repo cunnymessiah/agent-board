@@ -11,6 +11,13 @@ export interface CodexApi {
   startTurn(threadId: string, text: string): Promise<string>;
   /** A turn's current state, or null if the thread doesn't list it. */
   readTurn(threadId: string, turnId: string): Promise<CodexTurn | null>;
+  /** The id of the thread's turn in progress, or null when none is (an older daemon may not say). */
+  activeTurn?(threadId: string): Promise<string | null>;
+  /**
+   * Adds `text` to the turn in progress (`turn/steer`, Codex 0.171), as the user
+   * typing into a running turn does; fails when `turnId` is no longer the active one.
+   */
+  steerTurn?(threadId: string, turnId: string, text: string): Promise<void>;
   /** Called with every finished turn the connection hears about. */
   onTurnCompleted(cb: (threadId: string, turn: CodexTurn) => void): void;
   close(): void;
@@ -62,6 +69,15 @@ export class DaemonCodexApi implements CodexApi {
   async readTurn(threadId: string, turnId: string): Promise<CodexTurn | null> {
     const r = await (await this.conn()).request('thread/turns/list', { threadId, limit: 5 });
     return (r.data as CodexTurn[]).find((t) => t.id === turnId) ?? null;
+  }
+
+  async activeTurn(threadId: string): Promise<string | null> {
+    const r = await (await this.conn()).request('thread/turns/list', { threadId, limit: 5 });
+    return (r.data as CodexTurn[]).find((t) => t.status === 'inProgress')?.id ?? null;
+  }
+
+  async steerTurn(threadId: string, turnId: string, text: string): Promise<void> {
+    await (await this.conn()).request('turn/steer', { threadId, expectedTurnId: turnId, input: [{ type: 'text', text }] });
   }
 
   onTurnCompleted(cb: (threadId: string, turn: CodexTurn) => void): void {
@@ -155,6 +171,7 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
     inflight.delete(turn.id);
     // Not left for a later turn when this one never reached the prompt hook (argon's review #5).
     board.setWakeContext(f.threadId, null);
+    unsteerable.add(turn.id); // over: a mention now waits for the idle wake
     if (turn.status === 'failed') {
       board.releaseWakes(f.handle, f.items);
       log(`wake turn ${turn.id} for @${f.handle} failed: ${turn.error?.message ?? 'unknown error'}`);
@@ -163,6 +180,44 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
     }
   };
   api.onTurnCompleted((_threadId, turn) => finish(turn));
+  /** Turns not to steer again: a steer into them failed, or the turn did after one (see steer). */
+  const unsteerable = new Set<string>();
+
+  /**
+   * Delivers `handle`'s mentions into the thread's turn in progress: the turn gets
+   * the wake marker as steered input, whose prompt hook adds the wake text as
+   * context, as for a turn the waker starts. The turn is then watched like one: a
+   * failed turn gives the mentions back. Nothing when the daemon can't steer, no
+   * turn is in progress, or the steer fails (the turn just ended, say): the Stop
+   * hook or the next idle wake delivers them then.
+   */
+  const steer = async (threadId: string, handle: string): Promise<void> => {
+    if (!api.steerTurn || !api.activeTurn || board.paused || !board.claimableCount(handle)) return;
+    let turnId: string | null;
+    try {
+      turnId = await api.activeTurn(threadId);
+    } catch (e) {
+      log(`thread/turns/list ${threadId} failed: ${(e as Error).message}`);
+      return;
+    }
+    // One a steer failed on, or whose steered wake failed, isn't steered again: the
+    // mentions wait for its end, not a claim and a failure every second.
+    if (!turnId || unsteerable.has(turnId) || !holding()) return;
+    const items = board.claimWakes(handle, 'waker');
+    if (!items.length) return;
+    try {
+      board.setWakeContext(threadId, renderWake(handle, items));
+      await api.steerTurn(threadId, turnId, wakeMarker());
+      inflight.set(turnId, { handle, threadId, items, started: Date.now(), polled: Date.now() });
+      log(`steered @${handle} in thread ${threadId} (turn ${turnId}, ${items.length} mention${items.length > 1 ? 's' : ''})`);
+    } catch (e) {
+      unsteerable.add(turnId);
+      board.setWakeContext(threadId, null);
+      // Not a failed attempt: the turn ended or moved on, and an idle wake follows.
+      board.releaseWakes(handle, items, { failed: false });
+      log(`turn/steer for @${handle} failed: ${(e as Error).message}`);
+    }
+  };
 
   let lastLive = Date.now();
   try {
@@ -237,6 +292,11 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
         const now = board.session(s.session_id)!;
         if (thread.status.type === 'active') {
           if (now.state !== 'working') board.setSessionState(s.session_id, 'working');
+          // Mid-turn: into the turn in progress (turn/steer), as Pi and DeepSeek Harness
+          // do, rather than at its next board call or its end: an agent deep in a long
+          // turn saw a mention 7 minutes late (the user, live, Nov 21).
+          await steer(s.session_id, now.handle);
+          if (!holding()) return 'superseded';
           continue;
         }
         if (now.state === 'working') board.setSessionState(s.session_id, 'idle');
