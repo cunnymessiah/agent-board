@@ -293,9 +293,11 @@ export function resumeWindowSignal(
   const near = (windows ?? []).filter((w) => w.started >= startedAt - RESUME_WINDOW_MS && w.started <= startedAt + 5000);
   if (near.length !== 1) return null;
   const [w] = near;
-  if (w.started > startedAt || w.args === undefined) return null;
+  // Opened before the server, as far as the listing can tell: `ps` rounds to the second.
+  if (w.started - (w.precision ?? 0) > startedAt || w.args === undefined) return null;
   const r = resumeArgs(w.args);
-  return r && { ...r, at: w.started };
+  // Never after the server's start: a rounded time mustn't read as newer than a subagent made since.
+  return r && { ...r, at: Math.min(w.started, startedAt) };
 }
 
 /** What discover saw, beyond its answer: for noticing when it misses a resume. */

@@ -1674,6 +1674,10 @@ describe("a resume told by its window's command line (Codex 0.171 leaves nothing
     expect(resumeWindowSignal([w(30, 'resume', 1), w(2, '', 2)], t0)).toBeNull();
     expect(resumeWindowSignal([w(1, '', 1), w(-1, 'resume', 2)], t0)).toBeNull(); // a launch, then a picker after the server
     expect(resumeWindowSignal([w(-1, 'resume')], t0)).toBeNull(); // opened after the server: not its window
+    // `ps` rounds elapsed time to the second, so a window opened just before the server can
+    // read as up to a second after it; dated no later than the server (CI on Ubuntu, Nov 21).
+    expect(resumeWindowSignal([{ ...w(-0.6, 'resume'), precision: 1000 }], t0)).toEqual({ thread: null, name: null, at: t0 });
+    expect(resumeWindowSignal([{ ...w(-1.5, 'resume'), precision: 1000 }], t0)).toBeNull();
     // Long before the span, or well after the server: not in question.
     expect(resumeWindowSignal([w(30, 'resume', 1), w(-20, '', 2), w(600, '', 3)], t0)).toMatchObject({ thread: null });
     expect(resumeWindowSignal(null, t0)).toBeNull();

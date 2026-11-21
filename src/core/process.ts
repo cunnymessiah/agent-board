@@ -135,6 +135,11 @@ export interface StartedProc {
   started: number;
   /** Its arguments after the executable, when the listing has them (`resume <id>`). */
   args?: string;
+  /**
+   * How far `started` may be off, in ms: `ps` gives whole seconds of elapsed time,
+   * so a start up to a second earlier reads as later (CI on Ubuntu, Nov 21). 0 on Windows.
+   */
+  precision?: number;
 }
 
 /** The process listing codexWindows reads, by platform. */
@@ -203,7 +208,7 @@ function codexWindowsIn(out: string, now: number): StartedProc[] {
     // The executable itself is codex, not some command naming a codex path.
     if (basename(exe) !== 'codex' || !isWindow(rest)) continue;
     const secs = ((Number(d ?? 0) * 24 + Number(h ?? 0)) * 60 + Number(min)) * 60 + Number(s);
-    procs.push({ pid: Number(pid), started: now - secs * 1000, args: rest.trim() });
+    procs.push({ pid: Number(pid), started: now - secs * 1000, args: rest.trim(), precision: 1000 });
   }
   return procs;
 }
