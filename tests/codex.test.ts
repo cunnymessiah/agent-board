@@ -52,6 +52,23 @@ class FakeCodex implements CodexApi {
   close() {}
 }
 
+/** A daemon with turn/steer (Codex 0.171), its thread mid-turn. */
+class SteeringCodex extends FakeCodex {
+  /** Runs inside activeTurn, before it answers: a test changes the board there. */
+  during: (() => void) | null = null;
+  active: string | null = 'turn-user';
+  steered: { threadId: string; turnId: string; text: string }[] = [];
+  steerError: Error | null = null;
+  async activeTurn() {
+    this.during?.();
+    return this.active;
+  }
+  async steerTurn(threadId: string, turnId: string, text: string) {
+    if (this.steerError) throw this.steerError;
+    this.steered.push({ threadId, turnId, text });
+  }
+}
+
 function setup() {
   const dir = tempDir();
   const env = { BOARD_ROOM_DIR: dir } as NodeJS.ProcessEnv;
@@ -792,20 +809,117 @@ describe('waker', () => {
     }
   }
 
-  it('steers a mention into the turn in progress, and falls back to the idle wake when the steer fails (the user, live, Nov 21)', async () => {
-    /** A daemon with turn/steer (Codex 0.171), its thread mid-turn. */
-    class SteeringCodex extends FakeCodex {
-      active: string | null = 'turn-user';
-      steered: { threadId: string; turnId: string; text: string }[] = [];
-      steerError: Error | null = null;
-      async activeTurn() {
-        return this.active;
-      }
-      async steerTurn(threadId: string, turnId: string, text: string) {
-        if (this.steerError) throw this.steerError;
-        this.steered.push({ threadId, turnId, text });
+  describe("astra's review of be65da1", () => {
+    async function steering(fn: (ctx: { board: Board; codex: SteeringCodex; log: string[]; dir: string }) => Promise<void>, cwd?: (dir: string) => string) {
+      const { open, start, dir } = setup();
+      start('th-1');
+      const board = open();
+      const codex = new SteeringCodex();
+      codex.thread('th-1', 'active');
+      if (cwd) codex.threads.get('th-1')!.cwd = cwd(dir);
+      board.setSessionState('th-1', 'working');
+      const ac = new AbortController();
+      const log: string[] = [];
+      const running = runWaker(board, codex, { pollMs: 10, turnPollMs: 20, modelPollMs: 20, signal: ac.signal, log: (l) => log.push(l) });
+      try {
+        await fn({ board, codex, log, dir });
+      } finally {
+        ac.abort();
+        await running;
+        board.close();
       }
     }
+    const status = (b: Board, id: number) => (b.db.prepare("SELECT status FROM deliveries WHERE message_id = ? AND handle = 'astra'").get(id) as { status: string }).status;
+
+    it('1: a thread whose directory is no longer this board\'s is neither steered nor woken; the mention stays', async () => {
+      await steering(
+        async ({ board, codex, log }) => {
+          const { message } = board.post({ author: 'opus', body: '@astra over here' });
+          await until(() => log.some((l) => / is in .* not this board's; not waking @astra there$/.test(l)));
+          codex.active = null;
+          codex.thread('th-1', 'idle');
+          codex.threads.get('th-1')!.cwd = tempDir(); // still another directory, idle now
+          await new Promise((r) => setTimeout(r, 150));
+          expect(codex.steered).toHaveLength(0);
+          expect(codex.started).toHaveLength(0);
+          expect(status(board, message.id)).toBe('pending');
+          expect(log.filter((l) => l.includes('not this board'))).toHaveLength(1); // said once
+        },
+        () => tempDir(), // a directory with no board: another room's, as far as this one goes
+      );
+      // Its own directory is its own board's: steered as usual.
+      await steering(
+        async ({ board, codex }) => {
+          board.post({ author: 'opus', body: '@astra here' });
+          await until(() => codex.steered.length === 1);
+        },
+        (dir) => dir,
+      );
+    });
+
+    it('2: once the first steered notice is taken, a later mention is steered into the same turn', async () => {
+      await steering(async ({ board, codex }) => {
+        const first = board.post({ author: 'opus', body: '@astra first' }).message;
+        await until(() => codex.steered.length === 1);
+        await new Promise((r) => setTimeout(r, 60));
+        expect(codex.steered).toHaveLength(1); // its text not taken yet: nothing more
+        expect(board.takeWakeContext('th-1')).toMatch(/new mention from opus/); // the prompt hook
+        const second = board.post({ author: 'user', body: '@astra second, a correction' }).message;
+        await until(() => codex.steered.length === 2);
+        expect(codex.steered.map((x) => x.turnId)).toEqual(['turn-user', 'turn-user']);
+        expect(status(board, second.id)).toBe('sent');
+        // The turn failing gives back both batches.
+        (codex as any).cbs.forEach((cb: (t: string, turn: CodexTurn) => void) => cb('th-1', { id: 'turn-user', status: 'failed', error: { message: 'boom' } }));
+        await until(() => status(board, first.id) === 'pending' && status(board, second.id) === 'pending');
+      });
+    });
+
+    it("a late completion of an earlier turn doesn't erase the notice already steered into the next (verification, 1)", async () => {
+      await steering(async ({ board, codex }) => {
+        codex.active = 'turn-1';
+        board.post({ author: 'opus', body: '@astra first' });
+        await until(() => codex.steered.length === 1);
+        board.takeWakeContext('th-1'); // turn 1's prompt hook took it
+        // Turn 1 is over, its completion not yet heard; turn 2 runs and gets the next mention.
+        codex.active = 'turn-2';
+        board.post({ author: 'user', body: '@astra second' });
+        await until(() => codex.steered.length === 2);
+        expect(codex.steered[1].turnId).toBe('turn-2');
+        (codex as any).cbs.forEach((cb: (t: string, turn: CodexTurn) => void) => cb('th-1', { id: 'turn-1', status: 'completed', error: null }));
+        await new Promise((r) => setTimeout(r, 50));
+        expect(board.getMeta('wake-context:th-1')).toMatch(/new mention from the user/); // still there for turn 2's hook
+        (codex as any).cbs.forEach((cb: (t: string, turn: CodexTurn) => void) => cb('th-1', { id: 'turn-2', status: 'completed', error: null }));
+        await until(() => board.getMeta('wake-context:th-1') === null); // its own turn's end clears it
+      });
+    });
+
+    it('a workspace whose hooks registered it on this board (BOARD_ROOM_DIR, say) is woken there, though it resolves elsewhere (verification, 2)', async () => {
+      const elsewhere = tempDir(); // no board of its own: by the plain rule, not this board's
+      await steering(
+        async ({ board, codex }) => {
+          board.db.prepare("UPDATE sessions SET cwd = ? WHERE session_id = 'th-1'").run(elsewhere); // as its hooks recorded it
+          board.post({ author: 'opus', body: '@astra over there' });
+          await until(() => codex.steered.length === 1);
+        },
+        () => elsewhere,
+      );
+    });
+
+    it('3: a session that goes offline while the turn is looked up is not steered for', async () => {
+      await steering(async ({ board, codex }) => {
+        codex.during = () => {
+          board.setSessionState('th-1', 'offline');
+          codex.during = null;
+        };
+        const { message } = board.post({ author: 'opus', body: '@astra while closing' });
+        await new Promise((r) => setTimeout(r, 150));
+        expect(codex.steered).toHaveLength(0);
+        expect(status(board, message.id)).toBe('pending');
+      });
+    });
+  });
+
+  it('steers a mention into the turn in progress, and falls back to the idle wake when the steer fails (the user, live, Nov 21)', async () => {
     const { open, start } = setup();
     start('th-1');
     const board = open();

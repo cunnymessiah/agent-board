@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CodexClient, type CodexThread, type CodexTurn } from '../adapters/codex-client.ts';
-import { type Board, LOCK_BEAT_MS, type SessionRow, type WakeItem, renderWake, wakeMarker } from '../core/index.ts';
+import { type Board, LOCK_BEAT_MS, type SessionRow, type WakeItem, renderWake, resolveRoom, samePath, wakeMarker } from '../core/index.ts';
 
 /** What the waker needs from Codex; the real one talks to the app-server daemon. */
 export interface CodexApi {
@@ -170,8 +170,8 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
     if (!f || turn.status === 'inProgress') return;
     inflight.delete(turn.id);
     // Not left for a later turn when this one never reached the prompt hook (argon's review #5).
-    board.setWakeContext(f.threadId, null);
-    unsteerable.add(turn.id); // over: a mention now waits for the idle wake
+    clearContext(f.threadId, turn.id);
+    unsteerable.set(f.threadId, turn.id); // over: a mention now waits for the idle wake
     if (turn.status === 'failed') {
       board.releaseWakes(f.handle, f.items);
       log(`wake turn ${turn.id} for @${f.handle} failed: ${turn.error?.message ?? 'unknown error'}`);
@@ -180,8 +180,52 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
     }
   };
   api.onTurnCompleted((_threadId, turn) => finish(turn));
-  /** Turns not to steer again: a steer into them failed, or the turn did after one (see steer). */
-  const unsteerable = new Set<string>();
+  /**
+   * Per thread, the turn whose wake text is waiting for the prompt hook: only that
+   * turn's end clears it, so a late completion of an earlier turn can't erase a
+   * notice already steered into the next (astra's verification of the be65da1 fixes, 1).
+   */
+  const contextOf = new Map<string, string>();
+  const setContext = (threadId: string, turnId: string, text: string) => {
+    contextOf.set(threadId, turnId);
+    board.setWakeContext(threadId, text);
+  };
+  const clearContext = (threadId: string, turnId: string) => {
+    if (contextOf.get(threadId) !== turnId) return;
+    contextOf.delete(threadId);
+    board.setWakeContext(threadId, null);
+  };
+  /** Threads whose directory belongs to another board, logged once each. */
+  const foreign = new Set<string>();
+  /**
+   * Whether a thread's directory is this board's. The session's own record first:
+   * its hooks registered it here from that directory, however they picked the board
+   * (BOARD_ROOM_DIR in their environment, which the waker can't see; astra's
+   * verification of the be65da1 fixes, 2). A directory it has moved to is this
+   * board's if it resolves here as the hooks would without an override. A cwd the
+   * daemon doesn't give (its schema requires one) can't be told, and isn't refused:
+   * that would end every wake on an unexpected daemon change.
+   */
+  const owned = new Map<string, { yes: boolean; at: number }>(); // by directory: resolving runs git, polled every second
+  const ownsThread = (thread: CodexThread, session: SessionRow): boolean => {
+    if (!thread.cwd || (session.cwd && samePath(session.cwd, thread.cwd))) return true;
+    const hit = owned.get(thread.cwd);
+    // Looked up again after a minute: a board made or removed there changes the answer.
+    if (hit && Date.now() - hit.at < 60_000) return hit.yes;
+    let yes: boolean;
+    try {
+      yes = resolveRoom(thread.cwd, {}, { create: 'never' }).id === board.room.id;
+    } catch {
+      yes = false;
+    }
+    owned.set(thread.cwd, { yes, at: Date.now() });
+    return yes;
+  };
+  /**
+   * Per thread, the last turn not to steer again: a steer into it failed, or it
+   * ended. One per thread, not every turn the room has had (astra's review of be65da1).
+   */
+  const unsteerable = new Map<string, string>();
 
   /**
    * Delivers `handle`'s mentions into the thread's turn in progress: the turn gets
@@ -202,17 +246,24 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
     }
     // One a steer failed on, or whose steered wake failed, isn't steered again: the
     // mentions wait for its end, not a claim and a failure every second.
-    if (!turnId || unsteerable.has(turnId) || !holding()) return;
+    if (!turnId || unsteerable.get(threadId) === turnId || !holding()) return;
+    // Still live and still `handle` after that wait: a session that went offline, or
+    // changed model, meanwhile isn't steered for (astra's review of be65da1, 3).
+    const cur = board.session(threadId);
+    if (!cur || cur.state === 'offline' || !board.isLive(cur) || cur.handle !== handle) return;
     const items = board.claimWakes(handle, 'waker');
     if (!items.length) return;
     try {
-      board.setWakeContext(threadId, renderWake(handle, items));
+      setContext(threadId, turnId, renderWake(handle, items));
       await api.steerTurn(threadId, turnId, wakeMarker());
-      inflight.set(turnId, { handle, threadId, items, started: Date.now(), polled: Date.now() });
+      // A later batch into the same turn joins its watch: a failed turn gives them all back (2).
+      const f = inflight.get(turnId);
+      if (f) f.items.push(...items);
+      else inflight.set(turnId, { handle, threadId, items, started: Date.now(), polled: Date.now() });
       log(`steered @${handle} in thread ${threadId} (turn ${turnId}, ${items.length} mention${items.length > 1 ? 's' : ''})`);
     } catch (e) {
-      unsteerable.add(turnId);
-      board.setWakeContext(threadId, null);
+      unsteerable.set(threadId, turnId);
+      clearContext(threadId, turnId);
       // Not a failed attempt: the turn ended or moved on, and an idle wake follows.
       board.releaseWakes(handle, items, { failed: false });
       log(`turn/steer for @${handle} failed: ${(e as Error).message}`);
@@ -228,7 +279,7 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
           // Give the mentions back (pending, or failed after 3 attempts) rather
           // than leave them claimed with no turn watching them (kimi review #3).
           inflight.delete(turnId);
-          board.setWakeContext(f.threadId, null);
+          clearContext(f.threadId, turnId);
           board.releaseWakes(f.handle, f.items);
           log(`wake turn ${turnId} for @${f.handle} timed out; mentions released`);
           continue;
@@ -248,7 +299,11 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
       else if (Date.now() - lastLive > idleExitMs) return 'idle';
 
       for (let s of sessions) {
-        if ([...inflight.values()].some((f) => f.threadId === s.session_id)) continue;
+        // A wake in flight holds the thread while its text waits for the prompt hook;
+        // once taken, a later mention may be steered into the same turn rather than
+        // wait out a long one (astra's review of be65da1, 2). Only steered: see below.
+        const busy = [...inflight.values()].some((f) => f.threadId === s.session_id);
+        if (busy && board.getMeta(`wake-context:${s.session_id}`) !== null) continue;
         // A numbered session whose model's handle nobody live holds now (the thread
         // a /new left behind has unloaded) takes it, with its mentions (opus review, P2-5).
         if (board.settleHandle(s.session_id) !== s.handle) s = board.session(s.session_id)!;
@@ -272,6 +327,17 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
         // read mustn't wake it or bring it back (astra's project review, F9).
         const still = board.session(s.session_id);
         if (!still || still.state === 'offline' || !board.isLive(still)) continue;
+        // Its directory's board is this one, as the hooks pick it (from the thread's cwd):
+        // else the marker would go to a thread whose prompt hook reads another board, and
+        // the mention stays here, unsent (astra's review of be65da1, 1).
+        if (!ownsThread(thread, still)) {
+          if (!foreign.has(s.session_id)) log(`thread ${s.session_id} is in ${thread.cwd}, not this board's; not waking @${s.handle} there`);
+          foreign.add(s.session_id);
+          continue;
+        }
+        foreign.delete(s.session_id);
+        // A wake in flight whose text was taken: only into the turn in progress, never a new one.
+        if (busy && thread.status.type !== 'active') continue;
         if (thread.status.type === 'notLoaded') {
           board.setSessionState(s.session_id, 'offline');
           log(`@${s.handle} thread ${s.session_id} is not loaded; marked offline`);
@@ -308,13 +374,15 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
         // agent through the session's prompt hook as developer context. Anything
         // failing from here gives the claimed mentions back.
         try {
-          board.setWakeContext(s.session_id, renderWake(handle, items));
+          // Owned by the turn starting until its id is known, then by that turn.
+          setContext(s.session_id, 'starting', renderWake(handle, items));
           const turnId = await api.startTurn(s.session_id, wakeMarker());
+          if (contextOf.get(s.session_id) === 'starting') contextOf.set(s.session_id, turnId);
           inflight.set(turnId, { handle, threadId: s.session_id, items, started: Date.now(), polled: Date.now() });
           board.setSessionState(s.session_id, 'working');
           log(`woke @${handle} in thread ${s.session_id} (turn ${turnId}, ${items.length} mention${items.length > 1 ? 's' : ''})`);
         } catch (e) {
-          board.setWakeContext(s.session_id, null);
+          clearContext(s.session_id, 'starting');
           board.releaseWakes(handle, items);
           log(`turn/start for @${handle} failed: ${(e as Error).message}`);
         }
