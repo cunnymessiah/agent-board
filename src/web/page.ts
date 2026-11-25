@@ -1320,6 +1320,7 @@ ${SPRITE}
     opencode: 'Restart OpenCode, or turn the board server off and on in opencode.json.',
     dsh: 'Quit and reopen DeepSeek Harness.',
     pi: 'Run /reload in the Pi session.',
+    antigravity: 'Exit agy and start it again in this folder.',
   };
   function ago(ms) {
     const s = Math.round(ms / 1000);

@@ -6,7 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import type { CodexThread } from '../adapters/codex-client.ts';
 import { type OpencodeApi, OpencodeService, readServiceInfo } from '../adapters/opencode-client.ts';
-import { Board, BoardError, type ProcInfo, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexEndKey, codexWindows, pidAlive, procOf, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
+import { Board, BoardError, type ProcInfo, RECONCILE_LOCK, type SessionRow, type StartedProc, UNWAKEABLE_HARNESSES, ancestors, checkModelId, codexEndKey, codexWindows, pidAlive, procOf, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
 import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
@@ -50,6 +50,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   // call, and code changed on disk by then isn't what this process runs.
   startupCode();
   const harness = env.BOARD_HARNESS ?? 'unknown';
+  // Whose sessions hooks register, for this server to link to: not Codex and OpenCode
+  // (identified by their own means), nor Antigravity, which has none of ours: looking
+  // took a write lock every 2 s for nothing (neon's review of b35bdd8, 4).
+  const hooked = harness !== 'codex' && harness !== 'opencode' && !UNWAKEABLE_HARNESSES.has(harness);
   const identity = new Identity();
   let board: Board | null = null;
 
@@ -482,7 +486,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       }
       const known = identity.sessionId ? b.session(identity.sessionId) : null;
       if (known && known.state !== 'offline') return { board: b, handle: known.handle };
-    } else if (harness !== 'opencode') {
+    } else if (hooked) {
       // (OpenCode sessions record the shared service as their harness process,
       // so its pid can't pick one: identity there comes only from call metadata.)
       const linked = linkHookSession(b);
@@ -491,6 +495,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     const provisional = b.session(identity.provisionalId);
     if (provisional) {
       identity.sessionId = provisional.session_id;
+      // No hooks to say it's active: its board calls do, so "seen" isn't frozen at its join (5).
+      if (UNWAKEABLE_HARNESSES.has(harness)) b.setSessionState(provisional.session_id, 'idle');
       return { board: b, handle: provisional.handle };
     }
     throw new BoardError(
@@ -691,7 +697,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
             return null;
           });
         }
-        else if (harness !== 'codex' && harness !== 'opencode') linkHookSession(b);
+        else if (hooked) linkHookSession(b);
         const existing = identity.sessionId ? b.session(identity.sessionId) : null;
         // The harness (hooks, tool-call metadata) knows this session: its word stands,
         // or a session could take another's handle and read its mentions (opus review, P2-2).
@@ -706,7 +712,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
           handle = r.handle;
           if (r.previous) note = ` (was @${r.previous})`;
         } else {
-          handle = b.registerSession({ sessionId: identity.provisionalId, harness, model, cwd: process.cwd(), mcpPid: process.pid }).handle;
+          // A hookless harness gets a state here: nothing else gives it one (neon's review of b35bdd8, 5).
+          const state = UNWAKEABLE_HARNESSES.has(harness) ? ('idle' as const) : undefined;
+          handle = b.registerSession({ sessionId: identity.provisionalId, harness, model, cwd: process.cwd(), mcpPid: process.pid, state }).handle;
           identity.sessionId = identity.provisionalId;
           standInFor = opencodeSessionOf(extra);
         }
@@ -907,7 +915,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   // Without one, while board_join's stand-in speaks for a conversation the hooks
   // haven't registered yet: once they have, mentions of it reach the conversation's
   // watcher, not wait for its next tool call (opus's full review of c9401ec, O1).
-  if (harness !== 'codex' && harness !== 'opencode') {
+  if (hooked) {
     const override = !!(env.BOARD_AGENT || env.BOARD_MODEL);
     let busy = false;
     setInterval(async () => {

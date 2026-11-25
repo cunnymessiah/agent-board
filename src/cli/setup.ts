@@ -526,11 +526,16 @@ export function installAntigravity(root: string, entry: string = CLI_ENTRY): str
   const path = join(root, '.agents', 'mcp_config.json');
   const config = readJson(path);
   const servers = section(config, 'mcpServers', path);
-  servers.board = keepingEnv(servers.board, { command: cli.node, args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'antigravity' } }, 'env');
+  servers.board = keepingEnv(servers.board, antigravityMcp(cli), 'env');
   writeJson(path, config);
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
   return [path, skill, join(root, 'AGENTS.md')];
+}
+
+/** The board's entry in Antigravity's `.agents/mcp_config.json`. */
+function antigravityMcp(cli: Cli): Record<string, unknown> {
+  return { command: cli.node, args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'antigravity' } };
 }
 
 /** The board's entry in OpenCode's config. */
@@ -864,7 +869,14 @@ export function staleSetup(room: Room, tree: string, entry: string = CLI_ENTRY, 
   }
   if (ocBlocked) items.push({ what: `the board MCP server in ${ocFile}`, init: [], manual: 'it has comments, which board init keeps: add the entry board init --opencode prints by hand' });
   else if (ocEntry !== undefined && launchShape(ocEntry) !== launchShape(opencodeMcp(cli))) items.push({ what: `the board MCP server in ${ocFile}`, init: ['opencode'] });
-  const repoLevel: HarnessName[] = [...(codex.installed ? (['codex'] as const) : []), ...(ocEntry !== undefined && !ocBlocked ? (['opencode'] as const) : [])];
+  // Antigravity's entry in .agents/mcp_config.json, compared like the others (neon's review of b35bdd8, 1).
+  const agyEntry = object(join(tree, '.agents', 'mcp_config.json')).mcpServers?.board;
+  if (agyEntry !== undefined && launchShape(agyEntry) !== launchShape(antigravityMcp(cli))) items.push({ what: 'the board MCP server in .agents/mcp_config.json', init: ['agy'] });
+  const repoLevel: HarnessName[] = [
+    ...(codex.installed ? (['codex'] as const) : []),
+    ...(ocEntry !== undefined && !ocBlocked ? (['opencode'] as const) : []),
+    ...(agyEntry !== undefined ? (['agy'] as const) : []),
+  ];
   const machineWide: HarnessName[] = [];
   if (blocksOf(text(join(dshHome(env), 'cordis.patch.yml')) ?? '', DSH_BEGIN, DSH_END).some((b) => /id:\s*['"]?agent-board/.test(b))) machineWide.push('dsh');
   const pi = object(join(piAgentDir(env), 'settings.json')).extensions;

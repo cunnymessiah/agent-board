@@ -33,9 +33,12 @@ export function formatPost(r: PostResult): string {
   const wake = r.targets.filter((t) => t.status === 'pending' && !t.human);
   const waiting = wake.filter((t) => !t.online && !t.loadable).map((t) => '@' + t.handle);
   const loadable = wake.filter((t) => !t.online && t.loadable).map((t) => '@' + t.handle);
-  const now = wake.filter((t) => t.online).map((t) => '@' + t.handle);
+  const now = wake.filter((t) => t.online && !t.unwakeable).map((t) => '@' + t.handle);
+  // Online in Antigravity, which nothing can wake (neon's review of b35bdd8, 3).
+  const prompted = wake.filter((t) => t.online && t.unwakeable).map((t) => '@' + t.handle);
   if (r.paused && wake.length) lines.push(`The board is paused: nobody will be woken until it is resumed.`);
   else if (now.length) lines.push(`Will wake: ${now.join(', ')}.`);
+  if (prompted.length) lines.push(`Not woken (Antigravity can't be woken; they'll see it when prompted to read the board): ${prompted.join(', ')}.`);
   if (waiting.length) lines.push(`Offline (they'll see it when they next start): ${waiting.join(', ')}.`);
   // A running DeepSeek Harness loads the session for a mention (the user, live).
   // (May: one the user archived there isn't loaded, and the board can't tell; deepseek's verification of 26bdaed.)

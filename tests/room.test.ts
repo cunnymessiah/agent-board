@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { harnessesIn, initHarnesses, pickWorktrees, worktrees } from '../src/cli/setup.ts';
+import { harnessesIn, initHarnesses, pickWorktrees, staleSetup, worktrees } from '../src/cli/setup.ts';
+import { doctorReport } from '../src/cli/doctor.ts';
 import { runCommand } from '../src/web/commands.ts';
 import { Board, NoRoomError, ancestors, boardExcludePattern, boardInGitDir, coreBare, isGitDir, notesHint, resolveRoom, worktreeOf } from '../src/core/index.ts';
 import { sessionStart } from '../src/hooks/claude.ts';
@@ -176,7 +177,7 @@ describe('resolveRoom', () => {
     expect(again.filter((l) => l === '/.mcp.json')).toHaveLength(1);
   });
 
-  it('board init --agy adds the board MCP server to .agents/mcp_config.json, keeping other servers, out of git (the user, Nov 26)', () => {
+  it('board init --agy adds the board MCP server to .agents/mcp_config.json, keeping other servers, out of git (the user, Nov 26)', async () => {
     const repo = tempDir();
     git(repo, 'init', '-q');
     git(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
@@ -195,6 +196,26 @@ describe('resolveRoom', () => {
     expect(harnessesIn(repo)).toEqual(['agy']);
     const exclude = readFileSync(join(room.gitCommonDir!, 'info', 'exclude'), 'utf8').split(/\r?\n/);
     expect(exclude).toContain('/.agents/mcp_config.json');
+    // Current, it's reported so; stale (another server command, an old block), /init agy updates it (neon's review of b35bdd8, 1).
+    const clean = { ...process.env, DSH_HOME: tempDir(), PI_CODING_AGENT_DIR: tempDir() };
+    expect(staleSetup(room, repo, undefined, clean)).toEqual([]);
+    config.mcpServers.board.env.BOARD_HARNESS = 'codex';
+    writeFileSync(join(repo, '.agents', 'mcp_config.json'), JSON.stringify(config));
+    writeFileSync(join(repo, 'AGENTS.md'), '<!-- agent-board:begin -->\nold\n<!-- agent-board:end -->\n');
+    const stale = staleSetup(room, repo, undefined, clean);
+    expect(stale.map((i) => [i.what, i.init])).toEqual([
+      ['the board MCP server in .agents/mcp_config.json', ['agy']],
+      [expect.stringContaining('AGENTS.md'), ['agy']],
+    ]);
+    // board doctor has an Antigravity line, and a FIX for a server that can't run (2).
+    config.mcpServers.board.args = ['/nowhere/cli/index.ts', 'mcp'];
+    writeFileSync(join(repo, '.agents', 'mcp_config.json'), JSON.stringify(config));
+    const board = Board.open(room);
+    try {
+      expect(await doctorReport(board)).toMatch(/^Antigravity: FIX: the board MCP server in .*mcp_config\.json runs \/nowhere\/cli\/index\.ts, which doesn't exist; rerun board init --agy\.$/m);
+    } finally {
+      board.close();
+    }
   });
 
   it("/worktrees lists each worktree's setup, and /init sets up all of them or the ones named (the user, Nov 21)", () => {

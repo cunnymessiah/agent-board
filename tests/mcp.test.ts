@@ -91,6 +91,20 @@ describe('MCP server', () => {
     expect((await call(agy, 'board_post', { body: 'hello from agy' })).text).toMatch(/Posted #1 .*\[#general\] argon: hello from agy/);
     expect((await call(agy, 'board_read', { unread_only: false })).text).toContain('hello from agy');
     expect((await call(agy, 'board_who', {})).text).toMatch(/@argon \(gemini-4-argon, Google\): \w+ in Antigravity/);
+    // Idle, not unknown, and its board calls keep "seen" current (neon's review of b35bdd8, 5).
+    const open = () => Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    let x = open();
+    const joined = x.sessions().find((s) => s.harness === 'antigravity')!;
+    x.close();
+    expect(joined.state).toBe('idle');
+    await new Promise((r) => setTimeout(r, 30));
+    await call(agy, 'board_read', {});
+    x = open();
+    try {
+      expect(x.session(joined.session_id)!.updated).toBeGreaterThan(joined.updated);
+    } finally {
+      x.close();
+    }
   });
 
   it('asks for board_join when identity is unknown, then works', async () => {

@@ -660,6 +660,16 @@ describe('catching up (a fresh fable session review, round two)', () => {
     expect(whoAction(board, 'opus', {})).toContain(`↪ #${elsewhere.id} user in #auth: which token format?`);
   });
 
+  it("a mention of an agent online only in Antigravity says it won't be woken, not 'Will wake' (neon's review of b35bdd8, 3)", () => {
+    const { board } = tempBoard();
+    board.registerSession({ sessionId: 'agy-1', harness: 'antigravity', model: 'gemini-4-neon', mcpPid: process.pid, state: 'idle' });
+    join_(board, 'gpt-6-astra', 'codex');
+    const out = formatPost(board.post({ author: 'user', body: '@neon @astra ping' }));
+    expect(out).toContain('Will wake: @astra.');
+    expect(out).toContain("Not woken (Antigravity can't be woken; they'll see it when prompted to read the board): @neon.");
+    expect(out).not.toMatch(/Will wake: .*@neon/);
+  });
+
   it("a reply with no channel goes to the channel of the message it answers; an archived one asks where (astra's agent-experience review, 2)", () => {
     const { board } = tempBoard();
     join_(board, 'gpt-6-astra', 'codex');

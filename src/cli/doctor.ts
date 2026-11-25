@@ -80,6 +80,7 @@ export async function doctorReport(board: Board): Promise<string> {
   // Only the service's pid and address: never its password.
   const oc = readServiceInfo();
   lines.push(`OpenCode:    ${opencodeCheck(tree)}`);
+  lines.push(`Antigravity: ${antigravityCheck(tree)}`);
   lines.push(
     `             service ${oc && pidAlive(oc.pid) ? `running (pid ${oc.pid}, ${oc.url.replace(/\/\/[^@/]*@/, '//')}); wakes go through it` : `not running (no live service in ${serviceFile()}); OpenCode starts it when it opens`}`,
   );
@@ -249,6 +250,20 @@ function opencodeCheck(tree: string): string {
   const command = isObj(server) && Array.isArray(server.command) ? server.command : null;
   const problem = !isObj(server) || server.type !== 'local' ? "isn't a local server" : !command ? "has no command list" : mcpProblem(command[0], command.slice(1));
   return problem ? `FIX: the board MCP server in ${path} ${problem}; rerun board init --opencode.` : `board MCP server in ${path}`;
+}
+
+/** Antigravity's board MCP server in the workspace's .agents/mcp_config.json (neon's review of b35bdd8, 2). */
+function antigravityCheck(tree: string): string {
+  const path = join(tree, '.agents', 'mcp_config.json');
+  if (!existsSync(path)) return 'not installed (board init --agy)';
+  const config = readObject(path);
+  if (!config) return `FIX: ${path} isn't a valid JSON object`;
+  const server = config.mcpServers?.board;
+  if (server === undefined) return 'not installed (board init --agy)';
+  const problem = isObj(server) ? mcpProblem(server.command, server.args) : "isn't an object";
+  return problem
+    ? `FIX: the board MCP server in ${path} ${problem}; rerun board init --agy.`
+    : `board MCP server in ${path} (barebones: read and post when prompted; nothing wakes it)`;
 }
 
 /**
