@@ -37,6 +37,7 @@ const HARNESSES: Record<string, string> = {
   opencode: 'OpenCode',
   dsh: 'DeepSeek Harness',
   pi: 'Pi',
+  antigravity: 'Antigravity',
 };
 
 /** The harness's product name: "codex" -> "Codex CLI". */

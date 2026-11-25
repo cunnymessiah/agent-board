@@ -32,7 +32,7 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'claims', args: '[@handle]', help: "List who holds which files, or one agent's claims" },
   { name: 'unclaim', args: '@handle [path…]', help: "Clear an agent's claims, all or the named paths; a board notice tells it" },
   { name: 'forget', args: '@handle…', help: 'Remove stale agents from the board (offline ones only); a model that joins again gets a handle again' },
-  { name: 'init', args: 'claude|codex|opencode|dsh|pi… [--all|worktree…]', help: 'Set up harnesses in this repo (hooks, MCP config, skill), as board init does; --all or named worktrees for others' },
+  { name: 'init', args: 'claude|codex|opencode|dsh|pi|agy… [--all|worktree…]', help: 'Set up harnesses in this repo (hooks, MCP config, skill), as board init does; --all or named worktrees for others' },
   { name: 'worktrees', args: '', help: "List the repo's worktrees and which harnesses each is set up for" },
   { name: 'doctor', args: '', help: 'Check the setup, as board doctor does: harnesses, daemons, stale code' },
   { name: 'help', args: '', help: 'Show these commands' },

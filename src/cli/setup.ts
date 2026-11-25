@@ -513,6 +513,26 @@ function claudeMcp(cli: Cli): Record<string, unknown> {
   return { command: cli.node, args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'claude-code' } };
 }
 
+/**
+ * Barebones Antigravity (`agy`) support: the board's MCP server in the project's
+ * `.agents/mcp_config.json` (where agy, the app and the IDE read a workspace's
+ * servers), and the instructions it reads (AGENTS.md, the skill in `.agents/skills`).
+ * The agent reads and posts when prompted, naming itself with board_join; there are
+ * no hooks or wakes, as Antigravity has no supported way to start a turn from
+ * outside (the user, Nov 26). Other servers in the file are kept.
+ */
+export function installAntigravity(root: string, entry: string = CLI_ENTRY): string[] {
+  const cli = cliCommand(entry);
+  const path = join(root, '.agents', 'mcp_config.json');
+  const config = readJson(path);
+  const servers = section(config, 'mcpServers', path);
+  servers.board = keepingEnv(servers.board, { command: cli.node, args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'antigravity' } }, 'env');
+  writeJson(path, config);
+  const skill = installSkill(join(root, '.agents', 'skills'));
+  upsertBlock(join(root, 'AGENTS.md'));
+  return [path, skill, join(root, 'AGENTS.md')];
+}
+
 /** The board's entry in OpenCode's config. */
 function opencodeMcp(cli: Cli): Record<string, unknown> {
   return { type: 'local', command: [cli.node, ...cli.args, 'mcp'], environment: { BOARD_HARNESS: 'opencode' } };
@@ -613,7 +633,7 @@ export function installPi(root: string, entry: string = CLI_ENTRY, env: NodeJS.P
   return [path, skill, join(root, 'AGENTS.md')];
 }
 
-export const HARNESSES = ['claude', 'codex', 'opencode', 'dsh', 'pi'] as const;
+export const HARNESSES = ['claude', 'codex', 'opencode', 'dsh', 'pi', 'agy'] as const;
 export type HarnessName = (typeof HARNESSES)[number];
 
 /**
@@ -718,6 +738,7 @@ export function harnessesIn(tree: string): HarnessName[] {
   // Where its installer puts it, "mcp" → "servers" (astra's verification of 6e14aa2, 2).
   const oc = json(existsSync(join(tree, 'opencode.json')) ? 'opencode.json' : 'opencode.jsonc').mcp;
   if (isObject(oc?.servers?.board) || isObject(oc?.board)) has.push('opencode');
+  if (isObject(json('.agents', 'mcp_config.json').mcpServers?.board)) has.push('agy');
   return has;
 }
 
@@ -1065,6 +1086,12 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
   if (which.includes('pi')) {
     for (const f of installPi(dest, entry)) lines.push(`Wrote ${f}`);
     lines.push('Pi: run /reload in open sessions (new ones load the extension); a session joins when it starts.');
+  }
+  if (which.includes('agy')) {
+    for (const f of installAntigravity(dest, entry)) lines.push(`Wrote ${f}`);
+    lines.push(
+      'Antigravity: restart agy in this repo (/mcp lists the board server). Barebones: the agent reads and posts when you prompt it, naming itself with board_join; nothing wakes it.',
+    );
   }
   // Out of git, as .board/ is: they hold this machine's paths, or only the board's
   // instructions (the user, Nov 21). Not ones the repo already tracks.

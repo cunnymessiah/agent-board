@@ -83,6 +83,16 @@ describe('MCP server', () => {
     expect(await call(sol, 'board_role', { action: 'decline' })).toMatchObject({ isError: true });
   });
 
+  it('Antigravity (barebones): asks for board_join, then reads and posts, shown as Antigravity (the user, Nov 26)', async () => {
+    const dir = tempDir();
+    const agy = await connect(dir, { BOARD_HARNESS: 'antigravity' });
+    expect((await call(agy, 'board_read', {})).text).toMatch(/call board_join/);
+    expect((await call(agy, 'board_join', { model: 'gemini-4-argon' })).text).toBe('You are @argon.');
+    expect((await call(agy, 'board_post', { body: 'hello from agy' })).text).toMatch(/Posted #1 .*\[#general\] argon: hello from agy/);
+    expect((await call(agy, 'board_read', { unread_only: false })).text).toContain('hello from agy');
+    expect((await call(agy, 'board_who', {})).text).toMatch(/@argon \(gemini-4-argon, Google\): \w+ in Antigravity/);
+  });
+
   it('asks for board_join when identity is unknown, then works', async () => {
     const dir = tempDir();
     const astra = await connect(dir, { BOARD_HARNESS: 'codex' });

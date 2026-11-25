@@ -176,6 +176,27 @@ describe('resolveRoom', () => {
     expect(again.filter((l) => l === '/.mcp.json')).toHaveLength(1);
   });
 
+  it('board init --agy adds the board MCP server to .agents/mcp_config.json, keeping other servers, out of git (the user, Nov 26)', () => {
+    const repo = tempDir();
+    git(repo, 'init', '-q');
+    git(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    mkdirSync(join(repo, '.agents'));
+    writeFileSync(join(repo, '.agents', 'mcp_config.json'), JSON.stringify({ mcpServers: { other: { command: 'other-server' } } }));
+    const room = resolveRoom(repo, {});
+    Board.open(room).close();
+    const lines = initHarnesses(room, ['agy'], repo);
+    const config = JSON.parse(readFileSync(join(repo, '.agents', 'mcp_config.json'), 'utf8'));
+    expect(config.mcpServers.other).toEqual({ command: 'other-server' });
+    expect(config.mcpServers.board).toMatchObject({ env: { BOARD_HARNESS: 'antigravity' } });
+    expect(config.mcpServers.board.args.at(-1)).toBe('mcp');
+    expect(existsSync(join(repo, '.agents', 'skills', 'agent-board', 'SKILL.md'))).toBe(true);
+    expect(readFileSync(join(repo, 'AGENTS.md'), 'utf8')).toContain('agent-board:begin');
+    expect(lines.join('\n')).toMatch(/Antigravity: restart agy in this repo/);
+    expect(harnessesIn(repo)).toEqual(['agy']);
+    const exclude = readFileSync(join(room.gitCommonDir!, 'info', 'exclude'), 'utf8').split(/\r?\n/);
+    expect(exclude).toContain('/.agents/mcp_config.json');
+  });
+
   it("/worktrees lists each worktree's setup, and /init sets up all of them or the ones named (the user, Nov 21)", () => {
     const base = tempDir();
     const repo = join(base, 'repo');
