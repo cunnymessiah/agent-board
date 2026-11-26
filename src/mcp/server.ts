@@ -106,8 +106,20 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   }
 
   function debugCall(tool: string, extra: { _meta?: unknown; sessionId?: string; requestInfo?: unknown }): void {
+    firstCallAt ??= Date.now();
     debug('call', { tool, meta: extra?._meta ?? null, transportSession: extra?.sessionId ?? null, session: identity.sessionId });
   }
+  /** When this server started, and when its first tool call came. */
+  const serverStartedAt = Date.now();
+  let firstCallAt: number | null = null;
+  /**
+   * Started by its first tool call: Codex 0.172 starts MCP servers lazily
+   * (`mcp_lazy_stdio_startup`), so the thread had been open a while, and what this
+   * server saw loaded "at its start" says nothing about a resume (the user, live, Nov 26).
+   */
+  // Within a second: a lazily started server's first call comes in milliseconds (13 ms
+  // live), a server started with its thread waits for a prompt and the model's reply.
+  const startedByCall = () => firstCallAt !== null && firstCallAt - serverStartedAt <= 1000;
 
   /**
    * The spec's fallback when the harness pid can't be matched (no CLAUDE_PID, a
@@ -200,6 +212,11 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
    */
   async function checkMissedResume(b: Board): Promise<void> {
     if (missNoted || !adoptedLate || discovered || !unrecognisedAtStart.has(adoptedLate)) return;
+    if (startedByCall()) {
+      debug('resume-unjudged', { thread: adoptedLate, reason: 'started by its first tool call (lazy MCP startup)' });
+      missNoted = true;
+      return;
+    }
     // Noted once written, and a failed write (a busy board) is tried again at the
     // next check, each supervision tick, rather than failing the call that adopted
     // the thread (deepseek's review of 64dfe65..1ced7c6, N1, and its residual).

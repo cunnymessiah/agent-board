@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Board } from '../src/core/index.ts';
-import { doctorReport, setupLine } from '../src/cli/doctor.ts';
-import { CLI_ENTRY, hookRecord, initFor, installClaude, installCodex, installDsh, installOpencode, installPi, staleSetup } from '../src/cli/setup.ts';
+import { LAZY_MCP_WARNING, codexLazyMcp, doctorReport, setupLine } from '../src/cli/doctor.ts';
+import { CLI_ENTRY, codexLazyMcpOff, hookRecord, initFor, initHarnesses, installClaude, installCodex, installDsh, installOpencode, installPi, staleSetup } from '../src/cli/setup.ts';
 import { noteResumeDetection } from '../src/mcp/codex-session.ts';
 import { COMMANDS, runCommand, runSlash, shortenWritten } from '../src/web/commands.ts';
 import { clearClaimsAsUser } from '../src/tools/actions.ts';
@@ -709,5 +709,32 @@ describe('/rename', () => {
     expect(board.handleMap.read()['gpt-6.1-sol']).toBe('sol');
     expect(board.session('pinned')!.handle).toBe('sol');
     expect(COMMANDS.some((c) => c.name === 'rename')).toBe(true);
+  });
+});
+
+describe("Codex 0.172's lazy MCP startup (the user, live, Nov 26)", () => {
+  it("board doctor reads it from codex features list, and board init says how to turn it off unless the config already does", async () => {
+    const list = (lazy: string) => async () => `mcp_connection_sharing                   under development  false\nmcp_lazy_stdio_startup                   stable             ${lazy}\n`;
+    expect(await codexLazyMcp(list('true'))).toBe(true);
+    expect(await codexLazyMcp(list('false'))).toBe(false);
+    expect(await codexLazyMcp(async () => 'other_flag  stable  true\n')).toBeNull(); // an older Codex without it
+    expect(await codexLazyMcp(async () => { throw new Error('no codex'); })).toBeNull();
+    expect(LAZY_MCP_WARNING).toMatch(/codex features disable mcp_lazy_stdio_startup$/);
+
+    const home = tempDir();
+    const before = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = home;
+    try {
+      expect(codexLazyMcpOff()).toBe(false); // no config: Codex's default (on)
+      const { board } = tempBoard();
+      const hint = (lines: string[]) => lines.some((l) => l.includes('codex features disable mcp_lazy_stdio_startup'));
+      expect(hint(initHarnesses(board.room, ['codex'], board.room.root))).toBe(true);
+      writeFileSync(join(home, 'config.toml'), 'model = "gpt-6.2-sol"\n\n[features]\nmcp_lazy_stdio_startup = false\n');
+      expect(codexLazyMcpOff()).toBe(true);
+      expect(hint(initHarnesses(board.room, ['codex'], board.room.root))).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = before;
+    }
   });
 });

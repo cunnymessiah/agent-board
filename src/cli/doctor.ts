@@ -26,6 +26,27 @@ async function codexVersions(): Promise<{ cliVersion?: string; appServerVersion?
   }
 }
 
+/**
+ * Whether Codex starts MCP servers lazily (`mcp_lazy_stdio_startup`, on by default
+ * in 0.172), from `codex features list`; null when it can't be told (an older
+ * Codex without the flag, or no codex to run).
+ */
+export async function codexLazyMcp(run: (cmd: string) => Promise<string> = defaultRun): Promise<boolean | null> {
+  try {
+    const bin = process.env.BOARD_CODEX_BIN || 'codex';
+    assertSafeCodexCommand(bin);
+    const line = (await run(`${bin} features list`)).split(/\r?\n/).find((l) => /^mcp_lazy_stdio_startup\s/.test(l));
+    return line ? /\strue\s*$/.test(line) : null;
+  } catch {
+    return null;
+  }
+}
+const defaultRun = async (cmd: string) => (await promisify(exec)(cmd, { encoding: 'utf8', timeout: 20_000, windowsHide: true, env: codexEnv() })).stdout;
+
+/** The doctor's warning when Codex starts the board server only at a thread's first tool call. */
+export const LAZY_MCP_WARNING =
+  "Codex starts MCP servers only at their first tool call (mcp_lazy_stdio_startup, on by default since 0.172), so a resumed session doesn't come back online, and isn't woken, until its first prompt. Turn it off: codex features disable mcp_lazy_stdio_startup";
+
 /** What `board doctor` and the web view's /doctor show: the setup, harness by harness. */
 export async function doctorReport(board: Board): Promise<string> {
   const room = board.room;
@@ -76,6 +97,8 @@ export async function doctorReport(board: Board): Promise<string> {
   }
   const missed = resumeDetectionMissed(board);
   if (missed) lines.push(`             WARNING: ${resumeMissedText(missed)}`);
+  // A repo using Codex, with Codex starting the board server late (the user, live, Nov 26).
+  if (usesCodex && (await codexLazyMcp())) lines.push(`             WARNING: ${LAZY_MCP_WARNING}`);
   lines.push(`Waker:       ${board.lockedByOther('waker', null) ? `running (pid ${wakerPid}); log in .board/waker.log` : codexSessions.length ? 'not running; a Codex board MCP server starts it within 30 s (restart Codex if none runs), or run `board waker`' : 'not running (no Codex sessions yet)'}`);
   // Only the service's pid and address: never its password.
   const oc = readServiceInfo();

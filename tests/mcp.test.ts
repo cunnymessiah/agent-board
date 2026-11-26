@@ -516,11 +516,33 @@ describe('MCP server', () => {
     const owner = { ...thread('01a00000-0000-7000-8000-000000000001', null), model: 'gpt-6.1-sol' };
     // Discovery waits 2 s for the helper list; the call comes in meanwhile and adopts the thread first.
     const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', FAKE_CODEX_LIST_DELAY: '2000', ...fakeDaemon([owner]) });
+    // A server Codex started with its thread: its first call comes after a prompt and a
+    // reply, not in the same instant (that's a lazily started one; see the next test).
+    await new Promise((r) => setTimeout(r, 1300));
     await call(c, 'board_read', {}, { 'x-codex-turn-metadata': { session_id: owner.id, turn_id: 't' } });
     expect(meta()).toBeNull(); // discovery hasn't said what it saw yet
     for (let i = 0; i < 50 && !meta(); i++) await new Promise((r) => setTimeout(r, 100));
     expect(meta()).toMatch(/^\d+$/); // recorded when it did, with no second call
   });
+
+  it("records no missed resume for a server its first tool call started (Codex 0.172's lazy MCP startup; the user, live, Nov 26)", async () => {
+    const dir = tempDir();
+    const b = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    b.takeLock('waker', String(process.pid));
+    b.close();
+    const owner = { ...thread('01a00000-0000-7000-8000-000000000001', null), model: 'gpt-6.1-sol' };
+    const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', FAKE_CODEX_LIST_DELAY: '2000', ...fakeDaemon([owner]) });
+    // The call that started it, at once: the thread had been open for minutes.
+    await call(c, 'board_read', {}, { 'x-codex-turn-metadata': { session_id: owner.id, turn_id: 't' } });
+    await new Promise((r) => setTimeout(r, 3500)); // past discovery's answer
+    const x = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    try {
+      expect(x.getMeta('codex-resume-missed')).toBeNull();
+      expect(x.session(owner.id)?.handle).toBe('sol'); // and the call was answered as its thread's
+    } finally {
+      x.close();
+    }
+  }, 15_000);
 
   describe("a resumed thread whose window closed, beside another window's new thread (argon's review of 64dfe65..e55d2f9, R1)", () => {
     const setup = () => {
@@ -546,6 +568,8 @@ describe('MCP server', () => {
       const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', ...fakeDaemon([owner, fresh]) });
       for (let i = 0; i < 50 && !read((x) => x.session(fresh.id)); i++) await new Promise((r) => setTimeout(r, 100));
       expect(read((x) => x.session(fresh.id))).not.toBeNull(); // discovery's guess
+      // Not in the server's first second, which would mean the call started it (lazy MCP startup).
+      await new Promise((r) => setTimeout(r, 1100));
       await call(c, 'board_read', {}, as);
       for (let i = 0; i < 30 && !read((x) => x.getMeta('codex-resume-missed')); i++) await new Promise((r) => setTimeout(r, 100));
       expect(read((x) => x.getMeta('codex-resume-missed'))).toMatch(/^\d+$/);
@@ -639,6 +663,7 @@ describe('MCP server', () => {
       const { dir, owner, fresh, read, as } = setup();
       // Discovery waits 2 s for the helper list; the call says which thread this is meanwhile.
       const c = await connect(dir, { BOARD_HARNESS: 'codex', BOARD_NO_WAKER: '', FAKE_CODEX_LIST_DELAY: '2000', ...fakeDaemon([owner, fresh]) });
+      await new Promise((r) => setTimeout(r, 1100)); // not the call that started it (lazy MCP startup)
       await call(c, 'board_read', {}, as);
       await new Promise((r) => setTimeout(r, 3000));
       expect(read((x) => x.session(fresh.id))).toBeNull(); // discovery's late guess wasn't taken

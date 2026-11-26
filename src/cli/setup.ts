@@ -913,6 +913,16 @@ export function initFor(items: StaleItem[]): HarnessName[] {
   return [...pick];
 }
 
+/** Whether the user's Codex config turns lazy MCP startup off (`[features] mcp_lazy_stdio_startup = false`). */
+export function codexLazyMcpOff(env: NodeJS.ProcessEnv = process.env): boolean {
+  try {
+    const config = readFileSync(join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml'), 'utf8');
+    return tomlPairs(config).some(([path, value]) => path.join('.') === 'features.mcp_lazy_stdio_startup' && value === 'false');
+  } catch {
+    return false;
+  }
+}
+
 /** Whether Codex already has the board MCP server (it lives in the user's Codex config, not the repo). */
 export function codexHasBoard(env: NodeJS.ProcessEnv = process.env): boolean {
   try {
@@ -1086,6 +1096,11 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
       lines.push(`Codex: ${problem}; replace it (it's per user, not per repo; add back any other --env it had, but not BOARD_ROOM_DIR):\n  codex mcp remove board\n  ${r.mcpCommand}`);
     }
     lines.push('Codex: restart it in this repo and trust the board hooks once with /hooks.');
+    // Codex 0.172 starts MCP servers at their first tool call, so a resume isn't noticed
+    // until the first prompt (the user, live, Nov 26): unless the config turns that off.
+    if (!codexLazyMcpOff()) {
+      lines.push('Codex 0.172+: run `codex features disable mcp_lazy_stdio_startup`, or a resumed session stays offline (and isn\'t woken) until its first prompt.');
+    }
   }
   if (which.includes('opencode')) {
     for (const f of installOpencode(dest, entry, room.gitCommonDir)) lines.push(`Wrote ${f}`);
