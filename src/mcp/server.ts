@@ -447,7 +447,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         const who = await opencodeCaller(b, extra);
         if (who?.viaSubagent) throw new SubagentCall();
         if (who) realId = opencodeSessionOf(extra);
-      } else if (linkHookSession(b)) {
+      } else if (hooked && linkHookSession(b)) {
         realId = identity.sessionId;
       }
       const real = realId ? b.session(realId) : null;
@@ -461,6 +461,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         return { board: b, handle: b.session(real.session_id)!.handle };
       }
       let s = b.session(identity.provisionalId);
+      // A hookless harness (Antigravity): idle, and kept current by its calls, as
+      // on the board_join path (neon's verification of ddee641, 1).
+      const hookless = UNWAKEABLE_HARNESSES.has(harness);
       if (!s) {
         s = b.registerSession({
           sessionId: identity.provisionalId,
@@ -469,9 +472,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
           model: env.BOARD_MODEL || null,
           cwd: process.cwd(),
           mcpPid: process.pid,
+          state: hookless ? 'idle' : undefined,
         });
         standInFor = opencodeSessionOf(extra);
-      }
+      } else if (hookless) b.setSessionState(s.session_id, 'idle');
       identity.sessionId = s.session_id;
       return { board: b, handle: s.handle };
     }

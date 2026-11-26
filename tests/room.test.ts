@@ -212,7 +212,11 @@ describe('resolveRoom', () => {
     writeFileSync(join(repo, '.agents', 'mcp_config.json'), JSON.stringify(config));
     const board = Board.open(room);
     try {
-      expect(await doctorReport(board)).toMatch(/^Antigravity: FIX: the board MCP server in .*mcp_config\.json runs \/nowhere\/cli\/index\.ts, which doesn't exist; rerun board init --agy\.$/m);
+      const report = await doctorReport(board);
+      expect(report).toMatch(/^Antigravity: FIX: the board MCP server in .*mcp_config\.json runs \/nowhere\/cli\/index\.ts, which doesn't exist; rerun board init --agy\.$/m);
+      // Not between OpenCode's line and its service line (neon's verification of ddee641, 2).
+      const lines = report.split('\n');
+      expect(lines[lines.findIndex((l) => l.startsWith('OpenCode:')) + 1]).toMatch(/^ {13}service /);
     } finally {
       board.close();
     }

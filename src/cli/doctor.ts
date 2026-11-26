@@ -80,10 +80,11 @@ export async function doctorReport(board: Board): Promise<string> {
   // Only the service's pid and address: never its password.
   const oc = readServiceInfo();
   lines.push(`OpenCode:    ${opencodeCheck(tree)}`);
-  lines.push(`Antigravity: ${antigravityCheck(tree)}`);
   lines.push(
     `             service ${oc && pidAlive(oc.pid) ? `running (pid ${oc.pid}, ${oc.url.replace(/\/\/[^@/]*@/, '//')}); wakes go through it` : `not running (no live service in ${serviceFile()}); OpenCode starts it when it opens`}`,
   );
+  // After OpenCode's service line, which continues OpenCode's (neon's verification of ddee641, 2).
+  lines.push(`Antigravity: ${antigravityCheck(tree)}`);
   // dsh and Pi load the board machine-wide, from their own config (argon's review, 4).
   const dshPatch = join(dshHome(), 'cordis.patch.yml');
   lines.push(`DeepSeek Harness: ${dshCheck(dshPatch)}`);

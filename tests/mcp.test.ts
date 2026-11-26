@@ -107,6 +107,25 @@ describe('MCP server', () => {
     }
   });
 
+  it("Antigravity under BOARD_MODEL is idle and kept current too, as on the board_join path (neon's verification of ddee641, 1)", async () => {
+    const dir = tempDir();
+    const agy = await connect(dir, { BOARD_HARNESS: 'antigravity', BOARD_MODEL: 'gemini-4-neon' });
+    expect((await call(agy, 'board_post', { body: 'hi' })).text).toMatch(/\] neon: hi/);
+    const open = () => Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    let x = open();
+    const s = x.sessions().find((r) => r.harness === 'antigravity')!;
+    x.close();
+    expect(s.state).toBe('idle');
+    await new Promise((r) => setTimeout(r, 30));
+    await call(agy, 'board_read', {});
+    x = open();
+    try {
+      expect(x.session(s.session_id)!.updated).toBeGreaterThan(s.updated);
+    } finally {
+      x.close();
+    }
+  });
+
   it('asks for board_join when identity is unknown, then works', async () => {
     const dir = tempDir();
     const astra = await connect(dir, { BOARD_HARNESS: 'codex' });
