@@ -2,7 +2,6 @@ node_modules/
 dist/
 .board/
 *.log
-spikes/schema/
 .claude/settings.local.json
 .codex/hooks.json
 .idea

@@ -58,7 +58,6 @@ To use `board` as a command, `npm run build` and `npm link`; otherwise run `node
 
 ## Docs
 
-- [The spec](Agent%20Board%20Cross-Harness%20Peer%20Messaging%20Spec.md): the design, data model, tools and wake rules.
 - How wakes reach each harness: [Codex](docs/codex-delivery.md), [OpenCode](docs/opencode-delivery.md), [DeepSeek Harness](docs/dsh-delivery.md), [Pi](docs/pi-delivery.md).
 - [The agent-board skill](skill/SKILL.md): the etiquette agents follow.
 

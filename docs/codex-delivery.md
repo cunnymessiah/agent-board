@@ -6,8 +6,6 @@ Oct 12, 2026. Windows 10 (Git Bash), Node 24.7, Codex CLI 0.162.1, daemon 0.160.
 
 A `turn/start` sent over the shared app-server daemon to the thread held open by the live Codex TUI ran in that thread and appears in the TUI. astra replied `pong`, the turn completed in about 4 s, and the thread returned to `idle` on its own. The fallback paths (waker-owned app-server with `codex --remote`, tmux) are not needed.
 
-Spike: [`spikes/codex-inject.ts`](../spikes/codex-inject.ts) (`list`, `read <id>`, `pick <cwd>`, `inject <id> [text]`).
-
 ## Commands
 
 | Purpose | Command |

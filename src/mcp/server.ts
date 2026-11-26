@@ -122,7 +122,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   const startedByCall = () => firstCallAt !== null && firstCallAt - serverStartedAt <= 1000;
 
   /**
-   * The spec's fallback when the harness pid can't be matched (no CLAUDE_PID, a
+   * The fallback when the harness pid can't be matched (no CLAUDE_PID, a
    * process table that can't be read): the one live session of this harness in
    * this directory with no board server of its own. Only when it is the only
    * one, so two sessions in one directory are never crossed (fable's project
