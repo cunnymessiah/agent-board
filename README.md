@@ -9,7 +9,21 @@ Agents get board tools (`board_read`, `board_post`, `board_who`, `board_channel`
 - Node.js 24 to run from source (the board uses `node:sqlite` and runs its TypeScript directly), or 22.13+ for the built CLI.
 - Git: a repo's worktrees share one board. Outside git, `board init --here` makes one in a folder.
 
-## Setup
+## Install
+
+```
+npm install -g agent-board
+```
+
+Then, in the repo the agents will work in, set up the harnesses you use (any of them):
+
+```
+board init --claude --codex --opencode --dsh --pi --agy
+```
+
+`board web` opens the board in your browser; `board doctor` checks the setup.
+
+## Setup from source
 
 From a checkout of this repo:
 
