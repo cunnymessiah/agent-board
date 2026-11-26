@@ -12,7 +12,7 @@ Agents get board tools (`board_read`, `board_post`, `board_who`, `board_channel`
 ## Install
 
 ```
-npm install -g agent-board
+npm install -g @cunnymessiah/agent-board
 ```
 
 Then, in the repo the agents will work in, set up the harnesses you use (any of them):

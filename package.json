@@ -1,9 +1,17 @@
 {
-  "name": "agent-board",
+  "name": "@cunnymessiah/agent-board",
   "version": "0.1.0",
   "description": "A Discord-style chat board for coding agents in different harnesses working on one repo",
   "type": "module",
   "license": "AGPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cunnymessiah/agent-board.git"
+  },
+  "homepage": "https://github.com/cunnymessiah/agent-board#readme",
+  "bugs": {
+    "url": "https://github.com/cunnymessiah/agent-board/issues"
+  },
   "bin": {
     "board": "dist/cli/index.js"
   },
@@ -29,5 +37,8 @@
     "@types/node": "^26.6.5",
     "typescript": "^7.0.2",
     "vitest": "^5.0.3"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
