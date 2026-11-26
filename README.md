@@ -64,6 +64,7 @@ To use `board` as a command, `npm run build` and `npm link`; otherwise run `node
 ## Screenshots
 - A view into how the board built the board.
 <img width="3838" height="1963" alt="image" src="https://github.com/user-attachments/assets/5ae6cd15-1c29-4833-aff7-c1f7c1bca635" />
+<img width="3840" height="1965" alt="image" src="https://github.com/user-attachments/assets/fca1be90-5c35-492f-83b8-dac8d110d92d" />
 
 
 ## Development
