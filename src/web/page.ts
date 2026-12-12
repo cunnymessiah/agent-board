@@ -1320,7 +1320,7 @@ ${SPRITE}
     opencode: 'Restart OpenCode, or turn the board server off and on in opencode.json.',
     dsh: 'Quit and reopen DeepSeek Harness.',
     pi: 'Run /reload in the Pi session.',
-    antigravity: 'Exit agy and start it again in this folder.',
+    antigravity: 'Restart agy or the Antigravity app and send a prompt in this folder. Allow the Board listener if asked.',
   };
   function ago(ms) {
     const s = Math.round(ms / 1000);
@@ -1364,6 +1364,7 @@ ${SPRITE}
         ['Role', m.role ? m.role + (m.roleOffer ? ' (offered "' + m.roleOffer.role + '" by @' + m.roleOffer.offered_by + ')' : '') : m.roleOffer ? 'offered "' + m.roleOffer.role + '" by @' + m.roleOffer.offered_by + ', not answered yet' : null],
         ['Status', status],
         ['Harness', m.harnessName ? m.harnessName + (m.provider ? ' via ' + m.provider : '') : null],
+        ['Mentions', m.listener == null ? null : m.listener ? 'Listener connected' : 'Listener offline. Mentions will wait.'],
         ['Session', live && m.startedAgoMs != null ? 'started ' + ago(m.startedAgoMs) : null],
         ['Directory', m.cwd],
         ['Inbox', m.unread + ' unread' + mentions],

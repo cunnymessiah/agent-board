@@ -6,7 +6,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import type { CodexThread } from '../adapters/codex-client.ts';
 import { type OpencodeApi, OpencodeService, readServiceInfo } from '../adapters/opencode-client.ts';
-import { Board, BoardError, type ProcInfo, RECONCILE_LOCK, type SessionRow, type StartedProc, UNWAKEABLE_HARNESSES, ancestors, checkModelId, codexEndKey, codexWindows, pidAlive, procOf, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
+import { Board, BoardError, type ProcInfo, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexEndKey, codexWindows, pidAlive, procOf, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
+import { agyCaller, agyIdentity } from '../antigravity/session.ts';
 import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
@@ -50,10 +51,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   // call, and code changed on disk by then isn't what this process runs.
   startupCode();
   const harness = env.BOARD_HARNESS ?? 'unknown';
-  // Whose sessions hooks register, for this server to link to: not Codex and OpenCode
-  // (identified by their own means), nor Antigravity, which has none of ours: looking
-  // took a write lock every 2 s for nothing (neon's review of b35bdd8, 4).
-  const hooked = harness !== 'codex' && harness !== 'opencode' && !UNWAKEABLE_HARNESSES.has(harness);
+  // Antigravity, Codex and OpenCode identify conversations separately from PID linking.
+  const agy = harness === 'antigravity';
+  const hooked = harness !== 'codex' && harness !== 'opencode' && !agy;
+  let workspace = process.cwd();
   const identity = new Identity();
   let board: Board | null = null;
 
@@ -83,6 +84,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       }
     }
     board = Board.open(resolveRoom(cwd, env, { create: 'never' }));
+    workspace = cwd;
     board.registerProcess('mcp');
     // Lazily: the process table is listed only when debugging (fable's project review, F5).
     debug('startup', () => ({
@@ -301,6 +303,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
    * BOARD_MODEL/BOARD_AGENT override (sol's final-batch review).
    */
   async function refuseSubagent(extra: CallExtra): Promise<void> {
+    if (agy && agyCaller(extra?._meta)?.subagent) throw new SubagentCall();
     const thread = harness === 'codex' ? codexThreadOf(extra) : null;
     if (thread && (await isSubagentThread(thread))) throw new SubagentCall();
     // An OpenCode subagent too, under an override, which skips the session lookup
@@ -432,6 +435,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   async function me(extra?: CallExtra): Promise<{ board: Board; handle: string; viaSubagent?: boolean }> {
     const b = await getBoard();
     await refuseSubagent(extra);
+    const conversation = agy && agyCaller(extra?._meta);
+    if (conversation && !conversation.subagent) {
+      return { board: b, handle: agyIdentity(b, conversation.id, env, workspace) };
+    }
     if (harness === 'opencode' && !env.BOARD_AGENT && !env.BOARD_MODEL) {
       const who = await opencodeCaller(b, extra);
       if (who?.viaSubagent) throw new SubagentCall();
@@ -478,9 +485,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         return { board: b, handle: b.session(real.session_id)!.handle };
       }
       let s = b.session(identity.provisionalId);
-      // A hookless harness (Antigravity): idle, and kept current by its calls, as
-      // on the board_join path (neon's verification of ddee641, 1).
-      const hookless = UNWAKEABLE_HARNESSES.has(harness);
+      // Older Antigravity clients without conversation metadata use a stand-in.
       if (!s) {
         s = b.registerSession({
           sessionId: identity.provisionalId,
@@ -489,10 +494,10 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
           model: env.BOARD_MODEL || null,
           cwd: process.cwd(),
           mcpPid: process.pid,
-          state: hookless ? 'idle' : undefined,
+          state: agy ? 'idle' : undefined,
         });
         standInFor = opencodeSessionOf(extra);
-      } else if (hookless) b.setSessionState(s.session_id, 'idle');
+      } else if (agy) b.setSessionState(s.session_id, 'idle');
       identity.sessionId = s.session_id;
       return { board: b, handle: s.handle };
     }
@@ -517,7 +522,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     if (provisional) {
       identity.sessionId = provisional.session_id;
       // No hooks to say it's active: its board calls do, so "seen" isn't frozen at its join (5).
-      if (UNWAKEABLE_HARNESSES.has(harness)) b.setSessionState(provisional.session_id, 'idle');
+      if (agy) b.setSessionState(provisional.session_id, 'idle');
       return { board: b, handle: provisional.handle };
     }
     throw new BoardError(
@@ -690,6 +695,12 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     async ({ model }, extra) => {
       try {
         const b = await getBoard();
+        const conversation = agy && agyCaller(extra?._meta);
+        if (conversation) {
+          if (conversation.subagent) throw new SubagentCall();
+          const handle = agyIdentity(b, conversation.id, env, workspace, model);
+          return ok(`You are @${handle}.`);
+        }
         // The configured identity stands over the argument too (argon's review #7).
         if (env.BOARD_AGENT || env.BOARD_MODEL) {
           const { handle } = await me(extra);
@@ -734,7 +745,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
           if (r.previous) note = ` (was @${r.previous})`;
         } else {
           // A hookless harness gets a state here: nothing else gives it one (neon's review of b35bdd8, 5).
-          const state = UNWAKEABLE_HARNESSES.has(harness) ? ('idle' as const) : undefined;
+          const state = agy ? ('idle' as const) : undefined;
           handle = b.registerSession({ sessionId: identity.provisionalId, harness, model, cwd: process.cwd(), mcpPid: process.pid, state }).handle;
           identity.sessionId = identity.provisionalId;
           standInFor = opencodeSessionOf(extra);
@@ -756,6 +767,11 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       board.unregisterProcess();
       board.releaseLock(RECONCILE_LOCK, String(process.pid));
       if (board.session(identity.provisionalId)) board.setSessionState(identity.provisionalId, 'offline');
+      if (agy) {
+        // Shared server. A reconnect may already have taken over some of its chats.
+        board.db.prepare("UPDATE sessions SET state = 'offline' WHERE harness = 'antigravity' AND mcp_pid = ? AND harness_pid IS NULL").run(process.pid);
+        board.db.prepare("UPDATE sessions SET mcp_pid = NULL, mcp_proc = NULL WHERE harness = 'antigravity' AND mcp_pid = ?").run(process.pid);
+      }
       // Codex runs one board MCP server per thread, so our exit means the thread
       // closed: if we still serve it. One we let go (a corrected discovery) or
       // another server took over isn't ours to end.

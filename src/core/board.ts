@@ -125,12 +125,13 @@ export interface PostTarget {
   human?: boolean;
   /** Offline in DeepSeek Harness, which can load the session for a mention while it runs. */
   loadable?: boolean;
-  /** Online only in a harness nothing can wake (Antigravity): it sees the mention when prompted. */
+  /** Online without a live delivery connection. */
   unwakeable?: boolean;
 }
 
-/** Harnesses the board can't wake: a session there reads its mentions when the user prompts it. */
-export const UNWAKEABLE_HARNESSES = new Set(['antigravity']);
+/** Each Antigravity conversation has at most one sender, a shell task or an app sidecar. */
+export const agyLock = (id: string) => `agy-listener:${id}`;
+export const AGY_STALE_MS = 20_000;
 
 export interface PostResult {
   message: MessageRow;
@@ -193,7 +194,7 @@ export interface WhoRow {
   kind: HandleKind;
   model: string | null;
   /** outdated: live, but its board MCP server runs older board code than is on disk. */
-  sessions: { harness: string; state: string; updated: number; live: boolean; outdated: boolean }[];
+  sessions: { harness: string; state: string; updated: number; live: boolean; outdated: boolean; listener?: boolean }[];
   unread: number;
 }
 
@@ -665,6 +666,12 @@ export class Board {
     // OpenCode #3); the service outliving it proves nothing.
     if (s.harness === 'opencode') return this.mcpAlive(s);
     if (this.mcpAlive(s)) return true;
+    // Hooks sometimes cannot read the process table. Keep an unlinked conversation
+    // only briefly unless its own listener is still reporting in.
+    if (s.harness === 'antigravity' && !s.harness_pid && !s.mcp_pid) {
+      if (this.getMeta(agyLock(s.session_id))) return this.agyListening(s.session_id);
+      return this.now() - s.updated < 120_000;
+    }
     if (s.harness === 'codex') return s.mcp_pid === null;
     if (s.harness_pid !== null) return this.harnessAlive(s);
     return s.mcp_pid === null;
@@ -1081,13 +1088,14 @@ export class Board {
     return me ? this.joinedFor(me, waiting, live) : null;
   }
 
-  /**
-   * Whether an online handle is live only in harnesses nothing can wake: "Will
-   * wake" would leave a sender waiting (neon's review of b35bdd8, 3).
-   */
+  agyListening(id: string): boolean {
+    return this.lockedByOther(agyLock(id), null, AGY_STALE_MS);
+  }
+
+  /** An MCP connection alone can read the board but can't start a turn. */
   private unwakeable(handle: string): boolean {
     const live = this.liveSessions().filter((s) => s.handle === handle);
-    return live.length > 0 && live.every((s) => UNWAKEABLE_HARNESSES.has(s.harness));
+    return live.length > 0 && live.every((s) => s.harness === 'antigravity' && !this.agyListening(s.session_id));
   }
 
   /**
@@ -2911,7 +2919,10 @@ export class Board {
         .filter((s) => s.handle === h.handle)
         .map((s) => {
           const live = this.isLive(s);
-          return { harness: s.harness, state: live ? s.state : 'offline', updated: s.updated, live, outdated: live && this.runsOldCode(s.mcp_pid) };
+          const agy = live && s.harness === 'antigravity';
+          const listener = agy && this.agyListening(s.session_id);
+          const outdated = live && (this.runsOldCode(s.mcp_pid) || (listener && this.runsOldCode(Number(this.getMeta(agyLock(s.session_id))))));
+          return { harness: s.harness, state: live ? s.state : 'offline', updated: s.updated, live, outdated, ...(agy && { listener }) };
         }),
       unread: this.waitingFor(h.handle),
     }));

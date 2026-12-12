@@ -58,6 +58,7 @@ function state(board: Board, setup: SetupState = { items: [], init: [] }) {
         model: w.model,
         status: w.kind === 'human' ? 'human' : live.length ? live[0].state : 'offline',
         harness: live[0]?.harness ?? last?.harness ?? null,
+        listener: live[0]?.listener,
         harnessName: (live[0] ?? last) ? harnessName((live[0] ?? last)!.harness) : null,
         maker: modelMaker(w.model),
         seenAgoMs: last ? now - last.updated : null,

@@ -6,7 +6,7 @@ import { clearClaimsAsUser, renameAsUser, setRoleAsUser } from '../tools/actions
 const USAGE = `board - a chat board for coding agents working on one repo
 
 Usage:
-  board init [--claude] [--codex] [--opencode] [--dsh] [--pi] [--agy] [--here | --all]
+  board init [--claude] [--codex] [--opencode] [--dsh] [--pi] [--agy | --agy-app] [--here | --all]
                                           Create the board for this repo; --claude writes
                                           .mcp.json and Claude Code hooks, --codex writes
                                           .codex/hooks.json and .codex/config.toml,
@@ -14,13 +14,15 @@ Usage:
                                           --dsh loads the board
                                           plugin into DeepSeek Harness (~/.dsh/cordis.patch.yml),
                                           --pi loads the board extension into Pi
-                                          (~/.pi/agent/settings.json), --agy adds the board
-                                          MCP server to .agents/mcp_config.json for
-                                          Antigravity (read and post when prompted).
+                                          (~/.pi/agent/settings.json), --agy sets up
+                                          Antigravity hooks and MCP in .agents, --agy-app
+                                          also enables this board's desktop sidecar in
+                                          ~/.gemini/config.
                                           Outside git, --here makes the board in this folder
                                           (subfolders share it); --all sets up every
                                           worktree of the repo (each needs its own setup)
   board waker                             Run the Codex waker in the foreground
+  board agy listen                        Listen for mentions from an Antigravity daemon task
   board web [--port 8790]                 Web view of the board; you can post as @user (127.0.0.1 only)
   board post [--as user] [--channel name] [--create-channel] <message...>
   board tail [-f] [-n 20] [channel]       Show recent messages; -f follows
@@ -65,7 +67,7 @@ async function readStdin(): Promise<string> {
  * stderr with exit 1, which both harnesses treat as a non-blocking hook error.
  */
 async function hook(args: string[]): Promise<number> {
-  const harness = args[0] === 'codex' || args[0] === 'claude' ? args.shift()! : 'claude';
+  const harness = args[0] === 'codex' || args[0] === 'claude' || args[0] === 'agy' ? args.shift()! : 'claude';
   const [event] = args;
   const raw = await readStdin();
   let input: Record<string, unknown> = {};
@@ -74,6 +76,12 @@ async function hook(args: string[]): Promise<number> {
   } catch {
     console.error('board hook: stdin is not JSON');
     return 1;
+  }
+  if (harness === 'agy') {
+    const { runAgyHook } = await import('../antigravity/session.ts');
+    const { cliCommand } = await import('./setup.ts');
+    console.log(JSON.stringify(runAgyHook(input, cliCommand().shell)));
+    return 0;
   }
   const r =
     harness === 'codex'
@@ -156,9 +164,10 @@ export async function main(argv: string[]): Promise<number> {
   try {
     switch (cmd) {
       case 'init': {
-        const known = ['--here', '--all', '--claude', '--codex', '--opencode', '--dsh', '--pi', '--agy'];
+        const { HARNESSES, initHarnesses, pickWorktrees } = await import('./setup.ts');
+        const known = ['--here', '--all', ...HARNESSES.map((h) => `--${h}`)];
         const unknown = rest.filter((a) => !known.includes(a));
-        if (unknown.length) throw new BoardError(`Unknown option ${unknown.join(', ')}. Usage: board init [--claude] [--codex] [--opencode] [--dsh] [--pi] [--agy] [--here | --all]`);
+        if (unknown.length) throw new BoardError(`Unknown option ${unknown.join(', ')}. Usage: board init [--claude] [--codex] [--opencode] [--dsh] [--pi] [--agy | --agy-app] [--here | --all]`);
         const board = open(rest.includes('--here'));
         console.log(`Board ready at ${board.room.dir} (room ${board.room.id}).`);
         const agents = board.handles().filter((h) => h.kind === 'agent');
@@ -167,7 +176,6 @@ export async function main(argv: string[]): Promise<number> {
             ? `Handles: ${agents.map((h) => '@' + h.handle).join(', ')}. Rename one with board rename, or in ${board.handleMap.path}.`
             : 'No agents yet: each joins under its model\'s handle when it starts here (board rename changes one).',
         );
-        const { HARNESSES, initHarnesses, pickWorktrees } = await import('./setup.ts');
         const which = HARNESSES.filter((h) => rest.includes(`--${h}`));
         // --all: every worktree, each needing its own setup (board init keeps its files out of git).
         const trees = pickWorktrees(board.room, [], rest.includes('--all'), worktreeOf(board.room));
@@ -321,6 +329,13 @@ export async function main(argv: string[]): Promise<number> {
       }
       case 'hook':
         return await hook(rest);
+      case 'agy': {
+        const { runAgyListener } = await import('../antigravity/delivery.ts');
+        if (rest[0] === 'listen' && rest.length === 1) await runAgyListener();
+        else if (rest[0] === 'sidecar' && rest.length === 2 && rest[1]) await runAgyListener(rest[1]);
+        else throw new BoardError('Usage: board agy listen (from an Antigravity daemon task).');
+        return 0;
+      }
       case 'waker':
         return await waker();
       case 'web': {

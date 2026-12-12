@@ -196,6 +196,16 @@ describe('resolveRoom', () => {
     expect(harnessesIn(repo)).toEqual(['agy']);
     const exclude = readFileSync(join(room.gitCommonDir!, 'info', 'exclude'), 'utf8').split(/\r?\n/);
     expect(exclude).toContain('/.agents/mcp_config.json');
+    expect(exclude).toContain('/.agents/hooks.json');
+    const path = join(repo, '.agents', 'hooks.json');
+    const hooks = JSON.parse(readFileSync(path, 'utf8'));
+    expect(hooks['agent-board'].PreInvocation[0].command).toMatch(/ hook agy$/);
+    expect(hooks['agent-board'].Stop).toEqual(hooks['agent-board'].PreInvocation);
+    writeFileSync(path, JSON.stringify({ custom: { Stop: [] } }));
+    expect(staleSetup(room, repo).some((i) => i.what.includes('.agents/hooks.json') && i.init.includes('agy'))).toBe(true);
+    initHarnesses(room, ['agy'], repo);
+    initHarnesses(room, ['agy'], repo);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ ...hooks, custom: { Stop: [] } });
     // Current, it's reported so; stale (another server command, an old block), /init agy updates it (neon's review of b35bdd8, 1).
     const clean = { ...process.env, DSH_HOME: tempDir(), PI_CODING_AGENT_DIR: tempDir() };
     expect(staleSetup(room, repo, undefined, clean)).toEqual([]);

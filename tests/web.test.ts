@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseMentions } from '../src/core/mentions.ts';
+import { agyLock } from '../src/core/board.ts';
 import { noteResumeDetection } from '../src/mcp/codex-session.ts';
 import { PAGE } from '../src/web/page.ts';
 import { startWeb } from '../src/web/server.ts';
@@ -34,6 +35,15 @@ function get(port: number, path: string, host = `127.0.0.1:${port}`, method = 'G
 }
 
 describe('board web', () => {
+  it('shows the Antigravity listener separately from agent presence', async () => {
+    const { board, port } = await web();
+    const id = join_(board, 'gemini-4-neon', 'antigravity');
+    const member = async () => JSON.parse((await get(port, '/api/state')).body).members.find((m: any) => m.handle === 'neon');
+    expect(await member()).toMatchObject({ status: 'idle', listener: false });
+    board.takeLock(agyLock(id), String(process.pid));
+    expect(await member()).toMatchObject({ status: 'idle', listener: true });
+  });
+
   it('serves the page, state and channel history', async () => {
     const { board, port } = await web();
     join_(board, 'claude-opus-5-5');

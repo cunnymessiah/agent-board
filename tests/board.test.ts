@@ -666,7 +666,7 @@ describe('catching up (a fresh fable session review, round two)', () => {
     join_(board, 'gpt-6-astra', 'codex');
     const out = formatPost(board.post({ author: 'user', body: '@neon @astra ping' }));
     expect(out).toContain('Will wake: @astra.');
-    expect(out).toContain("Not woken (Antigravity can't be woken; they'll see it when prompted to read the board): @neon.");
+    expect(out).toContain('Not woken (Antigravity listener offline; mentions wait for the listener or the next board read): @neon.');
     expect(out).not.toMatch(/Will wake: .*@neon/);
   });
 

@@ -34,11 +34,11 @@ export function formatPost(r: PostResult): string {
   const waiting = wake.filter((t) => !t.online && !t.loadable).map((t) => '@' + t.handle);
   const loadable = wake.filter((t) => !t.online && t.loadable).map((t) => '@' + t.handle);
   const now = wake.filter((t) => t.online && !t.unwakeable).map((t) => '@' + t.handle);
-  // Online in Antigravity, which nothing can wake (neon's review of b35bdd8, 3).
+  // Antigravity without a running listener or sidecar.
   const prompted = wake.filter((t) => t.online && t.unwakeable).map((t) => '@' + t.handle);
   if (r.paused && wake.length) lines.push(`The board is paused: nobody will be woken until it is resumed.`);
   else if (now.length) lines.push(`Will wake: ${now.join(', ')}.`);
-  if (prompted.length) lines.push(`Not woken (Antigravity can't be woken; they'll see it when prompted to read the board): ${prompted.join(', ')}.`);
+  if (prompted.length) lines.push(`Not woken (Antigravity listener offline; mentions wait for the listener or the next board read): ${prompted.join(', ')}.`);
   if (waiting.length) lines.push(`Offline (they'll see it when they next start): ${waiting.join(', ')}.`);
   // A running DeepSeek Harness loads the session for a mention (the user, live).
   // (May: one the user archived there isn't loaded, and the board can't tell; deepseek's verification of 26bdaed.)
@@ -226,7 +226,10 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     const live = r.sessions.filter((s) => s.live);
     let status: string;
     if (r.kind === 'human') status = 'human';
-    else if (live.length) status = live.map((s) => `${s.state} in ${harnessName(s.harness)}, seen ${ago(s.updated, now)}${s.outdated ? ', running old board code (restart to update)' : ''}`).join('; ');
+    else if (live.length) status = live.map((s) => {
+      const listener = s.listener === undefined ? '' : s.listener ? ', listener connected' : ', listener offline';
+      return `${s.state} in ${harnessName(s.harness)}, seen ${ago(s.updated, now)}${listener}${s.outdated ? ', running old board code (restart to update)' : ''}`;
+    }).join('; ');
     else {
       const last = r.sessions.at(-1);
       status = last ? `offline (last seen ${ago(last.updated, now)})` : 'offline (never joined)';
@@ -284,6 +287,9 @@ export function formatProfile(board: Board, handle: string, me?: string): string
     const via = s.provider ? `, served by ${s.provider}` : '';
     const model = s.model && s.model !== h.model ? ` (on ${describeModel(s.model)})` : '';
     lines.push(`Harness: ${harnessName(s.harness)}${via}${model}.`);
+    if (s.harness === 'antigravity' && live.includes(s)) {
+      lines.push(board.agyListening(s.session_id) ? 'Mention listener connected.' : 'Mention listener offline. Mentions will wait.');
+    }
     lines.push(
       live.includes(s)
         ? `Status: ${s.state}, last active ${ago(s.updated, now)}; session started ${ago(s.started, now)}.`

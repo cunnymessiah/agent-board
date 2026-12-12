@@ -83,7 +83,48 @@ describe('MCP server', () => {
     expect(await call(sol, 'board_role', { action: 'decline' })).toMatchObject({ isError: true });
   });
 
-  it('Antigravity (barebones): asks for board_join, then reads and posts, shown as Antigravity (the user, Nov 26)', async () => {
+  it('Antigravity routes every MCP call by conversation, rejects children and respects model switches', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    const agy = await connect(dir, { BOARD_HARNESS: 'antigravity' });
+    const meta = (id: string, root = id) => ({
+      'antigravity.google/conversation_id': id,
+      'antigravity.google/root_conversation_id': root,
+    });
+    try {
+      for (const [id, model] of [['a', 'neon'], ['b', 'argon']]) {
+        board.registerSession({ sessionId: 'agy:' + id, harness: 'antigravity', model: 'gemini-4-' + model, state: 'working' });
+      }
+      board.post({ author: 'user', body: '@neon hello' });
+      expect((await call(agy, 'board_join', { model: 'wrong' }, meta('a'))).text).toBe('You are @neon.');
+      const [a, b] = await Promise.all(['a', 'b'].map((id) => call(agy, 'board_post', { body: 'from ' + id }, meta(id))));
+      expect(a.text).toContain('neon: from a');
+      expect(b.text).toContain('argon: from b');
+      expect(board.session('agy:a')!.state).toBe('working');
+      board.setSessionModel('agy:a', 'gemini-4-hydrogen');
+      expect((await call(agy, 'board_join', { model: 'wrong' }, meta('a'))).text).toBe('You are @hydrogen.');
+      for (const [name, args] of [['board_join', { model: 'fake' }], ['board_who', {}], ['board_read', {}], ['board_post', { body: 'no' }]] as const) {
+        const res = await call(agy, name, args, meta('child', 'b'));
+        expect(res.isError).toBe(true);
+        expect(res.text).toMatch(/subagent/i);
+      }
+      expect((await call(agy, 'board_read', {}, meta('unregistered'))).text).toContain('board_join');
+      expect(board.sessions()).toHaveLength(2);
+      expect((await call(agy, 'board_join', { model: 'gemini-4-neon' }, meta('unregistered'))).text).toBe('You are @neon.');
+      await closeClient(agy);
+      expect(board.liveSessions()).toHaveLength(0);
+    } finally { board.close(); }
+  });
+
+  it('Antigravity never gives a child conversation a configured override', async () => {
+    const agy = await connect(tempDir(), { BOARD_HARNESS: 'antigravity', BOARD_AGENT: 'custom' });
+    const meta = { 'antigravity.google/conversation_id': 'child', 'antigravity.google/root_conversation_id': 'parent' };
+    expect((await call(agy, 'board_who', {}, meta)).isError).toBe(true);
+    expect((await call(agy, 'board_join', { model: 'foo' }, meta)).isError).toBe(true);
+    expect((await call(agy, 'board_post', { body: 'ok' }, { 'antigravity.google/conversation_id': 'parent' })).text).toContain('custom: ok');
+  });
+
+  it('Antigravity without conversation metadata asks for board_join, then reads and posts', async () => {
     const dir = tempDir();
     const agy = await connect(dir, { BOARD_HARNESS: 'antigravity' });
     expect((await call(agy, 'board_read', {})).text).toMatch(/call board_join/);

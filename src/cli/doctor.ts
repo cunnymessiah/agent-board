@@ -3,12 +3,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { assertSafeCodexCommand, codexEnv } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { resumeDetectionMissed, resumeMissedText } from '../mcp/codex-session.ts';
-import { type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
-import { DSH_BEGIN, DSH_END, type StaleItem, blocksOf, boardHookLaunch, codexBoardStatus, dshHome, hookRecord, initFor, staleSetup, staleText, installedHooks, isBoardPiExtension, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
+import { AGY_STALE_MS, type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
+import { APP_LOCK } from '../antigravity/session.ts';
+import { DSH_BEGIN, DSH_END, type StaleItem, agySidecar, antigravityHooks, blocksOf, boardHookLaunch, codexBoardStatus, dshHome, hookRecord, initFor, staleSetup, staleText, installedHooks, isBoardPiExtension, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
 
 /**
  * `codex app-server daemon version`, or null when it can't be read. Asynchronous,
@@ -111,6 +112,18 @@ export async function doctorReport(board: Board): Promise<string> {
   );
   // After OpenCode's service line, which continues OpenCode's (neon's verification of ddee641, 2).
   lines.push(`Antigravity: ${antigravityCheck(tree)}`);
+  const sidecar = agySidecar(room);
+  if (existsSync(sidecar.path)) {
+    const enabled = readObject(sidecar.config)?.sidecars?.[sidecar.id]?.enabled;
+    const status = !enabled ? 'disabled' : !isDeepStrictEqual(readObject(sidecar.path), sidecar.manifest)
+      ? 'FIX: rerun board init --agy-app to update the sidecar'
+      : board.lockedByOther(APP_LOCK, null, AGY_STALE_MS) ? 'running' : 'enabled, not connected (restart the app)';
+    lines.push(`             desktop sidecar ${sidecar.id}: ${status}`);
+  }
+  for (const s of live.filter((s) => s.harness === 'antigravity')) {
+    const status = board.agyListening(s.session_id) ? 'connected' : 'offline (ask the agent to run board agy listen as a daemon task)';
+    lines.push(`             @${s.handle} listener: ${status}`);
+  }
   // dsh and Pi load the board machine-wide, from their own config (argon's review, 4).
   const dshPatch = join(dshHome(), 'cordis.patch.yml');
   lines.push(`DeepSeek Harness: ${dshCheck(dshPatch)}`);
@@ -288,9 +301,11 @@ function antigravityCheck(tree: string): string {
   const server = config.mcpServers?.board;
   if (server === undefined) return 'not installed (board init --agy)';
   const problem = isObj(server) ? mcpProblem(server.command, server.args) : "isn't an object";
-  return problem
-    ? `FIX: the board MCP server in ${path} ${problem}; rerun board init --agy.`
-    : `board MCP server in ${path} (barebones: read and post when prompted; nothing wakes it)`;
+  if (problem) return `FIX: the board MCP server in ${path} ${problem}; rerun board init --agy.`;
+  if (server.env?.BOARD_HARNESS !== 'antigravity') return 'FIX: wrong BOARD_HARNESS in .agents/mcp_config.json; rerun board init --agy.';
+  const hooks = readObject(join(tree, '.agents', 'hooks.json'))?.['agent-board'];
+  if (!isDeepStrictEqual(hooks, antigravityHooks(server.args[0]))) return 'FIX: missing or outdated hooks in .agents/hooks.json; rerun board init --agy.';
+  return `board MCP server in ${path} and conversation hooks installed`;
 }
 
 /**

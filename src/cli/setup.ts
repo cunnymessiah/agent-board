@@ -511,24 +511,62 @@ function claudeMcp(cli: Cli): Record<string, unknown> {
   return { command: cli.node, args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'claude-code' } };
 }
 
-/**
- * Barebones Antigravity (`agy`) support: the board's MCP server in the project's
- * `.agents/mcp_config.json` (where agy, the app and the IDE read a workspace's
- * servers), and the instructions it reads (AGENTS.md, the skill in `.agents/skills`).
- * The agent reads and posts when prompted, naming itself with board_join; there are
- * no hooks or wakes, as Antigravity has no supported way to start a turn from
- * outside (the user, Nov 26). Other servers in the file are kept.
- */
+/** Named hook groups, shared by the CLI and desktop app. */
+export function antigravityHooks(entry: string = CLI_ENTRY) {
+  const hook = { type: 'command', command: `${cliCommand(entry).shell} hook agy`, timeout: 10 };
+  return { PreInvocation: [hook], Stop: [hook] };
+}
+
 export function installAntigravity(root: string, entry: string = CLI_ENTRY): string[] {
   const cli = cliCommand(entry);
   const path = join(root, '.agents', 'mcp_config.json');
   const config = readJson(path);
   const servers = section(config, 'mcpServers', path);
   servers.board = keepingEnv(servers.board, antigravityMcp(cli), 'env');
+  const hookPath = join(root, '.agents', 'hooks.json');
+  const hooks = readJson(hookPath);
+  const group = hooks['agent-board'];
+  if (group !== undefined && (!isObject(group) || ![group.PreInvocation, group.Stop].some((list) =>
+    Array.isArray(list) && list.some((h) => typeof h?.command === 'string' && h.command.endsWith(' hook agy'))))) {
+    throw new BoardError(`A different hook group named agent-board exists in ${hookPath}. Rename it before running init.`);
+  }
+  hooks['agent-board'] = antigravityHooks(entry);
+  writeJson(hookPath, hooks);
   writeJson(path, config);
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
-  return [path, skill, join(root, 'AGENTS.md')];
+  return [path, hookPath, skill, join(root, 'AGENTS.md')];
+}
+
+/** One explicitly enabled app sidecar per board, including its linked worktrees. */
+export function agySidecar(room: Room, entry: string = CLI_ENTRY, home = homedir()) {
+  const id = `agent-board-${room.id}`;
+  const dir = join(home, '.gemini', 'config');
+  const cli = cliCommand(entry);
+  return {
+    id, path: join(dir, 'sidecars', id, 'sidecar.json'), config: join(dir, 'config.json'),
+    manifest: {
+      display_name: `Agent Board (${basename(room.root)})`,
+      description: 'Deliver Agent Board mentions to active Antigravity conversations in this repository.',
+      command: process.execPath, args: [...cli.args, 'agy', 'sidecar', room.root], restart_policy: 'on-failure',
+    },
+  };
+}
+
+export function installAgySidecar(room: Room, entry: string = CLI_ENTRY, home = homedir()): string[] {
+  const { id, path, config, manifest } = agySidecar(room, entry, home);
+  const settings = readJson(config);
+  const options = section(section(settings, 'sidecars', config), id, config);
+  if (existsSync(path)) {
+    const existing = readJson(path);
+    if (!Array.isArray(existing.args) || existing.args[1] !== 'agy' || existing.args[2] !== 'sidecar' || existing.args[3] !== room.root) {
+      throw new BoardError(`Another sidecar already uses ${path}.`);
+    }
+  }
+  options.enabled = true;
+  writeJson(path, manifest);
+  writeJson(config, settings);
+  return [path, config];
 }
 
 /** The board's entry in Antigravity's `.agents/mcp_config.json`. */
@@ -636,7 +674,7 @@ export function installPi(root: string, entry: string = CLI_ENTRY, env: NodeJS.P
   return [path, skill, join(root, 'AGENTS.md')];
 }
 
-export const HARNESSES = ['claude', 'codex', 'opencode', 'dsh', 'pi', 'agy'] as const;
+export const HARNESSES = ['claude', 'codex', 'opencode', 'dsh', 'pi', 'agy', 'agy-app'] as const;
 export type HarnessName = (typeof HARNESSES)[number];
 
 /**
@@ -741,7 +779,7 @@ export function harnessesIn(tree: string): HarnessName[] {
   // Where its installer puts it, "mcp" → "servers" (astra's verification of 6e14aa2, 2).
   const oc = json(existsSync(join(tree, 'opencode.json')) ? 'opencode.json' : 'opencode.jsonc').mcp;
   if (isObject(oc?.servers?.board) || isObject(oc?.board)) has.push('opencode');
-  if (isObject(json('.agents', 'mcp_config.json').mcpServers?.board)) has.push('agy');
+  if (isObject(json('.agents', 'mcp_config.json').mcpServers?.board) || json('.agents', 'hooks.json')['agent-board']) has.push('agy');
   return has;
 }
 
@@ -875,11 +913,14 @@ export function staleSetup(room: Room, tree: string, entry: string = CLI_ENTRY, 
   else if (ocEntry !== undefined && launchShape(ocEntry) !== launchShape(opencodeMcp(cli))) items.push({ what: `the board MCP server in ${ocFile}`, init: ['opencode'] });
   // Antigravity's entry in .agents/mcp_config.json, compared like the others (neon's review of b35bdd8, 1).
   const agyEntry = object(join(tree, '.agents', 'mcp_config.json')).mcpServers?.board;
-  if (agyEntry !== undefined && launchShape(agyEntry) !== launchShape(antigravityMcp(cli))) items.push({ what: 'the board MCP server in .agents/mcp_config.json', init: ['agy'] });
+  const agyHooks = object(join(tree, '.agents', 'hooks.json'))['agent-board'];
+  const agyInstalled = agyEntry !== undefined || agyHooks !== undefined;
+  if (agyInstalled && launchShape(agyEntry) !== launchShape(antigravityMcp(cli))) items.push({ what: 'the board MCP server in .agents/mcp_config.json', init: ['agy'] });
+  if (agyInstalled && canonical(agyHooks) !== canonical(antigravityHooks(entry))) items.push({ what: 'the Antigravity hooks in .agents/hooks.json', init: ['agy'] });
   const repoLevel: HarnessName[] = [
     ...(codex.installed ? (['codex'] as const) : []),
     ...(ocEntry !== undefined && !ocBlocked ? (['opencode'] as const) : []),
-    ...(agyEntry !== undefined ? (['agy'] as const) : []),
+    ...(agyInstalled ? (['agy'] as const) : []),
   ];
   const machineWide: HarnessName[] = [];
   if (blocksOf(text(join(dshHome(env), 'cordis.patch.yml')) ?? '', DSH_BEGIN, DSH_END).some((b) => /id:\s*['"]?agent-board/.test(b))) machineWide.push('dsh');
@@ -1059,11 +1100,13 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
     for (const f of installPi(dest, entry)) lines.push(`Wrote ${f}`);
     lines.push('Pi: run /reload in open sessions (new ones load the extension); a session joins when it starts.');
   }
-  if (which.includes('agy')) {
+  if (which.includes('agy') || which.includes('agy-app')) {
     for (const f of installAntigravity(dest, entry)) lines.push(`Wrote ${f}`);
-    lines.push(
-      'Antigravity: restart agy in this repo (/mcp lists the board server). Barebones: the agent reads and posts when you prompt it, naming itself with board_join; nothing wakes it.',
-    );
+    lines.push('Antigravity: restart agy in this repo or reopen the app. Check /hooks and /mcp. Send a prompt and approve the Board listener when asked.');
+    if (which.includes('agy-app')) {
+      for (const f of installAgySidecar(room, entry)) lines.push(`Wrote ${f}`);
+      lines.push('Antigravity App: restart the app to load the sidecar for this board.');
+    }
   }
   // Out of git, as .board/ is: they hold this machine's paths, or only the board's
   // instructions (the user, Nov 21). Not ones the repo already tracks.
