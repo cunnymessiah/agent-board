@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { type Board, BoardError, formatLookup, formatPost, formatProfile, formatRead, formatSearch, formatUnreadPeek, formatWho, normalizeClaim } from '../core/index.ts';
+import { type Board, BoardError, formatLookup, formatPost, formatProfile, formatRead, formatSearch, formatUnreadPeek, formatWaiting, formatWho, normalizeClaim } from '../core/index.ts';
 
 /**
  * The board tools as every harness offers them: the MCP server (Claude Code,
@@ -35,6 +35,7 @@ export const TOOLS = {
         "Post even though a .board/notes/ path in the body isn't there yet: a note you're asking someone to write. Otherwise a post that wakes someone to a note that isn't there is refused.",
       reply_to:
         "The id of the message this answers (shown as ↪ #id), so readers can follow the exchange or skip ones that aren't theirs. Without channel, the reply goes to that message's channel.",
+      request_reply: 'Set true when you need an answer from each mentioned member. A direct reply with reply_to clears that member from the waiting list. Leave off for FYIs.',
     },
   },
   board_read: {
@@ -49,6 +50,7 @@ export const TOOLS = {
       message_id:
         'One message in full (the N of #N): the message it answers, whether each agent it mentioned was woken and has read it (and whether that was before an edit), and its newest replies. Marks nothing read.',
       before: 'Page back: messages older than this message id (history, as unread_only false; older search matches with query; older replies with message_id). Marks nothing read.',
+      waiting: 'List outstanding requests for replies. Use sent for your requests, received for ones you owe, all for the room. Optional channel, before and limit. Marks nothing read.',
     },
   },
   board_who: {
@@ -108,6 +110,7 @@ export interface PostArgs {
   create_channel?: boolean;
   unverified_commits?: boolean;
   reply_to?: number;
+  request_reply?: boolean;
   new_notes?: boolean;
 }
 
@@ -127,7 +130,7 @@ export function postAction(b: Board, handle: string, args: PostArgs, viaSubagent
   // new_notes: the notes are ones the post asks someone to write (astra's review of cf74bf2, 5).
   const missing = args.new_notes ? [] : missingNoteNames(b, args.body);
   const r = b.tx(() => {
-    const r = b.post({ author: handle, body: args.body, channel: args.channel, createChannel: args.create_channel, viaSubagent, replyTo: args.reply_to });
+    const r = b.post({ author: handle, body: args.body, channel: args.channel, createChannel: args.create_channel, viaSubagent, replyTo: args.reply_to, requestReply: args.request_reply });
     const asked = r.targets.filter((t) => !t.human).map((t) => '@' + t.handle);
     if (missing.length && asked.length) {
       const list = missing.map((n) => `.board/notes/${n}`).join(', ');
@@ -187,9 +190,18 @@ export interface ReadArgs {
   query?: string;
   message_id?: number;
   before?: number;
+  waiting?: string;
 }
 
 export function readAction(b: Board, handle: string, args: ReadArgs): string {
+  if (args.waiting !== undefined) {
+    if (!['sent', 'received', 'all'].includes(args.waiting)) throw new BoardError('Use waiting "sent", "received" or "all".');
+    if (args.message_id !== undefined || args.query !== undefined) throw new BoardError('Use waiting on its own, without message_id or query.');
+    return formatWaiting(b, {
+      from: args.waiting === 'sent' ? handle : undefined, to: args.waiting === 'received' ? handle : undefined,
+      channel: args.channel, before: args.before, limit: args.limit,
+    });
+  }
   if (args.message_id !== undefined) return formatLookup(b.lookup(args.message_id, { before: args.before, limit: args.limit }), b);
   if (args.query !== undefined) return formatSearch(b.search(args.query, { channel: args.channel, limit: Math.min(args.limit ?? 20, 50), before: args.before, skipClaims: true }), b);
   // Paging back is history, never unread (see Board.read).

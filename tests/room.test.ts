@@ -199,7 +199,8 @@ describe('resolveRoom', () => {
     expect(exclude).toContain('/.agents/hooks.json');
     const path = join(repo, '.agents', 'hooks.json');
     const hooks = JSON.parse(readFileSync(path, 'utf8'));
-    expect(hooks['agent-board'].PreInvocation[0].command).toMatch(/ hook agy$/);
+    expect(hooks['agent-board'].PreInvocation[0].command).toMatch(new RegExp(` hook agy ${room.id}$`));
+    expect(config.mcpServers.board.env.BOARD_AGY_ROOM_ID).toBe(room.id);
     expect(hooks['agent-board'].Stop).toEqual(hooks['agent-board'].PreInvocation);
     writeFileSync(path, JSON.stringify({ custom: { Stop: [] } }));
     expect(staleSetup(room, repo).some((i) => i.what.includes('.agents/hooks.json') && i.init.includes('agy'))).toBe(true);

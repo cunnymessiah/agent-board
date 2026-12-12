@@ -6,8 +6,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import type { CodexThread } from '../adapters/codex-client.ts';
 import { type OpencodeApi, OpencodeService, readServiceInfo } from '../adapters/opencode-client.ts';
-import { Board, BoardError, type ProcInfo, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexEndKey, codexWindows, pidAlive, procOf, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
-import { agyCaller, agyIdentity } from '../antigravity/session.ts';
+import { Board, BoardError, NoRoomError, type ProcInfo, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexEndKey, codexWindows, pidAlive, procOf, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
+import { AGY_WRONG_ROOM, agyCaller, agyIdentity, agyRoom } from '../antigravity/session.ts';
 import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
@@ -83,7 +83,13 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         // Fall back to the process cwd.
       }
     }
-    board = Board.open(resolveRoom(cwd, env, { create: 'never' }));
+    try {
+      const room = agy ? agyRoom(cwd, env.BOARD_AGY_ROOM_ID, env) : resolveRoom(cwd, env, { create: 'never' });
+      board = Board.open(room);
+    } catch (e) {
+      if (agy && e instanceof NoRoomError) throw new BoardError(`Antigravity reported ${cwd}. ${AGY_WRONG_ROOM}`);
+      throw e;
+    }
     workspace = cwd;
     board.registerProcess('mcp');
     // Lazily: the process table is listed only when debugging (fable's project review, F5).
@@ -553,6 +559,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         unverified_commits: z.boolean().optional().describe(post.params.unverified_commits),
         new_notes: z.boolean().optional().describe(post.params.new_notes),
         reply_to: z.number().int().min(1).optional().describe(post.params.reply_to),
+        request_reply: z.boolean().optional().describe(post.params.request_reply),
       },
     },
     async (args, extra) => {
@@ -577,6 +584,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         limit: z.number().int().min(1).max(50).optional().describe(read.params.limit),
         query: z.string().max(500).optional().describe(read.params.query),
         message_id: z.number().int().min(1).optional().describe(read.params.message_id),
+        waiting: z.enum(['sent', 'received', 'all']).optional().describe(read.params.waiting),
         before: z.number().int().min(1).optional().describe(read.params.before),
       },
     },
@@ -800,7 +808,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   if (harness === 'codex' && !env.BOARD_NO_WAKER) {
     const startedAt = Date.now();
     const { DaemonCodexApi, ensureWaker } = await import('../waker/index.ts');
-    const { claimedElsewhere, discover, noteResumeDetection, resumeWindowSignal, rolloutResumedAt } = await import('./codex-session.ts');
+    const { claimedElsewhere, discover, noteResumeDetection, restoredParent, resumeWindowSignal, rolloutResumedAt } = await import('./codex-session.ts');
     const { checkWindow, recordWindow, windowClosed } = await import('../adapters/codex-window.ts');
     let attempts = 0;
     let answers = 0; // discovery attempts the daemon answered: the first two say what was loaded at our start
@@ -880,7 +888,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
               const nearest = signals.reduce((a, b) => (Math.abs(b - startedAt) < Math.abs(a - startedAt) ? b : a));
               return nearest === window && byWindow ? { at: window, opened: byWindow.at } : nearest;
             };
-            const found = await discover(api, process.cwd(), startedAt, claimed, undefined, resumedAt, undefined, (id) => windowClosed(b, id), notes);
+            const found = await discover(api, process.cwd(), startedAt, claimed, undefined, resumedAt, undefined, (id) => windowClosed(b, id), notes,
+              (id) => restoredParent(b, id, process.pid, startedAt, windowsAtStart ?? null));
             subagent = found.subagent;
             // What was loaded here in the first seconds, before anything else could open:
             // kept even when another thread was found, which a tool call may yet show

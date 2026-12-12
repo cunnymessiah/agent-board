@@ -85,6 +85,7 @@ describe('mentions of the human (fable project review, Nov 11)', () => {
     const v18 = MIGRATIONS.findIndex((sql) => sql.includes("kind = 'human'"));
     expect(v18).toBe(17);
     old.db.exec('ALTER TABLE receipts DROP COLUMN rev'); // v19
+    old.db.exec('DROP TABLE reply_requests; DROP INDEX message_replies'); // v20
     old.setMeta('schema_version', String(v18));
     old.close();
     const reopened = Board.open(room);
@@ -107,7 +108,8 @@ describe('receipts record the version shown (astra, verifying 9a34ef9)', () => {
     const { message } = old.post({ author: 'user', body: '@astra review' });
     old.db.exec('ALTER TABLE receipts DROP COLUMN rev');
     old.db.prepare('INSERT INTO receipts (message_id, handle, read_at) VALUES (?, ?, ?)').run(message.id, 'astra', 1);
-    old.setMeta('schema_version', String(MIGRATIONS.length - 1));
+    old.db.exec('DROP TABLE reply_requests; DROP INDEX message_replies');
+    old.setMeta('schema_version', '18');
     old.close();
     const reopened = Board.open(room);
     try {

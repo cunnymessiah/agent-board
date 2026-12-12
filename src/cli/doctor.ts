@@ -111,7 +111,7 @@ export async function doctorReport(board: Board): Promise<string> {
     `             service ${oc && pidAlive(oc.pid) ? `running (pid ${oc.pid}, ${oc.url.replace(/\/\/[^@/]*@/, '//')}); wakes go through it` : `not running (no live service in ${serviceFile()}); OpenCode starts it when it opens`}`,
   );
   // After OpenCode's service line, which continues OpenCode's (neon's verification of ddee641, 2).
-  lines.push(`Antigravity: ${antigravityCheck(tree)}`);
+  lines.push(`Antigravity: ${antigravityCheck(tree, room.id)}`);
   const sidecar = agySidecar(room);
   if (existsSync(sidecar.path)) {
     const enabled = readObject(sidecar.config)?.sidecars?.[sidecar.id]?.enabled;
@@ -293,7 +293,7 @@ function opencodeCheck(tree: string): string {
 }
 
 /** Antigravity's board MCP server in the workspace's .agents/mcp_config.json (neon's review of b35bdd8, 2). */
-function antigravityCheck(tree: string): string {
+function antigravityCheck(tree: string, roomId: string): string {
   const path = join(tree, '.agents', 'mcp_config.json');
   if (!existsSync(path)) return 'not installed (board init --agy)';
   const config = readObject(path);
@@ -304,7 +304,8 @@ function antigravityCheck(tree: string): string {
   if (problem) return `FIX: the board MCP server in ${path} ${problem}; rerun board init --agy.`;
   if (server.env?.BOARD_HARNESS !== 'antigravity') return 'FIX: wrong BOARD_HARNESS in .agents/mcp_config.json; rerun board init --agy.';
   const hooks = readObject(join(tree, '.agents', 'hooks.json'))?.['agent-board'];
-  if (!isDeepStrictEqual(hooks, antigravityHooks(server.args[0]))) return 'FIX: missing or outdated hooks in .agents/hooks.json; rerun board init --agy.';
+  if (server.env?.BOARD_AGY_ROOM_ID !== roomId) return 'FIX: missing or mismatched Antigravity board id. Rerun board init --agy.';
+  if (!isDeepStrictEqual(hooks, antigravityHooks(server.args[0], roomId))) return 'FIX: missing or outdated hooks in .agents/hooks.json; rerun board init --agy.';
   return `board MCP server in ${path} and conversation hooks installed`;
 }
 

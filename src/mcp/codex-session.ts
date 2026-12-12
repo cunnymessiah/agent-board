@@ -161,11 +161,13 @@ export async function discover(
   resumeWindowMs = 15_000,
   windowClosed: (threadId: string) => boolean = () => false,
   notes?: DiscoverNotes,
+  restoredParent?: (threadId: string) => boolean,
 ): Promise<{ thread: CodexThread | null; subagent: boolean }> {
   if (notes) notes.resumed = false;
   const candidates: { thread: CodexThread; at: number; resumed: boolean }[] = [];
   let unclaimedInDir = 0;
   let newestChild = -Infinity;
+  let restoredChild = false;
   // Codex 0.166 no longer writes the resume record, but resuming a thread starts
   // a guardian thread for it, a moment before this server: the one nearest our
   // start says when its parent was resumed (found live, Nov 1). Listed once, and
@@ -203,6 +205,7 @@ export async function discover(
       // Only one made before we started can be ours: a later child is another
       // server's (sol's verification of b90b06b, V1).
       if (created !== null && created <= startedAt && startedAt - created <= SUBAGENT_START_MS) newestChild = Math.max(newestChild, created);
+      else if (created !== null && created < startedAt && restoredParent?.(thread.parentThreadId)) restoredChild = true;
       continue;
     }
     // One whose window closed is still loaded for a while, but it isn't another
@@ -226,6 +229,9 @@ export async function discover(
     const happened = said !== null && typeof said === 'object' && resumed === said.at ? said.opened : resumed;
     if (recent) candidates.push({ thread, at: fresh ? created! : happened!, resumed: !fresh });
   }
+  // A resumed child keeps its old creation time. This is a display hint
+  // only, never evidence for adopting or rejecting a top-level thread.
+  if (restoredChild && !unclaimedInDir) return { thread: null, subagent: true };
   if (candidates.every((c) => c.at < newestChild)) return { thread: null, subagent: newestChild > -Infinity };
   const found = candidates.length === 1 && unclaimedInDir === 1 ? candidates[0] : null;
   if (notes) notes.resumed = !!found?.resumed;
@@ -306,6 +312,23 @@ export interface DiscoverNotes {
   unrecognised: string[];
   /** The thread found was found as just resumed (not as new). */
   resumed?: boolean;
+}
+
+/** On resume, Codex 0.177 can also start MCP for a child created hours ago.
+ * Only hide the spare server when the same, uniquely identified resume
+ * window already has a live parent server from this startup. */
+export function restoredParent(
+  board: Board, id: string, server: number, startedAt: number, windows: StartedProc[] | null,
+): boolean {
+  const resume = resumeWindowSignal(windows, startedAt);
+  if (!resume || (resume.thread && resume.thread !== id.toLowerCase()) || !claimedElsewhere(board, id, server)) return false;
+  const parent = board.session(id)!;
+  const win = board.codexWindow(id);
+  if (parent.harness !== 'codex' || !win || win.gone || !board.isLive(parent)) return false;
+  const start = Number(parent.mcp_proc?.split('@')[1]);
+  if (!(Math.abs(start - startedAt) <= SUBAGENT_START_MS)) return false;
+  return !!windows?.some((w) => w.pid === win.pid && Math.min(w.started, startedAt) === resume.at &&
+    win.started !== null && Math.abs(w.started - win.started) <= (w.precision ?? 0));
 }
 
 /**

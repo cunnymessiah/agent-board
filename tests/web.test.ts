@@ -209,6 +209,18 @@ describe('board web composer', () => {
     return { ...w, token: token!, json };
   }
 
+  it('supports /waiting, /ask and linked replies over the web command route', async () => {
+    const { board, port, json } = await withToken();
+    const cmd = (command: string) => post(port, JSON.stringify({ channel: 'general', command }), json, '/api/command');
+    expect((await cmd('/ask @astra run tests')).body.text).toContain('Tracking replies to #1');
+    expect((await cmd('/waiting')).body.text).toContain('@user → @astra');
+    board.post({ author: 'astra', body: '@user which tests?', requestReply: true, replyTo: 1 });
+    expect((await cmd('/waiting')).body.text).toContain('@astra → @user');
+    await cmd('/reply 2 all tests');
+    expect((await cmd('/waiting')).body.text).toContain('No outstanding');
+    expect(board.message(3)?.reply_to).toBe(2);
+  });
+
   it('runs slash commands as @user, with the same token check as posting', async () => {
     const { board, port, json } = await withToken();
     join_(board, 'claude-opus-5-5');

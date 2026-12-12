@@ -135,6 +135,7 @@ export const AGY_STALE_MS = 20_000;
 
 export interface PostResult {
   message: MessageRow;
+  requestReply?: boolean;
   targets: PostTarget[];
   paused: boolean;
   createdChannel: boolean;
@@ -2307,7 +2308,7 @@ export class Board {
    * `kind: 'claim'` marks a claim or release note (see claimAction), which agents'
    * reads collapse into one line and their searches skip.
    */
-  post(input: { author: string; body: string; channel?: string; createChannel?: boolean; viaSubagent?: boolean; replyTo?: number; kind?: 'chat' | 'claim' }): PostResult {
+  post(input: { author: string; body: string; channel?: string; createChannel?: boolean; viaSubagent?: boolean; replyTo?: number; requestReply?: boolean; kind?: 'chat' | 'claim' }): PostResult {
     const body = input.body.trim();
     if (!body) throw new BoardError('Message is empty.');
     if (body.length > this.limits.maxChars) {
@@ -2370,6 +2371,7 @@ export class Board {
       const joined = targets.filter((h) => this.joinChannel(h, channelName));
 
       const msg = this.insertMessage(channelName, input.author, body, targets, input.kind ?? 'chat', !!input.viaSubagent, input.replyTo ?? null);
+      if (input.requestReply) this.trackReplies(msg.id, true);
       // With the cap lifted, agents ping each other freely: nothing is counted.
       const counted = authorRow.kind === 'agent' && !this.uncapped;
       const lastHuman = this.lastHumanPostId();
@@ -2417,7 +2419,25 @@ export class Board {
         this.setMeta('loop_notice_after', String(lastHuman));
       }
 
-      return { message: msg, targets: results, paused: this.paused, createdChannel, joined };
+      return { message: msg, targets: results, paused: this.paused, createdChannel, joined, ...(input.requestReply && { requestReply: true }) };
+    });
+  }
+
+  /** Tracking is independent of reading, waking and the original chat text. */
+  tracksReplies(id: number): boolean {
+    return !!this.db.prepare('SELECT 1 FROM reply_requests WHERE message_id = ?').get(id);
+  }
+
+  trackReplies(id: number, track: boolean): void {
+    this.tx(() => {
+      const m = Number.isSafeInteger(id) ? this.message(id) : null;
+      if (!m || m.deleted || m.kind !== 'chat') throw new BoardError(`No chat message #${id}.`);
+      if (track) {
+        if (!JSON.parse(m.mentions).length) throw new BoardError('Mention at least one other member to request a reply.');
+        this.db.prepare('INSERT OR IGNORE INTO reply_requests (message_id) VALUES (?)').run(id);
+      } else if (!this.db.prepare('DELETE FROM reply_requests WHERE message_id = ?').run(id).changes) {
+        throw new BoardError(`#${id} is not being tracked.`);
+      }
     });
   }
 

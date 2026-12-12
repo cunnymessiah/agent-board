@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AGY_STALE_MS, type Board, agyLock, formatPost } from '../src/core/index.ts';
 import { agySidecar, installAgySidecar, installAntigravity } from '../src/cli/setup.ts';
 import { AgyDelivery, agentApi } from '../src/antigravity/delivery.ts';
-import { APP_LOCK, agyHook, sessionId } from '../src/antigravity/session.ts';
+import { APP_LOCK, agyHook, runAgyHook, sessionId } from '../src/antigravity/session.ts';
 import { tempBoard, tempDir } from './helpers.ts';
 
 const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
@@ -30,6 +30,25 @@ const id = sessionId('one');
 const mention = (b: Board, handle = 'neon') => b.post({ author: 'user', body: `@${handle} private message body` });
 
 describe('Antigravity hooks', () => {
+  it('keeps a resumed conversation out of both boards when its directory differs from the project', () => {
+    const { board: current } = tempBoard();
+    const { board: old } = tempBoard();
+    const input = { cwd: old.room.root, hookEventName: 'PreInvocation', conversationId: 'one', modelName: 'gemini-4-neon' };
+    const result = runAgyHook(input, launcher, current.room.id);
+    expect(JSON.stringify(result)).toContain('/new');
+    expect(JSON.stringify(result)).not.toContain('agy listen');
+    expect(runAgyHook({ ...input, invocationNum: 1 }, launcher, current.room.id)).toEqual({});
+    expect(runAgyHook({ ...input, hookEventName: 'Stop' }, launcher, current.room.id)).toEqual({});
+    expect(current.sessions()).toEqual([]);
+    expect(old.sessions()).toEqual([]);
+  });
+
+  it('recognises model display names with an effort suffix', () => {
+    const { board: b } = tempBoard();
+    hook(b, 'one', { modelName: 'Gemini 4 Neon (XHigh)' });
+    expect(b.session(id)).toMatchObject({ handle: 'neon', model: 'gemini-4-neon' });
+  });
+
   it('joins, prompts once for the listener, tracks status and moves a pending mention when the model changes', () => {
     const { board: b } = tempBoard();
     const first = JSON.stringify(hook(b));

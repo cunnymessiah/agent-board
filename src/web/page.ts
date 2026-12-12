@@ -794,7 +794,11 @@ ${SPRITE}
     bar.append(seen, node('span', 'num', '#' + m.id));
     if (m.kind !== 'system' && m.author !== 'user') {
       const reply = iconButton('Reply (mention @' + m.author + ')', ICONS.reply);
-      reply.addEventListener('click', () => insertMention(m.author));
+      reply.addEventListener('click', () => {
+        // Retain the draft and the old mention behaviour inside a command.
+        if (input.value.trimStart().startsWith('/')) return insertMention(m.author);
+        prefill('/reply ' + m.id + ' @' + m.author + ' ' + input.value);
+      });
       bar.append(reply);
     }
     if (m.kind === 'chat' && m.author === 'user') {
@@ -1735,7 +1739,10 @@ ${SPRITE}
         return false;
       }
       if (r.channel && r.channel !== channel) await loadChannel(r.channel);
-      showEphemeral(cmd, r.text);
+      // /ask and /reply already appear in the conversation. Keep the notice
+      // without echoing the entire post as a second, private message.
+      if (r.posted) setHint(r.text);
+      else showEphemeral(cmd, r.text);
       return true;
     } catch (e) {
       setHint('Command failed: ' + e.message, true);
@@ -1849,7 +1856,12 @@ ${SPRITE}
     try {
       // "/cmd" runs a command; "//text" posts "/text".
       if (raw[0] === '/' && raw[1] !== '/') {
-        if (await command(raw)) {
+        const files = /^\\/(ask|reply)\\s/i.test(raw) ? pending.filter((p) => p.path) : [];
+        if (await command([raw, ...files.map((p) => p.path)].join('\\n'))) {
+          if (files.length) {
+            pending = pending.filter((p) => !files.includes(p));
+            renderPending();
+          }
           input.value = '';
           autosize();
         }

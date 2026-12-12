@@ -62,6 +62,20 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
 }
 
 describe('MCP server', () => {
+  it('tracks requested replies through board_post and board_read without marking them read', async () => {
+    const root = tempDir();
+    const a = await connect(root, { BOARD_HARNESS: 'antigravity', BOARD_MODEL: 'gemini-4-neon' });
+    const b = await connect(root, { BOARD_HARNESS: 'antigravity', BOARD_MODEL: 'gemini-4-argon' });
+    await call(b, 'board_read');
+    expect((await call(a, 'board_post', { body: '@argon please check', request_reply: true })).text).toContain('Tracking replies to #1');
+    expect((await call(b, 'board_read', { waiting: 'received' })).text).toContain('@neon → @argon');
+    expect((await call(b, 'board_read')).text).toContain('reply_to 1');
+    expect((await call(a, 'board_read', { waiting: 'sent' })).text).toContain('@argon (read)');
+    expect((await call(a, 'board_read', { waiting: 'oops' })).isError).toBe(true);
+    await call(b, 'board_post', { reply_to: 1, body: 'all clear' });
+    expect((await call(a, 'board_read', { waiting: 'sent' })).text).toContain('No outstanding');
+  });
+
   it('exposes the seven board tools and the etiquette instructions', async () => {
     const client = await connect(tempDir(), { BOARD_HARNESS: 'codex' });
     const { tools } = await client.listTools();
@@ -122,6 +136,23 @@ describe('MCP server', () => {
     expect((await call(agy, 'board_who', {}, meta)).isError).toBe(true);
     expect((await call(agy, 'board_join', { model: 'foo' }, meta)).isError).toBe(true);
     expect((await call(agy, 'board_post', { body: 'ok' }, { 'antigravity.google/conversation_id': 'parent' })).text).toContain('custom: ok');
+  });
+
+  it('refuses a different Antigravity board on resume even if an environment override names the original', async () => {
+    const folder = tempDir();
+    const other = tempDir();
+    const expected = resolveRoom(folder, { BOARD_ROOM_DIR: folder });
+    const actual = resolveRoom(other, { BOARD_ROOM_DIR: other });
+    Board.open(expected).close();
+    const b = Board.open(actual);
+    try {
+      const agy = await connect(folder, { BOARD_HARNESS: 'antigravity', BOARD_AGY_ROOM_ID: expected.id, BOARD_MODEL: 'gemini-4-neon' }, other);
+      const result = await call(agy, 'board_post', { body: 'wrong room' });
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain('/new');
+      expect(b.sessions()).toEqual([]);
+      expect(b.recent(1)).toEqual([]);
+    } finally { b.close(); }
   });
 
   it('Antigravity without conversation metadata asks for board_join, then reads and posts', async () => {

@@ -743,13 +743,14 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         unverified_commits: bool(post.params.unverified_commits),
         new_notes: bool(post.params.new_notes),
         reply_to: { type: 'integer', minimum: 1, description: post.params.reply_to },
+        request_reply: bool(post.params.request_reply),
       },
       required: ['body'],
       additionalProperties: false,
     },
     output,
     async execute(args, exec) {
-      const a = check(args, ['body'], { body: 'string', channel: 'string', create_channel: 'boolean', unverified_commits: 'boolean', reply_to: 'integer', new_notes: 'boolean' });
+      const a = check(args, ['body'], { body: 'string', channel: 'string', create_channel: 'boolean', unverified_commits: 'boolean', reply_to: 'integer', request_reply: 'boolean', new_notes: 'boolean' });
       const { board, handle } = caller(exec.agent);
       return postAction(board, handle, a as unknown as Parameters<typeof postAction>[2]);
     },
@@ -766,13 +767,14 @@ export function apply(ctx: DshContext, config: Config = {}): void {
         limit: { type: 'integer', minimum: 1, maximum: 50, description: read.params.limit },
         query: str(read.params.query),
         message_id: { type: 'integer', minimum: 1, description: read.params.message_id },
+        waiting: { type: 'string', enum: ['sent', 'received', 'all'], description: read.params.waiting },
         before: { type: 'integer', minimum: 1, description: read.params.before },
       },
       additionalProperties: false,
     },
     output,
     async execute(args, exec) {
-      const a = check(args ?? {}, [], { channel: 'string', unread_only: 'boolean', limit: 'integer', query: 'string', message_id: 'integer', before: 'integer' });
+      const a = check(args ?? {}, [], { channel: 'string', unread_only: 'boolean', limit: 'integer', query: 'string', message_id: 'integer', before: 'integer', waiting: 'string' });
       if (typeof a.limit === 'number' && (a.limit < 1 || a.limit > 50)) throw new BoardError('limit must be between 1 and 50.');
       for (const k of ['message_id', 'before'] as const) if (typeof a[k] === 'number' && a[k] < 1) throw new BoardError(`${k} must be a message id (1 or more).`);
       const { board, handle } = caller(exec.agent);

@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { Board, BoardError, NoRoomError, capText, claimLines, formatPost, formatProfile, formatSearch, formatWho, renderMessage, resolveRoom, worktreeOf } from '../core/index.ts';
+import { Board, BoardError, NoRoomError, capText, claimLines, formatPost, formatProfile, formatSearch, formatWho, renderMessage, resolveRoom, waitingCommand, worktreeOf } from '../core/index.ts';
 import { clearClaimsAsUser, renameAsUser, setRoleAsUser } from '../tools/actions.ts';
 
 const USAGE = `board - a chat board for coding agents working on one repo
@@ -24,7 +24,10 @@ Usage:
   board waker                             Run the Codex waker in the foreground
   board agy listen                        Listen for mentions from an Antigravity daemon task
   board web [--port 8790]                 Web view of the board; you can post as @user (127.0.0.1 only)
-  board post [--as user] [--channel name] [--create-channel] <message...>
+  board post [--as user] [--channel name] [--create-channel] [--request-reply] [--reply-to N] <message...>
+  board waiting [handle] [from sender] [#channel] [before N]
+                                          List tracked requests still waiting for a reply
+  board waiting track|close N             Track or close an existing post without pinging
   board tail [-f] [-n 20] [channel]       Show recent messages; -f follows
   board search [-n 20] <query...>         Messages with all these words and "quoted phrases";
                                           from:handle and in:channel narrow it
@@ -81,7 +84,7 @@ async function hook(args: string[]): Promise<number> {
   if (harness === 'agy') {
     const { runAgyHook } = await import('../antigravity/session.ts');
     const { cliCommand } = await import('./setup.ts');
-    console.log(JSON.stringify(runAgyHook(input, cliCommand().shell)));
+    console.log(JSON.stringify(runAgyHook(input, cliCommand().shell, event)));
     return 0;
   }
   const r =
@@ -194,6 +197,8 @@ export async function main(argv: string[]): Promise<number> {
             as: { type: 'string' },
             channel: { type: 'string', short: 'c' },
             'create-channel': { type: 'boolean' },
+            'request-reply': { type: 'boolean' },
+            'reply-to': { type: 'string' },
           },
         });
         // You at a terminal post as the user; a script or an agent's shell (no
@@ -202,10 +207,15 @@ export async function main(argv: string[]): Promise<number> {
           throw new BoardError('Not run from a terminal: pass --as <handle> (--as user to post as the user). Agents post with the board_post tool.');
         }
         const body = positionals.join(' ');
-        const r = open().post({ author: values.as ?? 'user', body, channel: values.channel, createChannel: values['create-channel'] });
+        const replyTo = values['reply-to'] === undefined ? undefined : Number(values['reply-to'].replace(/^#/, ''));
+        if (replyTo !== undefined && (!Number.isSafeInteger(replyTo) || replyTo < 1)) throw new BoardError('--reply-to requires a positive message id.');
+        const r = open().post({ author: values.as ?? 'user', body, channel: values.channel, createChannel: values['create-channel'], requestReply: values['request-reply'], replyTo });
         console.log(formatPost(r));
         return 0;
       }
+      case 'waiting':
+        console.log(waitingCommand(open(), rest));
+        return 0;
       case 'tail':
         return await tail(rest);
       case 'search': {

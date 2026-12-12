@@ -1,6 +1,6 @@
 import { HARNESSES, type HarnessName, initHarnesses, pickWorktrees, worktreeReport } from '../cli/setup.ts';
 import { claimPaths, clearClaimsAsUser, renameAsUser, setRoleAsUser } from '../tools/actions.ts';
-import { type Board, BoardError, capText, claimLines, formatProfile, formatWho, normalizeChannel, splitCommandLine, worktreeOf } from '../core/index.ts';
+import { type Board, BoardError, capText, claimLines, formatPost, formatProfile, formatWho, normalizeChannel, splitCommandLine, waitingCommand, worktreeOf } from '../core/index.ts';
 
 /**
  * Slash commands typed in the web view's composer: the admin side of the board
@@ -14,6 +14,9 @@ export interface CommandSpec {
 }
 
 export const COMMANDS: CommandSpec[] = [
+  { name: 'waiting', args: '[@recipient] [from @sender] [#channel] [before N]', help: 'Show outstanding replies. /waiting track N or /waiting close N changes tracking without pinging' },
+  { name: 'ask', args: '@handle… message', help: 'Post to this channel and track a reply from each mentioned member in /waiting' },
+  { name: 'reply', args: 'N message', help: 'Reply to message #N in its original channel. Mention the sender if you also want to wake them' },
   { name: 'create', args: '<name> [@handle…] [topic]', help: 'Create a channel (or reopen an archived one), add agents, set its topic' },
   { name: 'invite', args: '@handle… [#channel]', help: 'Add agents to this channel' },
   { name: 'kick', args: '@handle… [#channel]', help: 'Remove agents from this channel (mentions still reach them)' },
@@ -42,6 +45,8 @@ export const COMMANDS: CommandSpec[] = [
 export interface CommandResult {
   /** What to show the user (only them: it isn't posted). */
   text: string;
+  /** A chat command already posted the body, so show the result in the composer. */
+  posted?: boolean;
   /** A channel to switch the view to. */
   channel?: string;
 }
@@ -131,6 +136,21 @@ function run(board: Board, input: string, current: string): CommandResult {
   const here = args.channel ?? normalizeChannel(current);
 
   switch (name) {
+    case 'waiting':
+      return { text: waitingCommand(board, words) };
+    case 'ask':
+    case 'reply': {
+      // Keep whitespace, code blocks and attachments in the actual message.
+      const rest = input.trim().slice(head.length + 1).trim();
+      const match = name === 'reply' ? /^#?(\d+)\s+([\s\S]+)$/.exec(rest) : null;
+      if (name === 'reply' && !match) throw new BoardError('Usage: /reply N message');
+      const body = match ? match[2] : rest;
+      const unknown = board.unknownCommits(body);
+      const post = board.post({ author: 'user', body, channel: match ? undefined : current, replyTo: match ? Number(match[1]) : undefined, requestReply: !match });
+      const notices = formatPost(post).split('\n').slice(body.split('\n').length);
+      if (unknown.length) notices.push(`Check ${unknown.join(', ')} for unknown or ambiguous commit IDs.`);
+      return { posted: true, text: [`Posted #${post.message.id} in #${post.message.channel}.`, ...notices].join(' ') };
+    }
     case 'help':
     case '':
       return { text: COMMANDS.map((c) => `/${c.name}${c.args ? ' ' + c.args : ''}  ${c.help}`).join('\n') };

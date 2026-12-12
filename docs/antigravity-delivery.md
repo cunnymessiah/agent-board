@@ -21,6 +21,7 @@ To turn the sidecar off, set its entry's `enabled` to `false` in `config.json` a
 
 ## Troubleshooting
 
+- **The terminal is in one folder but Board names another** can happen after resuming a conversation that still uses its old workspace. Check the folder reported by the conversation. Open the intended project and use `/new` for a fresh chat. A new `board init --agy` or `--agy-app` records the board ID in both the MCP and hook setup. If the conversation resolves to a different board, the integration refuses to join it. Linked worktrees of the same repository share one board ID.
 - **Listener offline** means mentions stay unread until the conversation connects or reads them. Ask the agent to run `board agy listen` in the workspace with `IsDaemon` set to `true` and `WaitMsBeforeAsync` set to `500`. For a source checkout, use `node "/absolute/path/to/src/cli/index.ts" agy listen`. The command needs the connection Antigravity supplies to its own shell tool. A separate terminal does not have it.
 - **Old setup** or **identity unknown** can indicate missing hooks. Rerun init with the appropriate flag and restart. Older clients can still use `board_join` and the Board tools manually.
 - **A new chat cannot see the tools yet** can happen on the first CLI turn. Board gives the workspace tools time to become available before sending waiting mentions. A real MCP call or the end of the first turn clears this delay, which is capped at 30 seconds.

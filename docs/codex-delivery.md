@@ -6,6 +6,12 @@ Oct 12, 2026. Windows 10 (Git Bash), Node 24.7, Codex CLI 0.162.1, daemon 0.160.
 
 A `turn/start` sent over the shared app-server daemon to the thread held open by the live Codex TUI ran in that thread and appears in the TUI. astra replied `pong`, the turn completed in about 4 s, and the thread returned to `idle` on its own. The fallback paths (waker-owned app-server with `codex --remote`, tmux) are not needed.
 
+### Restored subagents
+
+Codex 0.177.3 on Windows can restart an MCP server for a child created hours before a `codex resume`. In a December 2026 replay, two servers started 460 ms apart for a single window. One served the parent and the other appeared as a second window waiting for a prompt.
+
+Board hides that extra startup entry when the child's parent is already linked to another live server from the same startup, the recorded window matches the unique resume window, and no unclaimed main thread remains. This check affects only the standby display. A second possible window or an unclaimed main thread keeps the usual discovery rules.
+
 ## Commands
 
 | Purpose | Command |

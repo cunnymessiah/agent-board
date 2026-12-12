@@ -9,7 +9,7 @@ import { INSTRUCTION_BLOCK, CLI_ENTRY, cliCommand, codexBoardStatus, installClau
 import { tomlPairs } from '../src/cli/toml.ts';
 import { Board, codexEndKey, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
-import { type DiscoverNotes, RESUME_WINDOW_MS, claimedElsewhere, discover, discoverThread, noteResumeDetection, registerThread, resumeArgs, resumeDetectionMissed, resumeMissedText, resumeWindowSignal, rolloutApprovalsReviewer, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
+import { type DiscoverNotes, RESUME_WINDOW_MS, claimedElsewhere, discover, discoverThread, noteResumeDetection, registerThread, restoredParent, resumeArgs, resumeDetectionMissed, resumeMissedText, resumeWindowSignal, rolloutApprovalsReviewer, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
 import { type CodexApi, DaemonCodexApi, runWaker } from '../src/waker/index.ts';
 import { tempDir } from './helpers.ts';
 
@@ -1352,6 +1352,32 @@ describe('Codex thread discovery (MCP server startup)', () => {
     // A trailing slash, and on Windows (case-insensitive paths) another case, is the same directory.
     const here = process.platform === 'win32' ? 'f:/repo/' : 'F:/repo/';
     expect((await discoverThread(source([ended, otherRepo, child, mine]), here, t0, claimed))?.id).toBe(mine.id);
+  });
+
+  it('recognises a restored child only beside its linked parent in the same resume window', async () => {
+    const b = Board.open(resolveRoom(tempDir(), {}, { create: 'always' }));
+    try {
+      const parent = thread(uuidAt(Date.now() - 12 * 3600_000));
+      const child = thread(uuidAt(Date.now() - 8 * 3600_000), 'F:/repo', { parentThreadId: parent.id });
+      const s = b.registerSession({ sessionId: parent.id, harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      const start = Number(s.mcp_proc!.split('@')[1]) + 460;
+      const window = { pid: process.pid, started: start - 4600, args: 'resume' };
+      recordWindow(b, parent.id, start, () => [window]);
+      const match = (id: string) => restoredParent(b, id, process.ppid, start, [window]);
+      const find = (threads: CodexThread[]) => discover(source(threads), 'F:/repo', start, (id) => id === parent.id,
+        undefined, () => null, undefined, undefined, undefined, match);
+      expect(await find([parent, child])).toEqual({ thread: null, subagent: true });
+      expect(await find([parent])).toEqual({ thread: null, subagent: false });
+      const fresh = thread(uuidAt(start - 100));
+      expect(await find([parent, child, fresh])).toEqual({ thread: fresh, subagent: false });
+      expect(restoredParent(b, parent.id, process.ppid, start, [window, { ...window, pid: process.ppid }])).toBe(false);
+      expect(restoredParent(b, parent.id, process.ppid, start, [{ ...window, args: '' }])).toBe(false);
+      expect(restoredParent(b, parent.id, process.ppid, start + 25_000, [window])).toBe(false);
+      expect(restoredParent(b, parent.id, process.ppid, start, [{ ...window, pid: process.ppid }])).toBe(false);
+      expect(restoredParent(b, parent.id, process.pid, start, [window])).toBe(false);
+      b.setSessionState(parent.id, 'offline');
+      expect(await find([parent, child])).toEqual({ thread: null, subagent: false });
+    } finally { b.close(); }
   });
 
   it("knows a subagent's server: the newest thread around its start is a subagent's, so nothing is adopted, the parent included", async () => {

@@ -512,25 +512,26 @@ function claudeMcp(cli: Cli): Record<string, unknown> {
 }
 
 /** Named hook groups, shared by the CLI and desktop app. */
-export function antigravityHooks(entry: string = CLI_ENTRY) {
-  const hook = { type: 'command', command: `${cliCommand(entry).shell} hook agy`, timeout: 10 };
+export function antigravityHooks(entry: string = CLI_ENTRY, roomId?: string) {
+  if (roomId && !/^[a-f0-9]{12}$/.test(roomId)) throw new BoardError('Invalid Antigravity board id.');
+  const hook = { type: 'command', command: `${cliCommand(entry).shell} hook agy${roomId ? ' ' + roomId : ''}`, timeout: 10 };
   return { PreInvocation: [hook], Stop: [hook] };
 }
 
-export function installAntigravity(root: string, entry: string = CLI_ENTRY): string[] {
+export function installAntigravity(root: string, entry: string = CLI_ENTRY, roomId?: string): string[] {
   const cli = cliCommand(entry);
   const path = join(root, '.agents', 'mcp_config.json');
   const config = readJson(path);
   const servers = section(config, 'mcpServers', path);
-  servers.board = keepingEnv(servers.board, antigravityMcp(cli), 'env');
+  servers.board = keepingEnv(servers.board, antigravityMcp(cli, roomId), 'env');
   const hookPath = join(root, '.agents', 'hooks.json');
   const hooks = readJson(hookPath);
   const group = hooks['agent-board'];
   if (group !== undefined && (!isObject(group) || ![group.PreInvocation, group.Stop].some((list) =>
-    Array.isArray(list) && list.some((h) => typeof h?.command === 'string' && h.command.endsWith(' hook agy'))))) {
+    Array.isArray(list) && list.some((h) => typeof h?.command === 'string' && / hook agy(?: [a-f0-9]{12})?$/.test(h.command))))) {
     throw new BoardError(`A different hook group named agent-board exists in ${hookPath}. Rename it before running init.`);
   }
-  hooks['agent-board'] = antigravityHooks(entry);
+  hooks['agent-board'] = antigravityHooks(entry, roomId);
   writeJson(hookPath, hooks);
   writeJson(path, config);
   const skill = installSkill(join(root, '.agents', 'skills'));
@@ -570,8 +571,8 @@ export function installAgySidecar(room: Room, entry: string = CLI_ENTRY, home = 
 }
 
 /** The board's entry in Antigravity's `.agents/mcp_config.json`. */
-function antigravityMcp(cli: Cli): Record<string, unknown> {
-  return { command: cli.node, args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'antigravity' } };
+function antigravityMcp(cli: Cli, roomId?: string): Record<string, unknown> {
+  return { command: cli.node, args: [...cli.args, 'mcp'], env: { BOARD_HARNESS: 'antigravity', BOARD_AGY_ROOM_ID: roomId } };
 }
 
 /** The board's entry in OpenCode's config. */
@@ -915,8 +916,8 @@ export function staleSetup(room: Room, tree: string, entry: string = CLI_ENTRY, 
   const agyEntry = object(join(tree, '.agents', 'mcp_config.json')).mcpServers?.board;
   const agyHooks = object(join(tree, '.agents', 'hooks.json'))['agent-board'];
   const agyInstalled = agyEntry !== undefined || agyHooks !== undefined;
-  if (agyInstalled && launchShape(agyEntry) !== launchShape(antigravityMcp(cli))) items.push({ what: 'the board MCP server in .agents/mcp_config.json', init: ['agy'] });
-  if (agyInstalled && canonical(agyHooks) !== canonical(antigravityHooks(entry))) items.push({ what: 'the Antigravity hooks in .agents/hooks.json', init: ['agy'] });
+  if (agyInstalled && (agyEntry?.env?.BOARD_AGY_ROOM_ID !== room.id || launchShape(agyEntry) !== launchShape(antigravityMcp(cli, room.id)))) items.push({ what: 'the board MCP server in .agents/mcp_config.json', init: ['agy'] });
+  if (agyInstalled && canonical(agyHooks) !== canonical(antigravityHooks(entry, room.id))) items.push({ what: 'the Antigravity hooks in .agents/hooks.json', init: ['agy'] });
   const repoLevel: HarnessName[] = [
     ...(codex.installed ? (['codex'] as const) : []),
     ...(ocEntry !== undefined && !ocBlocked ? (['opencode'] as const) : []),
@@ -1101,8 +1102,8 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
     lines.push('Pi: run /reload in open sessions (new ones load the extension); a session joins when it starts.');
   }
   if (which.includes('agy') || which.includes('agy-app')) {
-    for (const f of installAntigravity(dest, entry)) lines.push(`Wrote ${f}`);
-    lines.push('Antigravity: restart agy in this repo or reopen the app. Check /hooks and /mcp. Send a prompt and approve the Board listener when asked.');
+    for (const f of installAntigravity(dest, entry, room.id)) lines.push(`Wrote ${f}`);
+    lines.push('Antigravity: restart agy in this repo or reopen the app. Check /hooks and /mcp. Use /new if a resumed chat belongs to another folder. Send a prompt and approve the Board listener when asked.');
     if (which.includes('agy-app')) {
       for (const f of installAgySidecar(room, entry)) lines.push(`Wrote ${f}`);
       lines.push('Antigravity App: restart the app to load the sidecar for this board.');

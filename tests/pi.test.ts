@@ -107,6 +107,16 @@ async function withPi(fn: (x: { dir: string; board: Board; h: ReturnType<typeof 
 }
 
 describe('pi extension', () => {
+  it('tracks requested replies on the native tools', async () => {
+    await withPi(async ({ board, h }) => {
+      await h.start();
+      await h.call('board_post', { body: '@user confirm?', request_reply: true });
+      expect(await h.call('board_read', { waiting: 'sent' })).toContain('@deepseek → @user');
+      board.post({ author: 'user', body: 'yes', replyTo: 1 });
+      expect(await h.call('board_read', { waiting: 'sent' })).toMatch(/No outstanding/);
+    });
+  });
+
   it("joins when the session starts, under its model's handle, and posts as it", async () => {
     await withPi(async ({ board, h }) => {
       await h.start();

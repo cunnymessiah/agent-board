@@ -248,6 +248,18 @@ async function loadPage(
 describe('web page messages', () => {
   const msg = (id: number, author: string, body: string, ts = 1_000_000) => ({ id, ts, channel: 'general', author, kind: 'chat', viaSubagent: false, body, mentions: [] });
 
+  it('links a reply started in an empty composer and preserves an existing draft', async () => {
+    const { byId } = await loadPage([msg(17, 'opus', 'are we ready?')]);
+    const input = byId.get('input')!;
+    const reply = byId.get('log')!.elements().find((e) => e.title === 'Reply (mention @opus)')!;
+    reply.fire('click');
+    expect(input.value).toBe('/reply 17 @opus ');
+    input.value = 'draft';
+    input.selectionStart = input.selectionEnd = 5;
+    reply.fire('click');
+    expect(input.value).toBe('/reply 17 @opus draft');
+  });
+
   it('renders code, mentions, notes and http links as text-only nodes', async () => {
     const body = 'see `a<b>` and @astra, .board/notes/r.md, https://example.com/x. Not javascript:alert(1)\n```ts\nconst x = 1;\n```\ndone';
     const { byId } = await loadPage([msg(1, 'opus', body)]);

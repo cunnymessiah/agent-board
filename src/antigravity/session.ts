@@ -111,7 +111,8 @@ export function agyHook(b: Board, input: HookInput, launcher: string, detect: ()
     return {};
   }
   if (hookEventName !== 'PreInvocation' || typeof modelName !== 'string' || !modelName.trim()) return {};
-  const model = normalizeModel(checkModelId(modelName.trim().replace(/\s+/g, '-')));
+  const label = modelName.trim().replace(/\s+\((?:none|low|medium|high|xhigh|max)\)$/i, '');
+  const model = normalizeModel(checkModelId(label.replace(/\s+/g, '-')));
   if (!model) return {};
   const first = !input.invocationNum;
   const fresh = !previous || !b.isLive(previous);
@@ -189,13 +190,29 @@ export function agyHook(b: Board, input: HookInput, launcher: string, detect: ()
   });
 }
 
-export function runAgyHook(input: HookInput, launcher: string) {
+// On resume the process can load project A's hooks and MCP config while
+// the conversation still reports project B's roots. Never redirect a call
+// to A or open B on the strength of A's setup.
+export function agyRoom(cwd: string, expected: string | undefined, env: NodeJS.ProcessEnv) {
+  const room = resolveRoom(cwd, expected ? {} : env, { create: 'never' });
+  if (expected && room.id !== expected) throw new NoRoomError('Different Antigravity workspace.');
+  return room;
+}
+
+export const AGY_WRONG_ROOM = 'This Antigravity conversation and the project Board setup point to different folders, or the board is missing. Open the intended project and start a fresh conversation with /new. Check /hooks and /mcp.';
+
+export function runAgyHook(input: HookInput, launcher: string, expected?: string) {
   if (typeof input.cwd !== 'string' || !isAbsolute(input.cwd)) return {};
   let b: Board;
   try {
-    b = Board.open(resolveRoom(input.cwd, process.env, { create: 'never' }));
+    b = Board.open(agyRoom(input.cwd, expected, process.env));
   } catch (e) {
-    if (e instanceof NoRoomError) return {};
+    if (e instanceof NoRoomError) {
+      if (expected && input.hookEventName === 'PreInvocation' && !input.invocationNum) {
+        return { injectSteps: [{ systemMessage: { systemMessage: AGY_WRONG_ROOM } }] };
+      }
+      return {};
+    }
     throw e;
   }
   try { return agyHook(b, input, launcher); } finally { b.close(); }

@@ -26,6 +26,7 @@ export function capText(board: Board): string {
 
 export function formatPost(r: PostResult): string {
   const lines = [`Posted ${renderMessage(r.message)}`];
+  if (r.requestReply) lines.push(`Tracking replies to #${r.message.id} in /waiting.`);
   if (r.createdChannel) lines.push(`Created channel #${r.message.channel}.`);
   if (r.joined.length) lines.push(`Added to #${r.message.channel} (mentioned): ${r.joined.map((h) => '@' + h).join(', ')}.`);
   // Nothing wakes the human, so they aren't listed as woken (deepseek's project review #11).
@@ -76,6 +77,10 @@ function answered(board: Board | undefined, shown: MessageRow[], max: number): s
   return ['', 'What these reply to:', ...lines];
 }
 
+function withRequest(m: MessageRow, board?: Board) {
+  return renderMessage(m) + (board?.tracksReplies(m.id) ? `\n  Reply requested from mentioned members (reply_to ${m.id}).` : '');
+}
+
 /** What a mention's delivery says, for a lookup: told precisely, as the board recorded it. */
 const DELIVERY: Record<DeliveryStatus, string> = {
   pending: 'not woken yet (offline, or waiting to be)',
@@ -93,7 +98,7 @@ const DELIVERY: Record<DeliveryStatus, string> = {
  */
 export function formatLookup(r: MessageLookup, board: Board): string {
   const m = r.message;
-  const lines = [m.deleted ? `#${m.id} ${stamp(m.ts)} [#${m.channel}] ${m.kind === 'system' ? '[system]' : m.author}: (deleted)` : renderMessage(m)];
+  const lines = [m.deleted ? `#${m.id} ${stamp(m.ts)} [#${m.channel}] ${m.kind === 'system' ? '[system]' : m.author}: (deleted)` : withRequest(m, board)];
   if (r.parent) lines.push('', `Answers: ${answered(board, [m], 1000).at(-1)!.slice(2)}`);
   const state = (d: MessageLookup['mentions'][number]) =>
     d.kind === 'human' ? 'the user (not tracked: they read in the web view)' : d.beforeEdit ? 'read an earlier version (before the last edit)' : DELIVERY[d.status];
@@ -129,7 +134,7 @@ export function formatUnreadPeek(peek: { total: number; latest: MessageRow[]; cl
   const claims = peek.claims ?? [];
   let cut = peek.total > peek.latest.length + claims.length;
   const lines = peek.latest.map((m) => {
-    const full = renderMessage(m);
+    const full = withRequest(m, board);
     if (full.length <= PEEK_CHARS) return full;
     cut = true;
     return full.replace(/\s+/g, ' ').slice(0, PEEK_CHARS - 1) + '…';
@@ -163,7 +168,7 @@ export function formatRead(r: ReadResult, opts: { unreadOnly: boolean }, board?:
   }
   const claims = r.messages.filter((m) => m.kind === 'claim');
   const said = r.messages.filter((m) => m.kind !== 'claim');
-  const lines = [...said.map(renderMessage), ...(claims.length ? [claimSummary(claims)] : []), ...answered(board, said, ANSWERED_CHARS)];
+  const lines = [...said.map((m) => withRequest(m, board)), ...(claims.length ? [claimSummary(claims)] : []), ...answered(board, said, ANSWERED_CHARS)];
   const tail: string[] = [];
   // The channel asked for, kept: without it the next page is of the reader's channels (astra's verification of c5b592d).
   if (r.older) tail.push(`Older messages: board_read ${r.channel ? `channel ${r.channel} ` : ''}before ${r.older}.`);

@@ -169,6 +169,17 @@ describe('dsh plugin', () => {
     });
   });
 
+  it('tracks requested replies with the native tool schema', async () => {
+    await withHost(async ({ dir, board, h }) => {
+      const a = h.agent('ses_1', dir);
+      await h.request(a);
+      await h.call('board_post', a, { body: '@user confirm?', request_reply: true });
+      expect(await h.call('board_read', a, { waiting: 'sent' })).toContain('@deepseek → @user');
+      board.post({ author: 'user', body: 'yes', replyTo: 1 });
+      expect(await h.call('board_read', a, { waiting: 'sent' })).toMatch(/No outstanding/);
+    });
+  });
+
   it("doesn't retire a session another live dsh host serves, which this host's agents can't show running (astra's project review, F6)", async () => {
     await withHost(async ({ dir, board, h }) => {
       board.registerSession({ sessionId: 'ses_other', harness: 'dsh', model: 'deepseek', cwd: dir, harnessPid: process.ppid, mcpPid: process.ppid, state: 'working' });

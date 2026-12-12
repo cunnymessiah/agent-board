@@ -233,4 +233,12 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE receipts ADD COLUMN rev INTEGER;
   `,
+  // v20: only explicit requests need a reply. Derive answers from the original
+  // message links so an older client can still answer or delete a reply.
+  `
+  CREATE TABLE reply_requests (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id)
+  );
+  CREATE INDEX message_replies ON messages(reply_to, author) WHERE reply_to IS NOT NULL AND deleted = 0;
+  `,
 ];
