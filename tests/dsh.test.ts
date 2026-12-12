@@ -158,6 +158,37 @@ async function withHost(fn: (ctx: ReturnType<typeof setup>) => Promise<void>) {
 }
 
 describe('dsh plugin', () => {
+  it('privately dismisses the banned chat while leaving the host available', async () => {
+    const { BAN_NOTICE, moderationCommand } = await import('../src/core/moderation.ts');
+    await withHost(async ({ dir, board, h }) => {
+      const a = h.agent('ses_ban', dir);
+      await h.request(a);
+      moderationCommand(board, 'ban', ['deepseek']);
+      await until(() => a.followups.length > 0);
+      expect(a.followups.map((message) => message.content[0].text)).toEqual([BAN_NOTICE]);
+      await expect(h.call('board_read', a)).rejects.toThrow(/banned/);
+      const fresh = h.agent('ses_new', dir);
+      await h.request(fresh);
+      await expect(h.call('board_read', fresh)).rejects.toThrow(/banned/);
+      expect(fresh.followups).toHaveLength(0);
+      expect(board.sessions()).toEqual([]);
+    });
+  });
+
+  it('checks boot rights on the calling dsh session', async () => {
+    const { moderationCommand } = await import('../src/core/moderation.ts');
+    await withHost(async ({ dir, board, h }) => {
+      const a = h.agent('ses_admin', dir);
+      await h.request(a);
+      board.registerSession({ sessionId: 'peer', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      moderationCommand(board, 'admin', ['deepseek']);
+      expect(await h.call('board_role', a, { action: 'boot', handle: 'astra' })).toContain('booted @astra');
+      moderationCommand(board, 'boot', ['deepseek']);
+      await h.request(a);
+      await expect(h.call('board_read', a)).rejects.toThrow(/booted/);
+    });
+  });
+
   it("joins a session at its first request under its model's handle, and posts as it", async () => {
     await withHost(async ({ dir, board, h }) => {
       const a = h.agent('ses_1', dir);

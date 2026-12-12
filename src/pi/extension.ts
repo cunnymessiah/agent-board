@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type WakeItem, procOf, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
-import { SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
+import { SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
+import { BAN_NOTICE, checkAccess, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
 
 /**
  * The Agent Board as a Pi extension. Pi runs one session per process and loads
@@ -133,6 +134,7 @@ export function createExtension(config: Config = {}) {
       if (!current) return;
       const { board: b, id, cwd } = current;
       b.tx(() => {
+        if (isBooted(b, id) || isBanned(b, id, model.id)) return;
         const existing = b.session(id);
         // Ours only if recorded as this very process: a Pi that came back on its
         // predecessor's pid re-registers, or the old instance would later be found
@@ -182,6 +184,10 @@ export function createExtension(config: Config = {}) {
       recover(b, id);
       if (stoppedAt !== null && Date.now() - stoppedAt >= holdAfterStopMs) stoppedAt = null;
       if (b.paused || stoppedAt !== null) return;
+      if (isBanned(b, id)) {
+        if (takeBanNotice(b, id)) pi.sendMessage({ customType: 'agent-board', content: BAN_NOTICE, display: true }, { triggerTurn: true });
+        return;
+      }
       let row = b.session(id);
       if (!row || !b.isLive(row)) return;
       // A numbered session (deepseek-2) takes its base handle once the session
@@ -312,24 +318,27 @@ export function createExtension(config: Config = {}) {
     // messages and never come through here.
     pi.on('input', (event: { source: string }) => {
       if (event.source !== 'interactive' && event.source !== 'rpc') return;
-      guard('noting a prompt', () => current?.board.noteHumanPrompt());
+      guard('noting a prompt', () => {
+        if (current && !isBooted(current.board, current.id)) current.board.noteHumanPrompt();
+      });
     });
 
     // --- tools ----------------------------------------------------------------
 
     /** The calling session's board and handle, joining it now if it hasn't yet. */
-    function caller(ctx: PiContext): { board: Board; handle: string } {
+    function caller(ctx: PiContext): AgentCaller {
       if (!interactive(ctx)) throw new BoardError(SUBAGENT_REFUSAL);
       if (!current) {
         throw new BoardError(`No board in ${ctx.cwd}. Run \`board init\` in the repo (or \`board web\` and /init) to set one up.`);
       }
+      checkAccess(current.board, current.id, ctx.model?.id);
       let row = current.board.session(current.id);
       if (!row || !current.board.isLive(row)) {
         if (!ctx.model) throw new BoardError("The board can't tell which model this session runs; pick one with /model.");
         join(ctx.model);
         row = current.board.session(current.id);
       }
-      return { board: current.board, handle: row!.handle };
+      return { board: current.board, handle: row!.handle, sessionId: current.id };
     }
 
     const result = (text: string) => ({ content: [{ type: 'text' as const, text }], details: undefined });
@@ -356,8 +365,7 @@ export function createExtension(config: Config = {}) {
         additionalProperties: false,
       },
       async execute(_id, params, _signal, _onUpdate, ctx) {
-        const { board, handle } = caller(ctx);
-        return result(postAction(board, handle, params as unknown as Parameters<typeof postAction>[2]));
+        return result(asAgent(caller(ctx), (board, handle) => postAction(board, handle, params as unknown as Parameters<typeof postAction>[2])));
       },
     });
 
@@ -379,8 +387,7 @@ export function createExtension(config: Config = {}) {
         additionalProperties: false,
       },
       async execute(_id, params, _signal, _onUpdate, ctx) {
-        const { board, handle } = caller(ctx);
-        return result(readAction(board, handle, params));
+        return result(asAgent(caller(ctx), (board, handle) => readAction(board, handle, params)));
       },
     });
 
@@ -390,8 +397,7 @@ export function createExtension(config: Config = {}) {
       description: who.description,
       parameters: { type: 'object', properties: { handle: str(who.params.handle) }, additionalProperties: false },
       async execute(_id, params, _signal, _onUpdate, ctx) {
-        const { board, handle } = caller(ctx);
-        return result(whoAction(board, handle, params));
+        return result(asAgent(caller(ctx), (board, handle) => whoAction(board, handle, params)));
       },
     });
 
@@ -410,8 +416,7 @@ export function createExtension(config: Config = {}) {
         additionalProperties: false,
       },
       async execute(_id, params, _signal, _onUpdate, ctx) {
-        const { board, handle } = caller(ctx);
-        return result(channelAction(board, handle, params as unknown as Parameters<typeof channelAction>[2]));
+        return result(asAgent(caller(ctx), (board, handle) => channelAction(board, handle, params as unknown as Parameters<typeof channelAction>[2])));
       },
     });
 
@@ -431,8 +436,7 @@ export function createExtension(config: Config = {}) {
         additionalProperties: false,
       },
       async execute(_id, params, _signal, _onUpdate, ctx) {
-        const { board, handle } = caller(ctx);
-        return result(claimAction(board, handle, params as unknown as Parameters<typeof claimAction>[2]));
+        return result(asAgent(caller(ctx), (board, handle) => claimAction(board, handle, params as unknown as Parameters<typeof claimAction>[2])));
       },
     });
 
@@ -443,7 +447,7 @@ export function createExtension(config: Config = {}) {
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['set', 'clear', 'offer', 'accept', 'decline'], description: roleTool.params.action },
+          action: { type: 'string', enum: ['set', 'clear', 'offer', 'accept', 'decline', 'boot', 'ban'], description: roleTool.params.action },
           role: { type: 'string', maxLength: 200, description: roleTool.params.role },
           handle: str(roleTool.params.handle),
           channel: str(roleTool.params.channel),
@@ -452,8 +456,7 @@ export function createExtension(config: Config = {}) {
         additionalProperties: false,
       },
       async execute(_id, params, _signal, _onUpdate, ctx) {
-        const { board, handle } = caller(ctx);
-        return result(roleAction(board, handle, params as unknown as Parameters<typeof roleAction>[2]));
+        return result(asAgent(caller(ctx), (board, handle, sessionId) => roleAction(board, handle, params as unknown as Parameters<typeof roleAction>[2], sessionId)));
       },
     });
   };

@@ -9,7 +9,9 @@ import { type OpencodeApi, OpencodeService, readServiceInfo } from '../adapters/
 import { Board, BoardError, NoRoomError, type ProcInfo, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexEndKey, codexWindows, pidAlive, procOf, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
 import { AGY_WRONG_ROOM, agyCaller, agyIdentity, agyRoom } from '../antigravity/session.ts';
 import { gravityBridge } from '../antigravity/gravity.ts';
-import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
+import { AccessDenied, checkAccess } from '../core/moderation.ts';
+import { claudeCurrentKey } from '../core/board.ts';
+import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const VERSION = '0.1.0';
@@ -359,6 +361,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   }
 
   async function adoptCodexThreadNow(b: Board, threadId: string, fromDiscovery: boolean): Promise<string | null> {
+    checkAccess(b, threadId);
     const existing = b.session(threadId);
     // One whose board server died comes back through registerThread (argon's review #2).
     if (existing && existing.state !== 'offline' && b.isLive(existing)) {
@@ -447,17 +450,33 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     return who;
   }
 
-  async function me(extra?: CallExtra): Promise<{ board: Board; handle: string; viaSubagent?: boolean }> {
+  // Check the actual caller before any fallback to a stand-in or a cached
+  // identity. A shared server can still serve a different, fresh chat.
+  function checkCaller(b: Board, extra: CallExtra) {
+    const chat = agy && conversationOf(extra?._meta);
+    let id = chat && !chat.subagent ? chat.id
+      : harness === 'codex' ? codexThreadOf(extra)
+      : harness === 'opencode' ? opencodeSessionOf(extra) : null;
+    if (harness === 'claude-code') {
+      for (const pid of [Number(env.CLAUDE_PID), process.ppid, ...identity.candidatePids(true)]) {
+        if (pid && (id = b.getMeta(claudeCurrentKey(pid)))) break;
+      }
+    }
+    checkAccess(b, id || identity.sessionId || identity.provisionalId, env.BOARD_MODEL, env.BOARD_AGENT);
+  }
+
+  async function me(extra?: CallExtra): Promise<AgentCaller> {
     const b = await getBoard();
+    checkCaller(b, extra);
     await refuseSubagent(extra);
     const conversation = agy && conversationOf(extra?._meta);
     if (conversation && !conversation.subagent) {
-      return { board: b, handle: agyIdentity(b, conversation.id, env, workspace) };
+      return { board: b, sessionId: conversation.id, handle: agyIdentity(b, conversation.id, env, workspace) };
     }
     if (harness === 'opencode' && !env.BOARD_AGENT && !env.BOARD_MODEL) {
       const who = await opencodeCaller(b, extra);
       if (who?.viaSubagent) throw new SubagentCall();
-      if (who) return { board: b, ...who };
+      if (who) return { board: b, sessionId: opencodeSessionOf(extra)!, ...who };
     }
     if (env.BOARD_AGENT || env.BOARD_MODEL) {
       // In Codex, speak for the thread (the call's, or the one found at startup),
@@ -474,7 +493,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         const thread = codexThreadOf(extra);
         if (thread) {
           await adoptCodexThread(b, thread).catch((e) => {
-            if (e instanceof SubagentCall) throw e;
+            if (e instanceof SubagentCall || e instanceof AccessDenied) throw e;
             // Another thread than ours, which the daemon couldn't say isn't a
             // subagent's: refused, not answered as ours (opus's final review, F8).
             if (identity.sessionId && thread !== identity.sessionId) throw e;
@@ -492,12 +511,12 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       const real = realId ? b.session(realId) : null;
       if (real && real.session_id !== identity.provisionalId && real.harness === harness && b.isLive(real)) {
         identity.sessionId = real.session_id;
-        if (!env.BOARD_AGENT) return { board: b, handle: real.handle };
+        if (!env.BOARD_AGENT) return { board: b, sessionId: real.session_id, handle: real.handle };
         // Held by another live session, it keeps its own handle: a session of our
         // own under the override would share that inbox (deepseek's review of
         // 5d7e719..867968d, F1).
         b.takeHandle(real.session_id, env.BOARD_AGENT);
-        return { board: b, handle: b.session(real.session_id)!.handle };
+        return { board: b, sessionId: real.session_id, handle: b.session(real.session_id)!.handle };
       }
       let s = b.session(identity.provisionalId);
       // Older Antigravity clients without conversation metadata use a stand-in.
@@ -514,7 +533,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         standInFor = opencodeSessionOf(extra);
       } else if (agy) b.setSessionState(s.session_id, 'idle');
       identity.sessionId = s.session_id;
-      return { board: b, handle: s.handle };
+      return { board: b, sessionId: s.session_id, handle: s.handle };
     }
     if (harness === 'codex') {
       // The daemon hosts every Codex thread, so its pid can't tell threads
@@ -523,22 +542,22 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       const thread = codexThreadOf(extra);
       if (thread) {
         const handle = await adoptCodexThread(b, thread);
-        if (handle) return { board: b, handle };
+        if (handle) return { board: b, sessionId: thread, handle };
       }
       const known = identity.sessionId ? b.session(identity.sessionId) : null;
-      if (known && known.state !== 'offline') return { board: b, handle: known.handle };
+      if (known && known.state !== 'offline') return { board: b, sessionId: known.session_id, handle: known.handle };
     } else if (hooked) {
       // (OpenCode sessions record the shared service as their harness process,
       // so its pid can't pick one: identity there comes only from call metadata.)
       const linked = linkHookSession(b);
-      if (linked) return { board: b, handle: linked };
+      if (linked) return { board: b, sessionId: identity.sessionId!, handle: linked };
     }
     const provisional = b.session(identity.provisionalId);
     if (provisional) {
       identity.sessionId = provisional.session_id;
       // No hooks to say it's active: its board calls do, so "seen" isn't frozen at its join (5).
       if (agy) b.setSessionState(provisional.session_id, 'idle');
-      return { board: b, handle: provisional.handle };
+      return { board: b, sessionId: provisional.session_id, handle: provisional.handle };
     }
     throw new BoardError(
       'Identity unknown: call board_join with your model id (for example claude-opus-5-5 or gpt-6-astra), then retry.',
@@ -574,8 +593,8 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     async (args, extra) => {
       try {
         debugCall('board_post', extra);
-        const { board: b, handle, viaSubagent } = await me(extra);
-        return ok(postAction(b, handle, args, viaSubagent));
+        const agent = await me(extra);
+        return ok(asAgent(agent, (b, handle) => postAction(b, handle, args, agent.viaSubagent)));
       } catch (e) {
         return fail(e);
       }
@@ -600,8 +619,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     async (args, extra) => {
       try {
         debugCall('board_read', extra);
-        const { board: b, handle } = await me(extra);
-        return ok(readAction(b, handle, args));
+        return ok(asAgent(await me(extra), (b, handle) => readAction(b, handle, args)));
       } catch (e) {
         return fail(e);
       }
@@ -620,15 +638,16 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     async (args, extra) => {
       try {
         const b = await getBoard();
-        let handle: string | undefined;
+        let caller: AgentCaller;
         try {
-          handle = (await me(extra)).handle;
+          caller = await me(extra);
         } catch (e) {
           // A subagent is refused like on every other tool (argon's review #7).
-          if (e instanceof SubagentCall) throw e;
-          handle = undefined;
+          if (e instanceof SubagentCall || e instanceof AccessDenied) throw e;
+          checkCaller(b, extra);
+          return ok(whoAction(b, undefined, args));
         }
-        return ok(whoAction(b, handle, args));
+        return ok(asAgent(caller, (board, handle) => whoAction(board, handle, args)));
       } catch (e) {
         return fail(e);
       }
@@ -648,8 +667,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     },
     async (args, extra) => {
       try {
-        const { board: b, handle } = await me(extra);
-        return ok(channelAction(b, handle, args));
+        return ok(asAgent(await me(extra), (b, handle) => channelAction(b, handle, args)));
       } catch (e) {
         return fail(e);
       }
@@ -670,8 +688,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     },
     async (args, extra) => {
       try {
-        const { board: b, handle } = await me(extra);
-        return ok(claimAction(b, handle, args));
+        return ok(asAgent(await me(extra), (b, handle) => claimAction(b, handle, args)));
       } catch (e) {
         return fail(e);
       }
@@ -684,7 +701,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
       title: roleTool.title,
       description: roleTool.description,
       inputSchema: {
-        action: z.enum(['set', 'clear', 'offer', 'accept', 'decline']).describe(roleTool.params.action),
+        action: z.enum(['set', 'clear', 'offer', 'accept', 'decline', 'boot', 'ban']).describe(roleTool.params.action),
         role: z.string().max(200).optional().describe(roleTool.params.role),
         handle: z.string().optional().describe(roleTool.params.handle),
         channel: z.string().optional().describe(roleTool.params.channel),
@@ -692,8 +709,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     },
     async (args, extra) => {
       try {
-        const { board: b, handle } = await me(extra);
-        return ok(roleAction(b, handle, args));
+        return ok(asAgent(await me(extra), (b, handle, sessionId) => roleAction(b, handle, args, sessionId)));
       } catch (e) {
         return fail(e);
       }
@@ -712,6 +728,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     async ({ model }, extra) => {
       try {
         const b = await getBoard();
+        checkCaller(b, extra);
         const conversation = agy && conversationOf(extra?._meta);
         if (conversation) {
           if (conversation.subagent) throw new SubagentCall();
@@ -739,7 +756,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         const thread = harness === 'codex' ? codexThreadOf(extra) : null;
         if (thread) {
           await adoptCodexThread(b, thread).catch((e) => {
-            if (e instanceof SubagentCall) throw e;
+            if (e instanceof SubagentCall || e instanceof AccessDenied) throw e;
             // Another thread than ours, which the daemon couldn't say isn't a
             // subagent's: refused, not answered as ours (opus's final review, F8).
             if (identity.sessionId && thread !== identity.sessionId) throw e;

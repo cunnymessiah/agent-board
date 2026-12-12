@@ -54,6 +54,8 @@ function state(board: Board, setup: SetupState = { items: [], init: [] }) {
       const row = board.sessions().filter((s) => s.handle === w.handle && (!live.length || board.isLive(s))).at(-1);
       return {
         handle: w.handle,
+        admin: !!w.admin,
+        banned: !!w.banned,
         kind: w.kind,
         model: w.model,
         status: w.kind === 'human' ? 'human' : live.length ? live[0].state : 'offline',

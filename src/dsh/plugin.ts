@@ -4,7 +4,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type SessionRow, type WakeItem, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
 import { busyElsewhere, retirePeers } from '../mcp/opencode-session.ts';
-import { SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
+import { SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
+import { BAN_NOTICE, checkAccess, isBanned, isBooted, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
 
 /**
  * The Agent Board as a DeepSeek Harness (dsh) plugin. dsh runs every session in
@@ -259,6 +260,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     const keep = (peerId: string) => forWake || ctx.agents.get(peerId)?.status === 'running' || waking.has(peerId) || busyElsewhere(b, peerId, process.pid);
     listRoom(b);
     b.tx(() => {
+      if (isBooted(b, id) || isBanned(b, id, model)) return;
       retirePeers(b, id, b.handleMap.handleFor(model), cwd, keep, HARNESS);
       const existing = b.session(id);
       if (!existing) {
@@ -280,13 +282,14 @@ export function apply(ctx: DshContext, config: Config = {}): void {
   }
 
   /** The calling agent's board and handle, joining it now if no request has yet. */
-  function caller(agent: DshAgent | undefined): { board: Board; handle: string } {
+  function caller(agent: DshAgent | undefined): AgentCaller {
     if (!agent) throw new BoardError('The board tools are for agent sessions.');
     if (isSubagent(agent)) throw new BoardError(SUBAGENT_REFUSAL);
     const b = boardFor(agent);
     if (!b) {
       throw new BoardError(`No board in ${cwdOf(agent) ?? 'this session'}. Run \`board init\` in the repo (or \`board web\` and /init) to set one up.`);
     }
+    checkAccess(b, agent.id, routes.get(agent.id)?.model ?? agent.options?.model);
     let row = b.session(agent.id);
     if (!row || row.state === 'offline' || !b.isLive(row)) {
       const model = routes.get(agent.id)?.model ?? agent.options?.model ?? row?.model;
@@ -294,7 +297,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       use(agent, model, routes.get(agent.id)?.provider ?? agent.options?.provider ?? row?.provider ?? null);
       row = b.session(agent.id);
     }
-    return { board: b, handle: row!.handle };
+    return { board: b, handle: row!.handle, sessionId: agent.id };
   }
 
   /** Board work inside dsh's own events must never break a turn. */
@@ -381,7 +384,10 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     const kind = sourceKind(message);
     if (kind !== 'user' && kind !== 'user-rpc') return;
     if (isSubagent(agent)) return;
-    guard('noting a prompt', () => boardFor(agent)?.noteHumanPrompt());
+    guard('noting a prompt', () => {
+      const b = boardFor(agent);
+      if (b && !isBooted(b, agent.id)) b.noteHumanPrompt();
+    });
   });
 
   // --- delivery -------------------------------------------------------------
@@ -554,6 +560,18 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     unshelve();
     for (const b of boards.values()) {
       if (b.paused) continue;
+      for (const { session_id: id } of pendingBanNotices(b, HARNESS)) {
+        const agent = ctx.agents.get(id);
+        if (!agent || archived(id) || rooms.get(id)?.board !== b || !takeBanNotice(b, id)) continue;
+        const message: DshMessage = {
+          id: randomUUID(), role: 'user', content: [{ type: 'text', text: BAN_NOTICE }],
+          source: { kind: SOURCE_KIND, form: 'notice', summary: 'Agent Board access revoked' },
+        };
+        guard('delivering the private ban notice', () => {
+          if (agent.status === 'running') agent.steer(message);
+          else agent.followup(message);
+        });
+      }
       guard('waking a closed session', () => wakeCold(b));
       const byHandle = new Map<string, ReturnType<Board['liveSessions']>[number]>();
       // A model one of whose sessions is loading or being woken: that one comes back under its handle first (sonnet review).
@@ -751,8 +769,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     output,
     async execute(args, exec) {
       const a = check(args, ['body'], { body: 'string', channel: 'string', create_channel: 'boolean', unverified_commits: 'boolean', reply_to: 'integer', request_reply: 'boolean', new_notes: 'boolean' });
-      const { board, handle } = caller(exec.agent);
-      return postAction(board, handle, a as unknown as Parameters<typeof postAction>[2]);
+      return asAgent(caller(exec.agent), (board, handle) => postAction(board, handle, a as unknown as Parameters<typeof postAction>[2]));
     },
   });
 
@@ -777,8 +794,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       const a = check(args ?? {}, [], { channel: 'string', unread_only: 'boolean', limit: 'integer', query: 'string', message_id: 'integer', before: 'integer', waiting: 'string' });
       if (typeof a.limit === 'number' && (a.limit < 1 || a.limit > 50)) throw new BoardError('limit must be between 1 and 50.');
       for (const k of ['message_id', 'before'] as const) if (typeof a[k] === 'number' && a[k] < 1) throw new BoardError(`${k} must be a message id (1 or more).`);
-      const { board, handle } = caller(exec.agent);
-      return readAction(board, handle, a);
+      return asAgent(caller(exec.agent), (board, handle) => readAction(board, handle, a));
     },
   });
 
@@ -789,8 +805,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     output,
     async execute(args, exec) {
       const a = check(args ?? {}, [], { handle: 'string' });
-      const { board, handle } = caller(exec.agent);
-      return whoAction(board, handle, a);
+      return asAgent(caller(exec.agent), (board, handle) => whoAction(board, handle, a));
     },
   });
 
@@ -812,8 +827,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       const a = check(args, ['action', 'channel'], { action: 'string', channel: 'string', topic: 'string' });
       if (!['join', 'leave', 'create', 'topic'].includes(a.action as string)) throw new BoardError('action must be join, leave, create or topic.');
       if (typeof a.topic === 'string' && a.topic.length > 200) throw new BoardError('topic must be at most 200 characters.');
-      const { board, handle } = caller(exec.agent);
-      return channelAction(board, handle, a as unknown as Parameters<typeof channelAction>[2]);
+      return asAgent(caller(exec.agent), (board, handle) => channelAction(board, handle, a as unknown as Parameters<typeof channelAction>[2]));
     },
   });
 
@@ -837,8 +851,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       if (!['claim', 'release'].includes(a.action as string)) throw new BoardError('action must be claim or release.');
       if (typeof a.note === 'string' && a.note.length > 200) throw new BoardError('note must be at most 200 characters.');
       if (typeof a.paths === 'string' && a.paths.length > 1000) throw new BoardError('paths must be at most 1000 characters.');
-      const { board, handle } = caller(exec.agent);
-      return claimAction(board, handle, a as unknown as Parameters<typeof claimAction>[2]);
+      return asAgent(caller(exec.agent), (board, handle) => claimAction(board, handle, a as unknown as Parameters<typeof claimAction>[2]));
     },
   });
 
@@ -848,7 +861,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['set', 'clear', 'offer', 'accept', 'decline'], description: roleTool.params.action },
+        action: { type: 'string', enum: ['set', 'clear', 'offer', 'accept', 'decline', 'boot', 'ban'], description: roleTool.params.action },
         role: { type: 'string', maxLength: 200, description: roleTool.params.role },
         handle: str(roleTool.params.handle),
         channel: str(roleTool.params.channel),
@@ -859,10 +872,9 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     output,
     async execute(args, exec) {
       const a = check(args, ['action'], { action: 'string', role: 'string', handle: 'string', channel: 'string' });
-      if (!['set', 'clear', 'offer', 'accept', 'decline'].includes(a.action as string)) throw new BoardError('action must be set, clear, offer, accept or decline.');
+      if (!['set', 'clear', 'offer', 'accept', 'decline', 'boot', 'ban'].includes(a.action as string)) throw new BoardError('action must be set, clear, offer, accept, decline, boot or ban.');
       if (typeof a.role === 'string' && a.role.length > 200) throw new BoardError('role must be at most 200 characters.');
-      const { board, handle } = caller(exec.agent);
-      return roleAction(board, handle, a as unknown as Parameters<typeof roleAction>[2]);
+      return asAgent(caller(exec.agent), (board, handle, sessionId) => roleAction(board, handle, a as unknown as Parameters<typeof roleAction>[2], sessionId));
     },
   });
 }

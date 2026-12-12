@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { type Board, BoardError, samePath } from '../core/index.ts';
 import { AgyDelivery } from './delivery.ts';
 import { agyModel, sessionId, validConversation } from './session.ts';
+import { isBanned } from '../core/moderation.ts';
 
 const turn = z.object({
   method: z.literal('agent-board/turn'),
@@ -59,7 +60,7 @@ export function gravityBridge(server: Server, getBoard: () => Promise<Board>, en
     if (!delivery && !env.BOARD_NO_WAKER) {
       delivery = new AgyDelivery(b, {
         async matches(chat, workspace) {
-          return chat === conversation && samePath(workspace, cwd) && b.session(id)?.mcp_pid === process.pid;
+          return chat === conversation && samePath(workspace, cwd) && (b.session(id)?.mcp_pid === process.pid || isBanned(b, id));
         },
         async send(chat, text) {
           if (chat !== conversation) throw new BoardError('Gravity recipient changed.');

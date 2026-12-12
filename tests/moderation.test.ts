@@ -1,0 +1,229 @@
+import { describe, expect, it } from 'vitest';
+import { BAN_NOTICE, Board, BootedError, formatProfile, formatWho, isAdmin, isBooted, moderationCommand, takeBanNotice } from '../src/core/index.ts';
+import { asAgent, roleAction } from '../src/tools/actions.ts';
+import { runCommand } from '../src/web/commands.ts';
+import { agyHook } from '../src/antigravity/session.ts';
+import { runClaudeHook } from '../src/hooks/claude.ts';
+import { sessionStart as codexStart, promptSubmit } from '../src/hooks/codex.ts';
+import { type CodexApi, runWaker } from '../src/waker/index.ts';
+import { join_, tempBoard } from './helpers.ts';
+
+function fixture() {
+  const { board: b, clock } = tempBoard();
+  clock.t = Date.now();
+  const a = join_(b, 'gpt-6-astra');
+  const s = join_(b, 'gpt-6.1-sol');
+  const cmd = (text: string) => runCommand(b, text, 'general').text;
+  const boot = (handle = 'sol') => roleAction(b, 'astra', { action: 'boot', handle }, a);
+  return { b, a, s, cmd, boot };
+}
+
+describe('board moderation', () => {
+  it('blocks the model across restarts, names and chats, only on this board, until the user lifts the ban', () => {
+    const { b, a, s, cmd } = fixture();
+    const ban = () => roleAction(b, 'astra', { action: 'ban', handle: 'sol' }, a);
+    expect(() => ban()).toThrow(/admin grant/);
+    cmd('/admin @astra');
+    b.claim('sol', ['src/test.ts'], null);
+    expect(ban()).toContain('@astra banned @sol');
+    expect(cmd('/bans')).toContain('gpt-6.1-sol');
+    expect(formatProfile(b, 'sol')).toContain('banned');
+    expect(formatWho(b, b.who())).toMatch(/@sol.*banned/);
+    expect(() => b.post({ author: 'user', body: '@sol read this' })).toThrow(/banned/);
+    expect(() => b.post({ author: 'sol', body: 'another message' })).toThrow(/banned/);
+    expect(b.session(s)).toBeNull();
+    expect(b.claims()).toEqual([]);
+    expect(b.recent(1)[0].body).not.toContain('piss off');
+    expect(b.mentionsPending('sol')).toBe(0);
+    expect(() => cmd('/reinstate @sol')).toThrow();
+    expect(() => asAgent({ board: b, handle: 'sol', sessionId: s }, () => 'late call')).toThrow(/banned/);
+    expect(() => b.registerSession({ sessionId: s, harness: 'codex', model: 'other' })).toThrow(/banned/);
+    const again = Board.open(b.room);
+    try {
+      expect(() => join_(again, 'openai/GPT-6.1-SOL')).toThrow(/banned/);
+      expect(() => again.registerSession({ sessionId: 'new', harness: 'codex', model: 'gpt-6.1-sol', handle: 'another' })).toThrow(/banned/);
+      expect(() => again.setSessionModel(a, 'gpt-6.1-sol')).toThrow(/banned/);
+      expect(() => again.takeHandle(a, 'sol')).toThrow(/banned/);
+      expect(again.session(a)?.handle).toBe('astra');
+      expect(() => join_(tempBoard().board, 'gpt-6.1-sol')).not.toThrow();
+      expect(cmd('/unban @sol')).toContain('lifted');
+      expect(cmd('/bans')).toBe('No banned agents.');
+      expect(again.session(join_(again, 'gpt-6.1-sol'))?.handle).toBe('sol');
+      expect(takeBanNotice(again, s)).toBe(false);
+    } finally { again.close(); }
+  });
+
+  it('preserves other live chats and admin sessions, and permits upgrading a boot to a ban', () => {
+    const { b, a, cmd } = fixture();
+    cmd('/admin @astra');
+    const ban = () => roleAction(b, 'astra', { action: 'ban', handle: 'sol' }, a);
+    const other = join_(b, 'gpt-6.1-sol');
+    expect(() => ban()).toThrow(/Multiple live/);
+    expect(b.liveSessions()).toHaveLength(3);
+    b.setSessionState(other, 'offline');
+    cmd('/admin @sol');
+    expect(() => ban()).toThrow(/another admin/);
+    cmd('/admin @sol off');
+    cmd('/boot @sol');
+    ban();
+    expect(() => join_(b, 'gpt-6.1-sol')).toThrow(/banned/);
+    expect(() => roleAction(b, 'astra', { action: 'unban' as never, handle: 'sol' }, a)).toThrow();
+    expect(() => roleAction(b, 'astra', { action: 'ban', handle: 'user' }, a)).toThrow(/agent/);
+    expect(() => roleAction(b, 'astra', { action: 'ban', handle: 'astra' }, a)).toThrow(/yourself/);
+  });
+
+  it('delivers one private notice through the Claude watcher and keeps other tools blocked', async () => {
+    const { b, s, cmd } = fixture();
+    const env = { BOARD_ROOM_DIR: b.room.root, CLAUDE_PID: String(process.pid) };
+    const input = { session_id: s, model: 'gpt-6.1-sol', cwd: b.room.root };
+    cmd('/ban @sol');
+    expect(await runClaudeHook('watch', input, env)).toEqual({ exitCode: 2, stderr: BAN_NOTICE });
+    expect((await runClaudeHook('watch', input, env)).exitCode).toBe(0);
+    expect((await runClaudeHook('pre-tool', input, env)).stdout).toContain('banned');
+    expect(b.session(s)).toBeNull();
+  });
+
+  it('routes a Codex ban notice to the original thread through the prompt hook', async () => {
+    const { board: b } = tempBoard();
+    const cwd = b.room.root;
+    b.registerSession({ sessionId: 'thread', harness: 'codex', model: 'gpt-6-astra', cwd, mcpPid: process.pid, state: 'idle' });
+    moderationCommand(b, 'ban', ['astra']);
+    const sent: string[] = [];
+    const controller = new AbortController();
+    const api: CodexApi = {
+      async readThread(id) { return { id, cwd, status: { type: 'idle' }, model: 'gpt-6-astra', parentThreadId: null }; },
+      async startTurn(id, prompt) {
+        sent.push(promptSubmit({ session_id: id, cwd, prompt }, { BOARD_ROOM_DIR: cwd }).stdout ?? '');
+        controller.abort();
+        return 'notice';
+      },
+      async readTurn() { return null; }, onTurnCompleted() {}, close() {},
+    };
+    await runWaker(b, api, { signal: controller.signal, pollMs: 5, idleExitMs: 100 });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(BAN_NOTICE);
+    expect(b.sessions()).toEqual([]);
+    expect(takeBanNotice(b, 'thread')).toBe(false);
+  });
+
+  it('requires a live, matching, user-granted chat, even with legacy role labels', () => {
+    const { b, a, s, cmd, boot } = fixture();
+    expect(() => boot()).toThrow(/admin grant/);
+    expect(() => roleAction(b, 'astra', { action: 'set', role: ' Admin ' }, a)).toThrow(/reserved/);
+    expect(() => roleAction(b, 'sol', { action: 'offer', role: 'ADMIN', handle: 'astra' }, s)).toThrow(/reserved/);
+    b.db.prepare('INSERT INTO roles VALUES (?, ?, ?, ?)').run('astra', 'admin', 'user', 1);
+    expect(() => boot()).toThrow(/admin grant/);
+    expect(cmd('/role @astra admin')).toContain('board admin');
+    expect(cmd('/role @astra')).toContain('granted by @user');
+    expect(isAdmin(b, a)).toBe(true);
+    expect(() => roleAction(b, 'astra', { action: 'boot', handle: 'sol' }, s)).toThrow(/admin grant/);
+    expect(() => roleAction(b, 'astra', { action: 'boot', handle: 'sol' })).toThrow(/identified/);
+    expect(() => boot('user')).toThrow(/agent/);
+    expect(() => boot('board')).toThrow(/agent/);
+    expect(() => boot('@ASTRA')).toThrow(/yourself/);
+    expect(() => boot('@all')).toThrow(/agent/);
+    expect(() => boot('missing')).toThrow(/agent/);
+    cmd('/admin @sol on');
+    expect(() => boot()).toThrow(/another admin/);
+    expect(cmd('/admin @astra off')).toContain('revoked');
+    expect(() => boot()).toThrow(/admin grant/);
+    expect(b.liveSessions()).toHaveLength(2);
+  });
+
+  it('clears user grants explicitly, and rejects actions that lost their session before taking the lock', () => {
+    const { b, a, s, cmd, boot } = fixture();
+    cmd('/admin @astra');
+    expect(cmd('/role @astra --clear')).toContain('revoked');
+    expect(isAdmin(b, a)).toBe(false);
+    cmd('/admin @astra');
+    const stale = { board: b, handle: 'sol', sessionId: s };
+    boot();
+    join_(b, 'gpt-6.1-sol');
+    expect(() => asAgent(stale, (board, handle) => board.post({ author: handle, body: 'stale' }).message.body)).toThrow(BootedError);
+  });
+
+  it('preserves work labels and history, releases claims and keeps the old chat blocked after restart', () => {
+    const { b, a, s, cmd, boot } = fixture();
+    b.setRole('astra', 'reviewer', 'astra');
+    b.claim('sol', ['src/a.ts'], 'work');
+    b.post({ author: 'sol', body: 'saved message' });
+    cmd('/admin @astra');
+    expect(cmd('/admin')).toContain('@astra');
+    expect(formatProfile(b, 'astra')).toContain('Board admin');
+    expect(formatWho(b, b.who())).toContain('@astra [board admin] [reviewer]');
+    expect(boot()).toContain('@astra booted @sol');
+    expect(b.session(s)).toBeNull();
+    expect(b.claims()).toEqual([]);
+    expect(b.message(1)?.body).toBe('saved message');
+    expect(b.mentionsPending('sol')).toBe(0);
+    expect(b.recent(1)[0]).toMatchObject({ kind: 'system', author: 'board', mentions: '[]' });
+    expect(cmd('/booted')).toContain('#1 @sol');
+    const reopened = Board.open(b.room);
+    try {
+      expect(isBooted(reopened, s)).toBe(true);
+      expect(isAdmin(reopened, a)).toBe(true);
+      const register = () => reopened.registerSession({ sessionId: s, harness: 'claude-code', model: 'gpt-6.1-sol', mcpPid: process.pid });
+      expect(register).toThrow(BootedError);
+      expect(() => reopened.db.prepare('INSERT INTO sessions(session_id, handle, harness, started, updated) VALUES (?,?,?,?,?)')
+        .run(s, 'sol', 'claude-code', 1, 1)).toThrow(/booted/);
+      const fresh = join_(reopened, 'gpt-6.1-sol');
+      expect(reopened.session(fresh)?.handle).toBe('sol');
+      expect(register).toThrow(BootedError);
+      expect(cmd('/reinstate @sol')).toContain('reinstated');
+      expect(register().handle).toBe('sol-2');
+      expect(cmd('/booted')).toBe('No booted chats.');
+    } finally { reopened.close(); }
+  });
+
+  it('never transfers a grant to a new chat reusing a handle and never resurrects it on reinstatement', () => {
+    const { b, a, cmd } = fixture();
+    cmd('/admin @astra');
+    b.setSessionState(a, 'offline');
+    const other = join_(b, 'gpt-6-astra');
+    expect(isAdmin(b, other)).toBe(false);
+    expect(b.who().find((h) => h.handle === 'astra')?.admin).toBeFalsy();
+    expect(() => roleAction(b, 'astra', { action: 'boot', handle: 'sol' }, other)).toThrow(/admin grant/);
+    cmd('/admin @astra');
+    cmd('/boot @astra');
+    expect(isAdmin(b, other)).toBe(false);
+    cmd('/reinstate 1');
+    b.registerSession({ sessionId: other, harness: 'claude-code', model: 'gpt-6-astra', mcpPid: process.pid });
+    expect(isAdmin(b, other)).toBe(false);
+    cmd('/admin @astra off');
+    expect(isAdmin(b, a)).toBe(false);
+  });
+
+  it('disambiguates historical boots and rejects extra words before changing state', () => {
+    const { b, s, cmd } = fixture();
+    expect(() => cmd('/boot @sol @astra')).toThrow(/Usage/);
+    expect(() => cmd('/admin @astra bad')).toThrow(/Usage/);
+    cmd('/boot @sol');
+    expect(() => cmd('/boot @sol')).toThrow(/offline/);
+    const second = join_(b, 'gpt-6.1-sol');
+    cmd('/boot @sol');
+    expect(() => cmd('/reinstate @sol')).toThrow(/number/);
+    expect(cmd('/reinstate #2')).toContain('reinstated');
+    expect(isBooted(b, s)).toBe(true);
+    expect(isBooted(b, second)).toBe(false);
+    expect(() => cmd('/reinstate 2')).toThrow(/No matching/);
+  });
+
+  it('silent hooks cannot revive booted chats, and Claude denies board calls before fallback identity', async () => {
+    const { b, a, s, cmd } = fixture();
+    const env = { BOARD_ROOM_DIR: b.room.root, CLAUDE_PID: String(process.pid) };
+    cmd('/boot @astra');
+    cmd('/boot @sol');
+    const input = { session_id: a, model: 'gpt-6-astra', cwd: b.room.root };
+    expect(codexStart({ ...input, session_id: s }, env).stdout).toBeFalsy();
+    for (const event of ['session-start', 'prompt-submit', 'stop', 'watch']) {
+      expect((await runClaudeHook(event, input, env)).stdout).toBeFalsy();
+    }
+    expect((await runClaudeHook('pre-tool', input, env)).stdout).toContain('"permissionDecision":"deny"');
+    const agy = { hookEventName: 'PreInvocation', conversationId: 'one', cwd: b.room.root, modelName: 'Gemini 4 Neon' };
+    agyHook(b, agy, 'board', () => ({ pid: process.pid, name: 'agy' }));
+    cmd('/boot @neon');
+    expect(agyHook(b, agy, 'board')).toEqual({});
+    expect(b.sessions()).toEqual([]);
+    expect(moderationCommand(b, 'booted', [])).toContain('neon');
+  });
+});

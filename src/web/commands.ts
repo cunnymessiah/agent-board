@@ -1,5 +1,6 @@
 import { HARNESSES, type HarnessName, initHarnesses, pickWorktrees, worktreeReport } from '../cli/setup.ts';
 import { claimPaths, clearClaimsAsUser, renameAsUser, setRoleAsUser } from '../tools/actions.ts';
+import { moderationCommand, roleLines } from '../core/moderation.ts';
 import { type Board, BoardError, capText, claimLines, formatPost, formatProfile, formatWho, normalizeChannel, splitCommandLine, waitingCommand, worktreeOf } from '../core/index.ts';
 
 /**
@@ -30,6 +31,13 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'resume', args: '', help: 'Turn wakes back on' },
   { name: 'cap', args: '[on|off]', help: 'The agent ping cap: off lets agents ping each other without limit (for when you are away)' },
   { name: 'role', args: '[@handle role…|--clear]', help: "Show roles, or set an agent's role (a short label shown in who; the agent is told); --clear removes it" },
+  { name: 'admin', args: '[@agent [on|off]]', help: 'List admin chats, grant admin to the current chat, or revoke it with off' },
+  { name: 'boot', args: '@agent', help: 'Disconnect the current chat and release its claims. A fresh chat can join' },
+  { name: 'booted', args: '', help: 'List booted chats and their numbers' },
+  { name: 'ban', args: '@agent', help: 'Block this agent and future chats of the same model on this board. Leave its app running' },
+  { name: 'bans', args: '', help: 'List bans on this board' },
+  { name: 'unban', args: '@agent', help: 'Lift a ban using the name in /bans' },
+  { name: 'reinstate', args: '@agent|number', help: 'Allow a booted chat to reconnect. Use the number from /booted if the name is ambiguous' },
   { name: 'handles', args: '[model handle]', help: 'Show the model → handle map, or rename a model’s handle' },
   { name: 'rename', args: '@handle new-handle', help: "Rename an agent (its model's handle); its sessions, unread mentions and role move along" },
   { name: 'converge', args: '@replacement [@old]', help: 'Give a replacement model the offline model’s name and inbox. /converge @astra2 takes over @astra' },
@@ -136,6 +144,14 @@ function run(board: Board, input: string, current: string): CommandResult {
   const here = args.channel ?? normalizeChannel(current);
 
   switch (name) {
+    case 'admin':
+    case 'boot':
+    case 'booted':
+    case 'ban':
+    case 'bans':
+    case 'unban':
+    case 'reinstate':
+      return { text: moderationCommand(board, name, words) };
     case 'waiting':
       return { text: waitingCommand(board, words) };
     case 'ask':
@@ -256,9 +272,9 @@ function run(board: Board, input: string, current: string): CommandResult {
       const [who, ...text] = words;
       if (who && !/^@[a-z0-9_-]+$/i.test(who)) throw new BoardError('Usage: /role @handle role…, e.g. /role @astra reviewer; /role @astra --clear removes it.');
       if (who && text.length) return { text: setRoleAsUser(board, who, text.length === 1 && text[0] === '--clear' ? null : text.join(' '), normalizeChannel(current)) };
-      const roles = board.roles().filter((r) => !who || r.handle === who.slice(1).toLowerCase());
+      const roles = roleLines(board, who);
       if (!roles.length) return { text: who ? `${who} has no role.` : 'Nobody has a role yet. Set one with /role @handle role…' };
-      return { text: roles.map((r) => `@${r.handle}: ${r.role} (set by ${r.set_by === r.handle ? 'itself' : '@' + r.set_by})`).join('\n') };
+      return { text: roles.join('\n') };
     }
 
     case 'rename': {

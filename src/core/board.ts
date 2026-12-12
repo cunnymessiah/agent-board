@@ -12,6 +12,7 @@ import { codeStamp, startupCode } from './code.ts';
 import { unknownCommits } from './git.ts';
 import { SAME_PROC_MS, SELF_STARTED, processStarts } from './process.ts';
 import { MIGRATIONS } from './schema.ts';
+import { admins, checkAccess, isBanned } from './moderation.ts';
 
 export const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
@@ -192,6 +193,8 @@ export interface WakeItem {
 
 export interface WhoRow {
   handle: string;
+  admin?: boolean;
+  banned?: boolean;
   kind: HandleKind;
   model: string | null;
   /** outdated: live, but its board MCP server runs older board code than is on disk. */
@@ -247,6 +250,7 @@ export const ROLE_MAX = 40;
 /** A role as stored: one line, spaces collapsed, within ROLE_MAX. */
 export function normalizeRole(role: string): string {
   const text = role.replace(/\s+/g, ' ').trim();
+  if (/^(?:(?:agent )?board )?admin$/i.test(text)) throw new BoardError('Admin is reserved. Only the user can grant it with /admin @agent.');
   if (!text) throw new BoardError('Name the role, e.g. "reviewer"; to clear yours, use action "clear".');
   if (text.length > ROLE_MAX) throw new BoardError(`A role is a short label, at most ${ROLE_MAX} characters ("reviewer", "parser owner"); put the details in a post.`);
   return text;
@@ -975,6 +979,7 @@ export class Board {
 
   deleteSession(sessionId: string): void {
     this.db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
+    this.setMeta(`agy-hint:${sessionId}`, null);
     this.setWakeContext(sessionId, null); // kimi review #13
     this.setMeta(`opencode-closed:${sessionId}`, null); // nothing to bring back (sol's review of a9902a1, O3)
     this.setMeta(codexWindowKey(sessionId), null); // nor a window to watch (argon's review of 8adac31, R3)
@@ -1325,6 +1330,7 @@ export class Board {
     provider?: string | null;
   }): SessionRow {
     return this.tx(() => {
+      checkAccess(this, input.sessionId, input.model, input.handle);
       const existing = this.session(input.sessionId);
       if ((input.state ?? 'idle') !== 'offline') this.setMeta(codexEndKey(input.sessionId), null); // back, as in setSessionState
       // Its BOARD_AGENT, once no other live session holds it: also one that gave
@@ -1592,6 +1598,7 @@ export class Board {
       const s = this.session(sessionId);
       const to = handle.toLowerCase();
       if (!s) return false;
+      checkAccess(this, sessionId, s.model, to);
       if (s.handle === to) {
         this.pinHandle(sessionId, to);
         return true;
@@ -1644,6 +1651,7 @@ export class Board {
       const s = this.session(sessionId);
       if (!s) throw new BoardError(`Unknown session ${sessionId}.`);
       const id = normalizeModel(model);
+      checkAccess(this, sessionId, id);
       // A handle set with BOARD_AGENT stays whatever model the session reports (argon's review of e517965..bc1b329, R1).
       if (s.pinned) {
         if (s.model !== id) this.db.prepare('UPDATE sessions SET model = ?, updated = ? WHERE session_id = ?').run(id, this.now(), sessionId);
@@ -2334,6 +2342,7 @@ export class Board {
     const channelName = normalizeChannel(input.channel ?? parent?.channel ?? 'general');
 
     return this.tx(() => {
+      if (authorRow.kind === 'agent') checkAccess(this, null, authorRow.model, authorRow.handle);
       let createdChannel = false;
       const ch = this.channel(channelName);
       if (!ch || ch.archived) {
@@ -2365,6 +2374,7 @@ export class Board {
         throw new BoardError(`Unknown handle${unknown.length > 1 ? 's' : ''} ${unknown.map((h) => '@' + h).join(', ')}. Known: ${list}, @all.`);
       }
 
+      this.checkMentionTargets(targets, known);
       // Posting in a channel joins it, and a mention pulls its target in: they're
       // part of that conversation now, so its follow-ups reach them too.
       this.joinChannel(input.author, channelName);
@@ -2421,6 +2431,14 @@ export class Board {
 
       return { message: msg, targets: results, paused: this.paused, createdChannel, joined, ...(input.requestReply && { requestReply: true }) };
     });
+  }
+
+  private checkMentionTargets(targets: string[], known: Map<string, HandleRow>): void {
+    for (const h of targets) {
+      if (isBanned(this, null, known.get(h)?.model, h)) {
+        throw new BoardError(`@${h} is banned from this board. Use backticks to name them without sending a mention.`);
+      }
+    }
   }
 
   /** Tracking is independent of reading, waking and the original chat text. */
@@ -2488,6 +2506,7 @@ export class Board {
 
       const before = JSON.parse(m.mentions) as string[];
       const added = targets.filter((h) => !before.includes(h));
+      this.checkMentionTargets(added, known);
       // Who was actually shown the old text (receipts, not read cursors).
       const read = this.seenBy(id).filter((h) => h !== m.author);
 
@@ -3008,12 +3027,15 @@ export class Board {
   /** The roster. A numbered handle (astra-2) shows only while a session is live on it. */
   who(): WhoRow[] {
     const sessions = this.sessions();
+    const activeAdmins = new Set(admins(this).filter((s) => this.isLive(s)).map((s) => s.handle));
     // handles.json once per call, not once per handle (fable's project review, F6).
     const mapped = new Set(Object.values(this.handleMap.read()));
     const numbered = (h: string) => /-\d+$/.test(h) && !mapped.has(h);
     const visible = (h: HandleRow) => h.kind !== 'agent' || !numbered(h.handle) || sessions.some((s) => s.handle === h.handle && this.isLive(s));
     return this.handles().filter(visible).map((h) => ({
       handle: h.handle,
+      ...(activeAdmins.has(h.handle) && { admin: true }),
+      ...(h.kind === 'agent' && isBanned(this, null, h.model, h.handle) && { banned: true }),
       kind: h.kind,
       model: h.model,
       sessions: sessions

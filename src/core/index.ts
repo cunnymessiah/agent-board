@@ -8,6 +8,7 @@ export * from './room.ts';
 export * from './process.ts';
 export * from './wake.ts';
 export * from './waiting.ts';
+export * from './moderation.ts';
 export * from './profile.ts';
 export * from './code.ts';
 export * from './git.ts';

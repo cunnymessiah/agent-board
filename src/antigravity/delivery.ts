@@ -9,6 +9,7 @@ import {
   AGY_STALE_MS, Board, BoardError, type SessionRow, agyLock, pidAlive, renderWakePrompt, resolveRoom, samePath,
 } from '../core/index.ts';
 import { APP_LOCK, appKey, cliPresence, sessionId, starting, validConversation } from './session.ts';
+import { BAN_NOTICE, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
 
 export interface AgentApi {
   matches(conversation: string, workspace: string): Promise<boolean>;
@@ -146,6 +147,15 @@ export class AgyDelivery {
   /** One pass at a time. Each conversation has its own failure and retry path. */
   async tick(): Promise<boolean> {
     const b = this.board;
+    // The removed row no longer owns an inbox. Only its already-attached
+    // listener can send this final, private notice before dropping the lock.
+    for (const { session_id: id, cwd } of pendingBanNotices(b, 'antigravity')) {
+      if (!this.active.has(id) || !cwd || b.getMeta(agyLock(id)) !== MINE || this.left?.()) continue;
+      const chat = id.slice('agy:'.length);
+      try {
+        if (await this.api.matches(chat, cwd) && takeBanNotice(b, id)) await this.api.send(chat, BAN_NOTICE);
+      } catch { /* A closed chat still sees the ban if it tries to join. */ }
+    }
     const rows = this.conversation ? [b.session(sessionId(this.conversation))] : b.sessions();
     // Exiting a daemon task itself wakes the old chat, even following /new.
     // Park the existing task until another hook reopens that conversation

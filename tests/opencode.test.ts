@@ -12,6 +12,7 @@ import { cliCommand, initHarnesses, installClaude, installCodex, installOpencode
 import { Board, formatProfile, formatWho, resolveRoom } from '../src/core/index.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf, retirePeers } from '../src/mcp/opencode-session.ts';
 import { tempBoard, tempDir } from './helpers.ts';
+import { BAN_NOTICE, moderationCommand } from '../src/core/moderation.ts';
 
 const DIR = 'F:\\repo';
 const dead = 2 ** 22 + 17;
@@ -72,6 +73,21 @@ function setup() {
 }
 
 describe('OpenCode identity', () => {
+  it('sends the final ban notice once to the original chat on a shared server', async () => {
+    const { board, oc, sync } = setup();
+    oc.session('ses_original', 'glm-5.3');
+    oc.session('ses_peer', 'gpt-6-astra');
+    await identifyCall(board, oc, 'ses_original');
+    await identifyCall(board, oc, 'ses_peer');
+    moderationCommand(board, 'ban', ['glm']);
+    await sync.tick();
+    await sync.tick();
+    expect(oc.prompts.map(({ id, text }) => [id, text])).toEqual([['ses_original', BAN_NOTICE]]);
+    oc.session('ses_fresh', 'glm-5.3');
+    await expect(identifyCall(board, oc, 'ses_fresh')).rejects.toThrow(/banned/);
+    expect(await identifyCall(board, oc, 'ses_peer')).toMatchObject({ handle: 'astra' });
+  });
+
   it('reads the session OpenCode attaches to each tool call', () => {
     expect(opencodeSessionOf({ _meta: { progressToken: 4, 'ai.opencode/sessionID': 'ses_1' } })).toBe('ses_1');
     expect(opencodeSessionOf({ _meta: {} })).toBeNull();

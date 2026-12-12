@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { Board, type SessionRow, codexEndKey, findAncestor, notesHint, renderWakePrompt, resolveRoom, roleNote } from '../core/index.ts';
 import { forgetWindow, windowClosed } from '../adapters/codex-window.ts';
 import { type HookResult, isHumanPrompt } from './claude.ts';
+import { BAN_NOTICE, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
 
 /**
  * The JSON Codex sends hooks on stdin (the fields we use). Every event carries
@@ -70,7 +71,7 @@ export function rolloutParent(path: string | undefined): string | null {
  * every Codex hook reports the current model, so a switch is noticed at the next hook.
  */
 function ensureSession(board: Board, input: CodexHookInput, env: NodeJS.ProcessEnv, state: string): SessionRow | null {
-  if (!input.session_id) return null;
+  if (!input.session_id || isBooted(board, input.session_id) || isBanned(board, input.session_id, input.model ?? env.BOARD_MODEL, env.BOARD_AGENT)) return null;
   const existing = board.session(input.session_id);
   if (existing) {
     // Coming back (a resume, a thread reopened after SessionEnd, or one whose MCP
@@ -133,6 +134,10 @@ export function sessionStart(input: CodexHookInput, env: NodeJS.ProcessEnv = pro
   const board = openFor(input, env);
   try {
     debug(board, 'session-start', input);
+    if (isBanned(board, input.session_id, input.model ?? env.BOARD_MODEL, env.BOARD_AGENT)) {
+      if (input.session_id) takeBanNotice(board, input.session_id);
+      return ok(context('SessionStart', BAN_NOTICE));
+    }
     // Codex runs SessionStart at a window's first prompt: a closed window's thread was resumed in another.
     if (input.session_id && windowClosed(board, input.session_id)) forgetWindow(board, input.session_id);
     const s = ensureSession(board, input, env, 'idle');
@@ -160,6 +165,11 @@ export function promptSubmit(input: CodexHookInput, env: NodeJS.ProcessEnv = pro
   const board = openFor(input, env);
   try {
     debug(board, 'prompt-submit', input);
+    if (input.session_id && isBooted(board, input.session_id)) return ok();
+    if (input.session_id && isBanned(board, input.session_id, input.model ?? env.BOARD_MODEL, env.BOARD_AGENT)) {
+      const notice = board.takeWakeContext(input.session_id) === BAN_NOTICE || takeBanNotice(board, input.session_id);
+      return ok(notice ? context('UserPromptSubmit', BAN_NOTICE) : undefined);
+    }
     const human = isHumanPrompt(input.prompt);
     if (human) board.noteHumanPrompt();
     if (input.session_id && windowClosed(board, input.session_id)) {

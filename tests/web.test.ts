@@ -219,6 +219,26 @@ describe('board web composer', () => {
     return { ...w, token: token!, json };
   }
 
+  it('authenticates admin commands and shows the grant only on the current chat', async () => {
+    const { board, port, json } = await withToken();
+    const cmd = (command: string, headers = json) => post(port, JSON.stringify({ channel: 'general', command }), headers, '/api/command');
+    const member = async () => JSON.parse((await get(port, '/api/state')).body).members.find((m: any) => m.handle === 'neon');
+    join_(board, 'gemini-4-neon');
+    expect((await cmd('/admin @neon', { ...json, 'x-board-token': 'nope' })).status).toBe(403);
+    expect((await member()).admin).toBe(false);
+    expect((await cmd('/admin @neon')).status).toBe(200);
+    expect((await member()).admin).toBe(true);
+    expect((await cmd('/boot @neon')).status).toBe(200);
+    expect(await member()).toMatchObject({ admin: false, status: 'offline' });
+    expect((await cmd('/booted')).body.text).toContain('#1 @neon');
+    expect((await cmd('/reinstate 1')).body.text).toContain('reinstated');
+    expect((await cmd('/ban @neon')).body.text).toContain('banned');
+    expect((await member()).banned).toBe(true);
+    expect((await cmd('/bans')).body.text).toContain('gemini-4-neon');
+    expect((await cmd('/unban @neon')).body.text).toContain('lifted');
+    expect((await member()).banned).toBe(false);
+  });
+
   it('supports /waiting, /ask and linked replies over the web command route', async () => {
     const { board, port, json } = await withToken();
     const cmd = (command: string) => post(port, JSON.stringify({ channel: 'general', command }), json, '/api/command');

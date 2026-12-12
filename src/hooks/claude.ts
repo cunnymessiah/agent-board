@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Board, LOCK_BEAT_MS, type SessionRow, claudeCurrentKey, findAncestor, notesHint, procOf, renderWake, resolveRoom, roleNote } from '../core/index.ts';
 import { SUBAGENT_REFUSAL } from '../tools/actions.ts';
+import { BAN_NOTICE, BootedError, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
 
 /** The JSON Claude Code sends hooks on stdin (the fields we use). */
 export interface ClaudeHookInput {
@@ -195,6 +196,7 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
   if (existing && state === null && board.leftBehind(existing)) return existing;
   if (existing) return board.settleHandle(existing.session_id) === existing.handle ? existing : board.session(existing.session_id);
   const model = input.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
+  if (isBanned(board, input.session_id, model, env.BOARD_AGENT)) return null;
   if (!model && !env.BOARD_AGENT) return null;
   // Finding Claude's pid can take a second (PowerShell on Windows), and the
   // watcher runs alongside SessionStart: if that registered the session
@@ -299,8 +301,17 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
   if (!input.session_id) return ok();
   const board = openFor(input, env);
   try {
+    if (isBooted(board, input.session_id)) {
+      markCurrent(board, input.session_id, claudeProc(env));
+      return ok();
+    }
     const existing = board.session(input.session_id);
     const model = input.model ?? existing?.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
+    if (isBanned(board, input.session_id, model, env.BOARD_AGENT)) {
+      markCurrent(board, input.session_id, claudeProc(env));
+      takeBanNotice(board, input.session_id);
+      return ok(context('SessionStart', BAN_NOTICE));
+    }
     if (!model && !existing && !env.BOARD_AGENT) {
       // A fresh session (or /clear) has no transcript yet; the Stop hook registers it after the first response.
       // It is the conversation in use now, so its watcher may register it sooner.
@@ -350,6 +361,14 @@ function sessionOf(board: Board, input: ClaudeHookInput): SessionRow | null {
 export function promptSubmit(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.env): HookResult {
   const board = openFor(input, env);
   try {
+    if (input.session_id && isBooted(board, input.session_id)) {
+      markCurrent(board, input.session_id, claudeProc(env));
+      return ok();
+    }
+    if (input.session_id && isBanned(board, input.session_id, input.model, env.BOARD_AGENT)) {
+      markCurrent(board, input.session_id, claudeProc(env));
+      return ok(takeBanNotice(board, input.session_id) ? context('UserPromptSubmit', BAN_NOTICE) : undefined);
+    }
     const human = isHumanPrompt(input.prompt);
     debugHook(board, 'prompt-submit', input, { human });
     if (human) board.noteHumanPrompt();
@@ -376,6 +395,7 @@ export function stop(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.en
   if (input.agent_id) return ok();
   const board = openFor(input, env);
   try {
+    if (input.session_id && isBooted(board, input.session_id)) return ok();
     const s = ensureSession(board, input, env, 'working');
     if (!s) {
       // A watcher that registers it meanwhile is left an idle row to wake.
@@ -453,6 +473,7 @@ export function idle(input: ClaudeHookInput, env: NodeJS.ProcessEnv = process.en
   if (!input.session_id) return ok();
   const board = openFor(input, env);
   try {
+    if (isBooted(board, input.session_id)) return ok();
     // An interrupted turn runs no Stop: this hook is the one saying which
     // conversation is in use, so, as Stop would, it registers one whose transcript
     // now names its model, brings back one that was left (argon's review of
@@ -544,7 +565,10 @@ export async function watch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
         // idle session, so ending on a busy board or a half-saved handles.json
         // left it unwoken until the user came back (opus's final review, F2).
         try {
-          if (board.getMeta(lockKey) !== mine) return ok();
+          if (board.getMeta(lockKey) !== mine || isBooted(board, input.session_id)) return ok();
+          if (isBanned(board, input.session_id, input.model)) {
+            return takeBanNotice(board, input.session_id) ? { exitCode: 2, stderr: BAN_NOTICE } : ok();
+          }
           if (Date.now() - beaten >= LOCK_BEAT_MS) {
             if (!board.beatLock(lockKey, mine)) return ok();
             beaten = Date.now();
@@ -597,6 +621,15 @@ export async function runClaudeHook(event: string, input: ClaudeHookInput, env: 
     case 'idle':
       return idle(input, env);
     case 'pre-tool':
+      if (!input.agent_id && input.session_id) {
+        const b = openFor(input, env);
+        try {
+          const banned = isBanned(b, input.session_id, input.model, env.BOARD_AGENT);
+          if (banned || isBooted(b, input.session_id)) return ok(JSON.stringify({ hookSpecificOutput: {
+            hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: banned ? BAN_NOTICE : new BootedError().message,
+          } }));
+        } finally { b.close(); }
+      }
       return preTool(input);
     case 'watch':
       return watch(input, env);

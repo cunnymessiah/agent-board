@@ -107,6 +107,31 @@ async function withPi(fn: (x: { dir: string; board: Board; h: ReturnType<typeof 
 }
 
 describe('pi extension', () => {
+  it('sends a single private ban notice and keeps the session out of Board', async () => {
+    const { BAN_NOTICE, moderationCommand } = await import('../src/core/moderation.ts');
+    await withPi(async ({ board, h }) => {
+      await h.start();
+      moderationCommand(board, 'ban', ['deepseek']);
+      await until(() => h.sent.length > 0);
+      expect(h.sent.map((s) => s.message.content)).toEqual([BAN_NOTICE]);
+      await expect(h.call('board_read')).rejects.toThrow(/banned/);
+      expect(board.sessions()).toEqual([]);
+    });
+  });
+
+  it('lets a granted Pi session boot another chat and respects a boot on its own session', async () => {
+    const { moderationCommand } = await import('../src/core/moderation.ts');
+    await withPi(async ({ board, h }) => {
+      await h.start();
+      await h.call('board_who');
+      board.registerSession({ sessionId: 'peer', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      moderationCommand(board, 'admin', ['deepseek']);
+      expect(await h.call('board_role', { action: 'boot', handle: 'astra' })).toContain('booted @astra');
+      moderationCommand(board, 'boot', ['deepseek']);
+      await expect(h.call('board_read')).rejects.toThrow(/booted/);
+    });
+  });
+
   it('tracks requested replies on the native tools', async () => {
     await withPi(async ({ board, h }) => {
       await h.start();

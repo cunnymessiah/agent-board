@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { BAN_NOTICE, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
 import { CodexClient, type CodexThread, type CodexTurn } from '../adapters/codex-client.ts';
 import { type Board, LOCK_BEAT_MS, type SessionRow, type WakeItem, renderWake, resolveRoom, samePath, wakeMarker } from '../core/index.ts';
 
@@ -293,6 +294,24 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
           log(`thread/turns/list ${f.threadId} failed: ${(e as Error).message}`);
         }
         if (!holding()) return 'superseded';
+      }
+      // A final notice is private to the original thread. Never reopen a
+      // closed window, target a child, or follow it to another project.
+      for (const { session_id: id, cwd } of pendingBanNotices(board, 'codex')) {
+        try {
+          const thread = await api.readThread(id);
+          if (thread.id !== id || thread.parentThreadId || !cwd || !thread.cwd || !samePath(thread.cwd, cwd)) continue;
+          if (thread.status.type !== 'active' && thread.status.type !== 'idle') continue;
+          const turn = thread.status.type === 'active' ? await api.activeTurn?.(id) : null;
+          if (thread.status.type === 'active' && (!turn || !api.steerTurn)) continue;
+          if (!holding() || !takeBanNotice(board, id)) continue;
+          board.setWakeContext(id, BAN_NOTICE);
+          if (turn) await api.steerTurn!(id, turn, wakeMarker());
+          else await api.startTurn(id, wakeMarker());
+        } catch {
+          if (board.getMeta(`wake-context:${id}`) === BAN_NOTICE) board.setWakeContext(id, null);
+          log('Could not deliver the private ban notice.');
+        }
       }
       const sessions = targets(board);
       if (sessions.length) lastLive = Date.now();

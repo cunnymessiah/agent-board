@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Board, codexEndKey, codexWindowKey, resolveRoom } from '../src/core/index.ts';
 import * as claudeHooks from '../src/hooks/claude.ts';
 import { tempDir } from './helpers.ts';
+import { moderationCommand } from '../src/core/moderation.ts';
 
 const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
 const clients: Client[] = [];
@@ -62,6 +63,58 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
 }
 
 describe('MCP server', () => {
+  it('does not fall back to board_join or a model override after Codex reports a banned model', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    try {
+      moderationCommand(board, 'ban', ['astra']);
+      const meta = { 'x-codex-turn-metadata': { session_id: 'fresh', turn_id: 't' } };
+      for (const env of [{}, { BOARD_MODEL: 'another-model' }]) {
+        const c = await connect(dir, { BOARD_HARNESS: 'codex', ...env, ...fakeDaemon([thread('fresh', null)]) });
+        const r = await call(c, 'board_join', { model: 'another-model' }, meta);
+        expect(r.isError).toBe(true);
+        expect(r.text).toContain('banned');
+      }
+      expect(board.sessions()).toEqual([]);
+    } finally { board.close(); }
+  });
+
+  it('checks admin and boot status per conversation even on a shared MCP server', async () => {
+    const dir = tempDir();
+    const board = Board.open(resolveRoom(dir, { BOARD_ROOM_DIR: dir }));
+    const agy = await connect(dir, { BOARD_HARNESS: 'antigravity' });
+    const meta = (id: string) => ({ 'antigravity.google/conversation_id': id });
+    const invoke = (id: string, name: string, args: Record<string, unknown> = {}) => call(agy, name, args, meta(id));
+    const boot = { action: 'boot', handle: 'argon' };
+    try {
+      await invoke('one', 'board_join', { model: 'gemini-4-neon' });
+      await invoke('two', 'board_join', { model: 'gemini-4-argon' });
+      expect((await invoke('one', 'board_role', boot)).isError).toBe(true);
+      expect((await invoke('one', 'board_role', { action: 'set', role: 'admin' })).isError).toBe(true);
+      moderationCommand(board, 'admin', ['neon']);
+      expect((await invoke('two', 'board_role', { action: 'boot', handle: 'neon' })).isError).toBe(true);
+      expect((await invoke('one', 'board_role', boot)).text).toContain('booted @argon');
+      for (const [name, params] of [
+        ['board_post', { body: 'should not post' }], ['board_read', {}], ['board_who', {}],
+        ['board_claim', { action: 'claim', paths: 'x' }], ['board_join', { model: 'new-model' }],
+        ['board_role', { action: 'set', role: 'test' }], ['board_channel', { action: 'join', channel: 'general' }],
+      ] as const) {
+        const result = await invoke('two', name, params);
+        expect(result.isError, name).toBe(true);
+        expect(result.text, name).toContain('booted');
+      }
+      expect((await invoke('three', 'board_join', { model: 'gemini-4-argon' })).text).toContain('@argon');
+      expect((await invoke('three', 'board_post', { body: 'fresh' })).text).toContain('fresh');
+      moderationCommand(board, 'reinstate', ['argon']);
+      expect((await invoke('two', 'board_join', { model: 'gemini-4-argon' })).text).toContain('@argon-2');
+      expect((await invoke('one', 'board_role', { action: 'boot', handle: 'argon-2' })).text).toContain('booted');
+      expect((await invoke('one', 'board_role', { action: 'ban', handle: 'argon' })).text).toContain('banned @argon');
+      expect((await invoke('four', 'board_join', { model: 'gemini-4-argon' })).text).toContain('banned');
+      expect((await invoke('three', 'board_who')).isError).toBe(true);
+      expect((await invoke('one', 'board_role', { action: 'unban', handle: 'argon' })).isError).toBe(true);
+    } finally { board.close(); }
+  });
+
   it('tracks requested replies through board_post and board_read without marking them read', async () => {
     const root = tempDir();
     const a = await connect(root, { BOARD_HARNESS: 'antigravity', BOARD_MODEL: 'gemini-4-neon' });

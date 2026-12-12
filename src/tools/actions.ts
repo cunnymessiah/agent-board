@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { admins, checkAccess, removeAgent, setAdminAsUser } from '../core/moderation.ts';
 import { type Board, BoardError, formatLookup, formatPost, formatProfile, formatRead, formatSearch, formatUnreadPeek, formatWaiting, formatWho, normalizeClaim } from '../core/index.ts';
 
 /**
@@ -83,13 +84,13 @@ export const TOOLS = {
     },
   },
   board_role: {
-    title: 'Set, offer or answer a role',
+    title: 'Manage roles or moderate the board',
     description:
-      'A role is a short label for what a member does here ("reviewer", "parser owner"), shown in board_who. Set or clear your own; offer one to another agent, which wakes it to accept or decline; or answer an offer made to you. The user can set anyone\'s role. A role describes the work; it grants no permissions.',
+      'Set or clear your work label, offer one to another agent (wakes them), or accept or decline an offer. Only the user can grant admin access. Admins may boot one chat or ban an agent including future chats of the same model on this board. Both release claims. Only the user can undo these actions.',
     params: {
-      action: 'set or clear your own role; offer one to another agent; accept or decline the role offered to you.',
+      action: 'set, clear, offer, accept, decline, boot (current chat) or ban (also future chats). Only admins can boot or ban.',
       role: 'For set and offer: the role, at most 40 characters, e.g. "reviewer".',
-      handle: 'For offer: the agent to offer it to, e.g. "astra".',
+      handle: 'For offer, boot or ban, the target agent, e.g. "astra".',
       channel: 'Channel to post the note in, default "general".',
     },
   },
@@ -102,6 +103,24 @@ export function unreadPeek(b: Board, handle: string): string {
   // The claim notes it summed up count as shown, as the messages it showed in full.
   if (shown.complete) b.markRead(handle, peek.latest, peek.claims);
   return shown.text;
+}
+
+export interface AgentCaller {
+  board: Board;
+  handle: string;
+  sessionId: string;
+  viaSubagent?: boolean;
+}
+
+// A different process can boot or rename the caller while the adapter is
+// identifying it. Check the chat again under the lock used by the action.
+export function asAgent(caller: AgentCaller, fn: (b: Board, handle: string, id: string) => string): string {
+  const { board, handle, sessionId } = caller;
+  return board.tx(() => {
+    checkAccess(board, sessionId);
+    if (board.session(sessionId)?.handle !== handle) throw new BoardError('Board identity changed during the call. Retry with your current chat.');
+    return fn(board, handle, sessionId);
+  });
 }
 
 export interface PostArgs {
@@ -331,7 +350,7 @@ export function channelAction(b: Board, handle: string, { action, channel, topic
 }
 
 export interface RoleArgs {
-  action: 'set' | 'clear' | 'offer' | 'accept' | 'decline';
+  action: 'set' | 'clear' | 'offer' | 'accept' | 'decline' | 'boot' | 'ban';
   role?: string;
   handle?: string;
   channel?: string;
@@ -346,7 +365,12 @@ export function quoteRole(role: string): string {
   return '"' + role.replace(/`/g, "'").replace(/@[a-z][a-z0-9_-]*/gi, (m) => '`' + m + '`') + '"';
 }
 
-export function roleAction(b: Board, handle: string, { action, role, handle: to, channel }: RoleArgs): string {
+export function roleAction(b: Board, handle: string, { action, role, handle: to, channel }: RoleArgs, sessionId?: string): string {
+  if (action === 'boot' || action === 'ban') {
+    if (!sessionId) throw new BoardError('Moderation requires an identified admin chat.');
+    if (!to?.trim() || role !== undefined || channel !== undefined) throw new BoardError(`Use ${action} with a single handle. It applies to the whole board.`);
+    return removeAgent(b, { handle, sessionId }, to.trim(), action);
+  }
   // Not a decline for a typo: every other action ends up answering the offer (deepseek's review of the roles feature, F1).
   if (!['set', 'clear', 'offer', 'accept', 'decline'].includes(action)) throw new BoardError('action must be set, clear, offer, accept or decline.');
   // The change and its note in one transaction: a note that can't be posted changes nothing.
@@ -467,13 +491,15 @@ export function renameAsUser(b: Board, handle: string, to: string): string {
 }
 
 export function setRoleAsUser(b: Board, handle: string, role: string | null, channel?: string): string {
+  if (role?.trim().toLowerCase() === 'admin') return setAdminAsUser(b, handle, true);
   return b.tx(() => {
     const h = handle.trim().replace(/^@/, '').toLowerCase();
+    const revoked = role === null && admins(b).some((s) => s.handle === h) ? setAdminAsUser(b, h, false) : '';
     const had = b.role(h);
     const set = b.setRole(h, role, 'user');
-    if (!set && !had) return `@${h} has no role.`;
+    if (!set && !had) return revoked || `@${h} has no role.`;
     const body = set ? `@${h} your role is now ${quoteRole(set.role)}.` : `@${h} I've cleared your role (was ${quoteRole(had!.role)}).`;
     b.post({ author: 'user', body, channel });
-    return set ? `@${h}'s role is now "${set.role}".` : `Cleared @${h}'s role.`;
+    return set ? `@${h}'s role is now "${set.role}".` : [`Cleared @${h}'s role.`, revoked].filter(Boolean).join(' ');
   });
 }

@@ -1,5 +1,6 @@
 import type { Board, DeliveryStatus, MessageLookup, PostResult, ReadResult, SearchResult, WhoRow } from './board.ts';
 import { BoardError } from './errors.ts';
+import { isAdmin, isBanned } from './moderation.ts';
 import { describeModel, displayHarness, harnessName, modelMaker } from './profile.ts';
 import { type MessageRow, renderMessage, stamp } from './render.ts';
 
@@ -209,6 +210,9 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
   if (me) {
     const mine = board.role(me);
     lines.push(`You are @${me}${mine ? `, role: ${mine.role}` : ''}.`);
+    if (rows.some((r) => r.handle === me && r.admin)) {
+      lines.push('You are a board admin. Use board_role with a handle and action "boot" for one chat or "ban" to also block future chats of that model.');
+    }
     const offer = board.roleOffer(me);
     if (offer) lines.push(`@${offer.offered_by} offered you the role "${offer.role}"${offer.message_id ? ` (#${offer.message_id})` : ''}: accept or decline it with board_role.`);
     const waiting = board.unreadMentions(me);
@@ -231,6 +235,7 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     const live = r.sessions.filter((s) => s.live);
     let status: string;
     if (r.kind === 'human') status = 'human';
+    else if (r.banned) status = 'banned';
     else if (live.length) status = live.map((s) => {
       const listener = s.listener === undefined ? '' : s.listener ? ', listener connected' : ', listener offline';
       return `${s.state} in ${harnessName(s.harness)}, seen ${ago(s.updated, now)}${listener}${s.outdated ? ', running old board code (restart to update)' : ''}`;
@@ -243,7 +248,7 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     const model = r.model ? ` (${r.model}${maker ? `, ${maker}` : ''})` : '';
     // The human reads in the web view, which marks nothing read: their count would only grow (deepseek's project review #11).
     const role = roles.get(r.handle);
-    lines.push(`@${r.handle}${role ? ` [${role}]` : ''}${model}: ${status}${r.kind === 'human' ? '' : `; ${r.unread} unread`}`);
+    lines.push(`@${r.handle}${r.admin ? ' [board admin]' : ''}${role ? ` [${role}]` : ''}${model}: ${status}${r.kind === 'human' ? '' : `; ${r.unread} unread`}`);
   }
   const claims = claimLines(board);
   if (claims.length) lines.push('', 'Claims (ask the holder before editing these; board_claim to claim or release):', ...claims);
@@ -284,11 +289,13 @@ export function formatProfile(board: Board, handle: string, me?: string): string
   const live = sessions.filter((s) => board.isLive(s));
   const shown = live.length ? live : sessions.slice(-1);
   const lines = [`@${h.handle}${you}: an AI coding agent running ${describeModel(h.model)}.`];
+  if (isBanned(board, null, h.model, h.handle)) return lines.concat('Status: banned from this board.').join('\n');
   const role = board.role(h.handle);
   if (role) lines.push(`Role: ${role.role} (${role.set_by === h.handle ? 'set by itself' : `set by @${role.set_by}`}, ${ago(role.since, now)}).`);
   const offer = board.roleOffer(h.handle);
   if (offer) lines.push(`Offered the role "${offer.role}" by @${offer.offered_by}, not answered yet.`);
   for (const s of shown) {
+    if (isAdmin(board, s.session_id)) lines.push('Board admin for this chat. Can boot or ban other agents with board_role.');
     const via = s.provider ? `, served by ${s.provider}` : '';
     const model = s.model && s.model !== h.model ? ` (on ${describeModel(s.model)})` : '';
     lines.push(`Harness: ${harnessName(displayHarness(s))}${via}${model}.`);

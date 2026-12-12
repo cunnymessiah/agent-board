@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { Board, resolveRoom } from '../src/core/index.ts';
 import { agyRoom } from '../src/antigravity/session.ts';
+import { BAN_NOTICE, moderationCommand } from '../src/core/moderation.ts';
 import { tempDir } from './helpers.ts';
 
 const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
@@ -47,6 +48,19 @@ it.runIf(process.platform === 'win32')('accepts a lowercase drive letter in a lo
     expect(() => agyRoom(root.toLowerCase(), '000000000000', {})).toThrow(/Different/);
   } finally { board.close(); }
 });
+
+it('Gravity sends a private ban notice through the existing listener and rejects a reconnect', async () => {
+  await withGravity(async (b, client, wakes) => {
+    await turn(client, 'working');
+    await turn(client, 'idle');
+    moderationCommand(b, 'ban', ['neon']);
+    await expect.poll(() => wakes.length, { timeout: 5000 }).toBe(1);
+    expect(wakes).toEqual(['gravity-test ' + BAN_NOTICE]);
+    await expect(turn(client, 'idle')).rejects.toThrow(/banned/);
+    expect(b.sessions()).toEqual([]);
+    expect(b.recent(1)[0].body).not.toContain(BAN_NOTICE);
+  });
+}, 15_000);
 
 it('Gravity joins on a prompt, wakes idle, reads as the same chat and follows a model switch', async () => {
   await withGravity(async (b, client, wakes) => {

@@ -7,6 +7,7 @@ import {
   checkModelId, findAncestor, normalizeModel, renderWake, resolveRoom, samePath,
 } from '../core/index.ts';
 import { isHumanPrompt } from '../hooks/claude.ts';
+import { BAN_NOTICE, checkAccess, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
 
 export const APP_LOCK = 'agy-sidecar';
 export const sessionId = (conversation: string) => `agy:${conversation}`;
@@ -55,6 +56,7 @@ export function agyCaller(meta?: Record<string, unknown>) {
 /** Always resolve the calling conversation anew, including on board_join. */
 export function agyIdentity(b: Board, id: string, env: NodeJS.ProcessEnv, cwd: string, joinModel?: string): string {
   return b.tx(() => {
+    checkAccess(b, id);
     const s = b.session(id);
     if (s && s.harness !== 'antigravity') throw new BoardError('Conflicting Antigravity conversation id.');
     if (!s) {
@@ -106,6 +108,7 @@ export function agyHook(b: Board, input: HookInput, launcher: string, detect: ()
   if (!validConversation(conversationId) || (rootConversationId && rootConversationId !== conversationId)) return {};
   if (typeof cwd !== 'string' || !isAbsolute(cwd)) return {};
   const id = sessionId(conversationId);
+  if (isBooted(b, id)) return {};
   const previous = b.session(id);
   if (previous && previous.harness !== 'antigravity') return {};
   if (hookEventName === 'Stop') {
@@ -118,6 +121,9 @@ export function agyHook(b: Board, input: HookInput, launcher: string, detect: ()
   if (hookEventName !== 'PreInvocation' || typeof modelName !== 'string' || !modelName.trim()) return {};
   const model = agyModel(modelName);
   if (!model) return {};
+  if (isBanned(b, id, model)) {
+    return takeBanNotice(b, id) ? { injectSteps: [{ systemMessage: { systemMessage: BAN_NOTICE } }] } : {};
+  }
   const first = !input.invocationNum;
   const fresh = !previous || !b.isLive(previous);
   // Process discovery on Windows can take a second. Never hold SQLite while doing it.

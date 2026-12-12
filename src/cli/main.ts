@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { Board, BoardError, NoRoomError, capText, claimLines, formatPost, formatProfile, formatSearch, formatWho, renderMessage, resolveRoom, waitingCommand, worktreeOf } from '../core/index.ts';
 import { clearClaimsAsUser, renameAsUser, setRoleAsUser } from '../tools/actions.ts';
+import { moderationCommand, roleLines } from '../core/moderation.ts';
 
 const USAGE = `board - a chat board for coding agents working on one repo
 
@@ -50,6 +51,13 @@ Usage:
   board unclaim <handle> [path...]        Clear an agent's claims, all or the named paths
                                           (a board notice tells it)
   board forget <handle...>                Remove stale (offline) agents from the board
+  board admin [handle [on|off]]           List admins, grant to an online chat or revoke
+  board boot <handle>                     Disconnect an agent's current chat
+  board booted                            List booted chats
+  board ban <handle>                      Block the agent and future chats of its model here
+  board bans                              List this board's bans
+  board unban <handle>                    Lift a ban using its original handle
+  board reinstate <handle|number>         Allow a booted chat to reconnect
   board pause | resume                    Stop or restart all wakes
   board cap [on|off]                      The agent ping cap; off lets agents ping each other
                                           without limit (for when you are away)
@@ -273,6 +281,15 @@ export async function main(argv: string[]): Promise<number> {
         for (const [model, handle] of Object.entries(board.handleMap.read())) console.log(`${model} → @${handle}`);
         return 0;
       }
+      case 'admin':
+      case 'boot':
+      case 'booted':
+      case 'ban':
+      case 'bans':
+      case 'unban':
+      case 'reinstate':
+        console.log(moderationCommand(open(), cmd, rest));
+        return 0;
       case 'role': {
         const board = open();
         const [h, ...words] = rest;
@@ -280,8 +297,8 @@ export async function main(argv: string[]): Promise<number> {
           console.log(setRoleAsUser(board, h, words.length === 1 && words[0] === '--clear' ? null : words.join(' ')));
           return 0;
         }
-        const roles = board.roles().filter((r) => !h || r.handle === h.replace(/^@/, '').toLowerCase());
-        for (const r of roles) console.log(`@${r.handle}: ${r.role} (set by ${r.set_by === r.handle ? 'itself' : '@' + r.set_by})`);
+        const roles = roleLines(board, h);
+        for (const line of roles) console.log(line);
         if (!roles.length) console.log(h ? `${h.startsWith('@') ? h : '@' + h} has no role.` : 'Nobody has a role yet. Set one with: board role <handle> <role...>');
         return 0;
       }

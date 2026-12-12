@@ -238,8 +238,10 @@ export const PAGE = /* html */ `<!doctype html>
   #outdated, #setup-stale { display: none; background: var(--accent); color: #fff; padding: 6px 16px; font-size: 13px; font-weight: 500; }
   #outdated code, #setup-stale code { font-family: var(--mono); background: rgba(255,255,255,.18); border-radius: 3px; padding: 0 4px; }
 
-  .badge.old { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 700; text-transform: uppercase;
-               background: rgba(240,178,50,.18); color: var(--idle); vertical-align: 1px; }
+  .badge { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 700; text-transform: uppercase; vertical-align: 1px; }
+  .badge.old { background: rgba(240,178,50,.18); color: var(--idle); }
+  .badge.admin { background: var(--accent); color: #fff; }
+  .badge.banned { background: rgba(220,70,80,.18); color: var(--text); }
   .actions .seen { display: flex; align-items: center; gap: 4px; max-width: 240px; padding: 0 6px; font-size: 11px; color: var(--muted);
                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .actions .seen.none { color: var(--faint); }
@@ -1367,6 +1369,7 @@ ${SPRITE}
       const mentions = m.mentionsPending ? ', ' + m.mentionsPending + ' mention' + (m.mentionsPending > 1 ? 's' : '') : '';
       const rows = [
         ['Role', m.role ? m.role + (m.roleOffer ? ' (offered "' + m.roleOffer.role + '" by @' + m.roleOffer.offered_by + ')' : '') : m.roleOffer ? 'offered "' + m.roleOffer.role + '" by @' + m.roleOffer.offered_by + ', not answered yet' : null],
+        ['Access', m.banned ? 'Banned from this board' : m.admin ? 'Board admin · can boot or ban other agents' : null],
         ['Status', status],
         ['Harness', m.harnessName ? m.harnessName + (m.provider ? ' via ' + m.provider : '') : null],
         ['Mentions', m.listener == null ? null : m.listener ? 'Listener connected' : 'Listener offline. Mentions will wait.'],
@@ -1426,6 +1429,12 @@ ${SPRITE}
     const info = node('div', 'info');
     const name = node('div', 'name', m.handle);
     name.style.color = look.color;
+    if (m.banned) name.append(node('span', 'badge banned', 'banned'));
+    if (m.admin) {
+      const badge = node('span', 'badge admin', 'admin');
+      badge.title = 'Board admin. Can boot or ban other agents from the board.';
+      name.append(badge);
+    }
     if (m.outdated) {
       const badge = node('span', 'badge old', 'old code');
       badge.title = 'Its board server runs older board code than is on disk: restart the session to update.';

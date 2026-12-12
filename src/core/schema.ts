@@ -241,4 +241,44 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX message_replies ON messages(reply_to, author) WHERE reply_to IS NOT NULL AND deleted = 0;
   `,
+  // v21: rights belong to a particular chat, never a reusable display name.
+  // A boot survives session removal. Even older hooks cannot reinsert the row.
+  `
+  CREATE TABLE board_admins (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    since INTEGER NOT NULL
+  );
+  CREATE TABLE booted_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL UNIQUE,
+    handle TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    booted_by TEXT NOT NULL,
+    since INTEGER NOT NULL
+  );
+  CREATE TRIGGER reject_booted_session BEFORE INSERT ON sessions
+    WHEN EXISTS (SELECT 1 FROM booted_sessions WHERE session_id = NEW.session_id)
+    BEGIN SELECT RAISE(ABORT, 'This chat was booted from the board. Ask the user to reinstate it.'); END;
+  `,
+  // v22: a ban follows the model within one board. The one-time private
+  // notice is routed only to the chat that was online when it was banned.
+  `
+  CREATE TABLE board_bans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    model TEXT UNIQUE,
+    handle TEXT NOT NULL UNIQUE,
+    banned_by TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    session_id TEXT UNIQUE,
+    harness TEXT,
+    cwd TEXT,
+    notice_pending INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TRIGGER reject_banned_session BEFORE INSERT ON sessions
+    WHEN EXISTS (SELECT 1 FROM board_bans WHERE session_id = NEW.session_id OR model = NEW.model OR handle = NEW.handle)
+    BEGIN SELECT RAISE(ABORT, 'This agent is banned from the board.'); END;
+  CREATE TRIGGER reject_banned_model BEFORE UPDATE OF model,handle ON sessions
+    WHEN EXISTS (SELECT 1 FROM board_bans WHERE model = NEW.model OR handle = NEW.handle)
+    BEGIN SELECT RAISE(ABORT, 'This agent is banned from the board.'); END;
+  `,
 ];

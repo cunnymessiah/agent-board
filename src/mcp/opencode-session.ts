@@ -1,6 +1,7 @@
 import type { OpencodeApi, OpencodeSession } from '../adapters/opencode-client.ts';
 import { type Board, type SessionRow, opencodeWindows, renderWakePrompt, samePath } from '../core/index.ts';
 import { isHumanPrompt } from '../hooks/claude.ts';
+import { BAN_NOTICE, checkAccess, isBanned, isBooted, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
 
 /**
  * OpenCode 2 runs one board MCP server per project directory, shared by every
@@ -94,6 +95,7 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
   const provider = s.model.providerID;
   const keep = (id: string) => o.keep(id) || busyElsewhere(board, id, o.servicePid);
   return board.tx(() => {
+    if (isBooted(board, s.id) || isBanned(board, s.id, model, o.override)) return null;
     const existing = board.session(s.id);
     if (existing) {
       // Its model's handle goes to it from older, inactive sessions first, whether
@@ -173,6 +175,7 @@ export async function identifyCall(
   // before it registers, so settling it can't drop the stand-in's claims first,
   // and hands over in the same transaction (sol's review of 02f40bd..6d3f3d2, R1).
   const row = board.tx(() => {
+    checkAccess(board, s.id, s.model?.id, override);
     const standIn = standInId && s.model ? board.takeStandIn(standInId) : null;
     const r = registerOpencodeSession(board, s, { servicePid: api.pid, mcpPid, state: 'working', keep: (id) => running.has(id), override });
     if (!r || !standIn) return r;
@@ -362,6 +365,11 @@ export class OpencodeSync {
     // handle whatever order the API lists them in.
     here.sort((a, b) => activity(a) - activity(b));
     const byId = new Map(here.map((s) => [s.id, s]));
+    for (const { session_id: id } of pendingBanNotices(this.board, HARNESS)) {
+      if (!byId.has(id) || !takeBanNotice(this.board, id)) continue;
+      try { await this.api.prompt(id, BAN_NOTICE, running(id) ? 'steer' : 'queue'); }
+      catch { this.log('OpenCode could not deliver the final ban notice.'); }
+    }
     // Back from the window closing, once the service's listing says which still
     // exist: one deleted meanwhile isn't revived, nor any when the listing fails
     // (argon's review of a9902a1..e208473, R1).
