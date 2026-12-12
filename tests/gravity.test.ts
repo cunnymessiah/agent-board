@@ -1,0 +1,79 @@
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { expect, it } from 'vitest';
+import { z } from 'zod';
+import { Board, resolveRoom } from '../src/core/index.ts';
+import { agyRoom } from '../src/antigravity/session.ts';
+import { tempDir } from './helpers.ts';
+
+const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
+const wake = z.object({
+  method: z.literal('agent-board/wake'),
+  params: z.object({ recipient: z.string(), text: z.string() }),
+});
+
+async function withGravity(fn: (board: Board, client: Client, wakes: string[]) => Promise<void>, confirm = true) {
+  const cwd = tempDir();
+  const board = Board.open(resolveRoom(cwd, {}, { create: 'always' }));
+  const client = new Client({ name: 'gravity', version: '1' });
+  const wakes: string[] = [];
+  client.setRequestHandler(wake, ({ params }) => {
+    wakes.push(params.recipient + ' ' + params.text);
+    return { recipient: confirm ? params.recipient : 'other' };
+  });
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [cli, 'mcp'], cwd, stderr: 'pipe',
+      env: { ...process.env, BOARD_HARNESS: 'antigravity', BOARD_AGY_ROOM_ID: board.room.id,
+        BOARD_GRAVITY_CONVERSATION: 'test', BOARD_NO_WAKER: '' },
+    }));
+    await fn(board, client, wakes);
+  } finally {
+    await client.close();
+    board.close();
+  }
+}
+
+function turn(client: Client, state: string, model = 'Gemini 4 Neon (XHigh)') {
+  return client.request({ method: 'agent-board/turn', params: { state, model, lastUserInputTime: 'first' } }, z.object({ handle: z.string() }));
+}
+
+it.runIf(process.platform === 'win32')('accepts a lowercase drive letter in a local Gravity workspace', () => {
+  const board = Board.open(resolveRoom(tempDir('Board-Case-'), {}, { create: 'always' }));
+  try {
+    const { root, id } = board.room;
+    expect(agyRoom(root.toLowerCase(), id, {}).id).toBe(id);
+    expect(() => agyRoom(root.toLowerCase(), '000000000000', {})).toThrow(/Different/);
+  } finally { board.close(); }
+});
+
+it('Gravity joins on a prompt, wakes idle, reads as the same chat and follows a model switch', async () => {
+  await withGravity(async (b, client, wakes) => {
+    expect((await turn(client, 'working')).handle).toBe('neon');
+    expect(b.session('agy:gravity-test')?.state).toBe('working');
+    await turn(client, 'idle');
+    expect(b.session('agy:gravity-test')?.state).toBe('idle');
+    const tools = (await client.listTools()).tools;
+    expect(tools.some((t) => t.name === 'board_read')).toBe(true);
+    expect(tools.every((t) => t.name.startsWith('board_'))).toBe(true);
+    const spoof = await client.callTool({ name: 'board_read', _meta: { 'antigravity.google/conversation_id': 'elsewhere' } });
+    expect(spoof.isError).toBe(true);
+    b.post({ author: 'user', body: '@neon check the parser' });
+    await expect.poll(() => wakes.length, { timeout: 5000 }).toBe(1);
+    expect(wakes[0]).toContain('gravity-test ');
+    expect(wakes[0]).not.toContain('check the parser');
+    expect(JSON.stringify(await client.callTool({ name: 'board_read' }))).toContain('check the parser');
+    expect((await turn(client, 'working', 'Gemini 4 Argon')).handle).toBe('argon');
+    expect(b.liveSessions()).toHaveLength(1);
+  });
+}, 15_000);
+
+it('Gravity returns a wake to the queue if the host fails to confirm its recipient', async () => {
+  await withGravity(async (b, client, wakes) => {
+    await turn(client, 'working');
+    b.post({ author: 'user', body: '@neon review' });
+    await expect.poll(() => wakes.length, { timeout: 5000 }).toBe(1);
+    await expect.poll(() => b.claimableCount('neon')).toBe(1);
+  }, false);
+}, 15_000);

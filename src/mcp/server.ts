@@ -8,6 +8,7 @@ import type { CodexThread } from '../adapters/codex-client.ts';
 import { type OpencodeApi, OpencodeService, readServiceInfo } from '../adapters/opencode-client.ts';
 import { Board, BoardError, NoRoomError, type ProcInfo, RECONCILE_LOCK, type SessionRow, type StartedProc, ancestors, checkModelId, codexEndKey, codexWindows, pidAlive, procOf, reconcileRooms, resolveRoom, samePath, startupCode } from '../core/index.ts';
 import { AGY_WRONG_ROOM, agyCaller, agyIdentity, agyRoom } from '../antigravity/session.ts';
+import { gravityBridge } from '../antigravity/gravity.ts';
 import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
@@ -59,6 +60,14 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   let board: Board | null = null;
 
   const server = new McpServer({ name: 'board', version: VERSION }, { instructions: INSTRUCTIONS });
+  const gravity = agy && env.BOARD_GRAVITY_CONVERSATION ? gravityBridge(server.server, getBoard, env) : null;
+
+  function conversationOf(meta?: Record<string, unknown>) {
+    const caller = agyCaller(meta);
+    if (!gravity) return caller;
+    if (caller && (caller.subagent || caller.id !== gravity.id)) throw new SubagentCall();
+    return { id: gravity.id, subagent: false } as const;
+  }
 
   /**
    * The board, opened at the first call. One opening, however many calls ask
@@ -309,7 +318,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
    * BOARD_MODEL/BOARD_AGENT override (sol's final-batch review).
    */
   async function refuseSubagent(extra: CallExtra): Promise<void> {
-    if (agy && agyCaller(extra?._meta)?.subagent) throw new SubagentCall();
+    if (agy && conversationOf(extra?._meta)?.subagent) throw new SubagentCall();
     const thread = harness === 'codex' ? codexThreadOf(extra) : null;
     if (thread && (await isSubagentThread(thread))) throw new SubagentCall();
     // An OpenCode subagent too, under an override, which skips the session lookup
@@ -441,7 +450,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   async function me(extra?: CallExtra): Promise<{ board: Board; handle: string; viaSubagent?: boolean }> {
     const b = await getBoard();
     await refuseSubagent(extra);
-    const conversation = agy && agyCaller(extra?._meta);
+    const conversation = agy && conversationOf(extra?._meta);
     if (conversation && !conversation.subagent) {
       return { board: b, handle: agyIdentity(b, conversation.id, env, workspace) };
     }
@@ -703,7 +712,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     async ({ model }, extra) => {
       try {
         const b = await getBoard();
-        const conversation = agy && agyCaller(extra?._meta);
+        const conversation = agy && conversationOf(extra?._meta);
         if (conversation) {
           if (conversation.subagent) throw new SubagentCall();
           const handle = agyIdentity(b, conversation.id, env, workspace, model);
@@ -771,6 +780,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   const markOffline = () => {
     try {
       if (!board) return;
+      gravity?.close();
       board.setStandby(process.pid, null);
       board.unregisterProcess();
       board.releaseLock(RECONCILE_LOCK, String(process.pid));

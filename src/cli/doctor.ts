@@ -7,7 +7,7 @@ import { isDeepStrictEqual, promisify } from 'node:util';
 import { assertSafeCodexCommand, codexEnv } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { resumeDetectionMissed, resumeMissedText } from '../mcp/codex-session.ts';
-import { AGY_STALE_MS, type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
+import { AGY_STALE_MS, type Board, boardExcludePattern, boardInGitDir, displayHarness, pidAlive, worktreeOf } from '../core/index.ts';
 import { APP_LOCK } from '../antigravity/session.ts';
 import { DSH_BEGIN, DSH_END, type StaleItem, agySidecar, antigravityHooks, blocksOf, boardHookLaunch, codexBoardStatus, dshHome, hookRecord, initFor, staleSetup, staleText, installedHooks, isBoardPiExtension, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
 
@@ -71,7 +71,7 @@ export async function doctorReport(board: Board): Promise<string> {
     `Node:        ${process.version}`,
     `Paused:      ${board.paused ? 'yes (board resume to re-enable wakes)' : 'no'}`,
     `Limits:      posts told ${board.targetChars} chars (${board.limits.maxChars} accepted), ${board.uncapped ? 'agent ping cap off (board cap on to restore it)' : `${board.limits.loopLimit} agent pings per human post, ${board.limits.rateLimit} pings/hour`}`,
-    `Live:        ${live.length ? live.map((s) => `@${s.handle} (${s.harness}, ${s.state})`).join(', ') : 'no live agent sessions'}`,
+    `Live:        ${live.length ? live.map((s) => `@${s.handle} (${displayHarness(s)}, ${s.state})`).join(', ') : 'no live agent sessions'}`,
     `Failed:      ${failed.length ? failed.map((f) => `#${f.message_id} → @${f.handle} after ${f.attempts} attempts`).join(', ') : 'no failed deliveries'}`,
     `Claude Code: ${claudeCheck(tree, installedHooks(hookRecord(room)))}`,
   ];
@@ -117,12 +117,17 @@ export async function doctorReport(board: Board): Promise<string> {
     const enabled = readObject(sidecar.config)?.sidecars?.[sidecar.id]?.enabled;
     const status = !enabled ? 'disabled' : !isDeepStrictEqual(readObject(sidecar.path), sidecar.manifest)
       ? 'FIX: rerun board init --agy-app to update the sidecar'
-      : board.lockedByOther(APP_LOCK, null, AGY_STALE_MS) ? 'running' : 'enabled, not connected (restart the app)';
-    lines.push(`             desktop sidecar ${sidecar.id}: ${status}`);
+      : board.lockedByOther(APP_LOCK, null, AGY_STALE_MS) ? 'running'
+      : live.some((s) => displayHarness(s) === 'gravity') ? 'enabled, inactive (Gravity uses its own listener)'
+      : 'enabled, not connected (restart the app)';
+    lines.push(`             Google Antigravity desktop sidecar ${sidecar.id}: ${status}`);
   }
   for (const s of live.filter((s) => s.harness === 'antigravity')) {
-    const status = board.agyListening(s.session_id) ? 'connected' : 'offline (ask the agent to run board agy listen as a daemon task)';
-    lines.push(`             @${s.handle} listener: ${status}`);
+    const gravity = displayHarness(s) === 'gravity';
+    const status = board.agyListening(s.session_id) ? 'connected' : gravity
+      ? 'offline (restart Gravity and send a prompt in this project)'
+      : 'offline (ask the agent to run board agy listen as a daemon task)';
+    lines.push(`             @${s.handle} ${gravity ? 'Gravity ' : ''}listener: ${status}`);
   }
   // dsh and Pi load the board machine-wide, from their own config (argon's review, 4).
   const dshPatch = join(dshHome(), 'cordis.patch.yml');

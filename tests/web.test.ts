@@ -35,6 +35,16 @@ function get(port: number, path: string, host = `127.0.0.1:${port}`, method = 'G
 }
 
 describe('board web', () => {
+  it('labels a Gravity session separately while using Antigravity delivery', async () => {
+    const { board, port } = await web();
+    const id = 'agy:gravity-chat';
+    board.registerSession({ sessionId: id, harness: 'antigravity', model: 'gemini-4-neon', mcpPid: process.pid, state: 'idle' });
+    board.takeLock(agyLock(id), String(process.pid));
+    const members = JSON.parse((await get(port, '/api/state')).body).members;
+    expect(members.find((m: any) => m.handle === 'neon')).toMatchObject({ harness: 'gravity', harnessName: 'Gravity', listener: true });
+    expect(board.session(id)?.harness).toBe('antigravity');
+  });
+
   it('shows the Antigravity listener separately from agent presence', async () => {
     const { board, port } = await web();
     const id = join_(board, 'gemini-4-neon', 'antigravity');

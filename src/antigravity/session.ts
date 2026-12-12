@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import {
@@ -94,6 +94,11 @@ function desktop(input: HookInput) {
   return typeof path === 'string' && /[\\/]antigravity[\\/]brain[\\/]/i.test(path);
 }
 
+export function agyModel(name: string) {
+  const label = name.trim().replace(/\s+\((?:none|low|medium|high|xhigh|max)\)$/i, '');
+  return normalizeModel(checkModelId(label.replace(/\s+/g, '-')));
+}
+
 /** PreInvocation runs on both new and resumed chats. SessionStart misses resumes.
  * Stop has no power to wake an idle conversation, it only updates presence. */
 export function agyHook(b: Board, input: HookInput, launcher: string, detect: () => ProcInfo | null = hostProcess) {
@@ -111,8 +116,7 @@ export function agyHook(b: Board, input: HookInput, launcher: string, detect: ()
     return {};
   }
   if (hookEventName !== 'PreInvocation' || typeof modelName !== 'string' || !modelName.trim()) return {};
-  const label = modelName.trim().replace(/\s+\((?:none|low|medium|high|xhigh|max)\)$/i, '');
-  const model = normalizeModel(checkModelId(label.replace(/\s+/g, '-')));
+  const model = agyModel(modelName);
   if (!model) return {};
   const first = !input.invocationNum;
   const fresh = !previous || !b.isLive(previous);
@@ -195,6 +199,13 @@ export function agyHook(b: Board, input: HookInput, launcher: string, detect: ()
 // to A or open B on the strength of A's setup.
 export function agyRoom(cwd: string, expected: string | undefined, env: NodeJS.ProcessEnv) {
   const room = resolveRoom(cwd, expected ? {} : env, { create: 'never' });
+  // Gravity's file URIs can lowercase the drive letter. Without Git,
+  // realpathSync preserves the caller's spelling. Try the filesystem's
+  // spelling of this same directory before declaring a different board.
+  if (expected && room.id !== expected && process.platform === 'win32' && !room.gitCommonDir) {
+    const canonical = resolveRoom(realpathSync.native(room.root), {}, { create: 'never' });
+    if (canonical.id === expected && samePath(canonical.dir, room.dir)) return canonical;
+  }
   if (expected && room.id !== expected) throw new NoRoomError('Different Antigravity workspace.');
   return room;
 }

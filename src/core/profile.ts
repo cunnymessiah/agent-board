@@ -38,7 +38,13 @@ const HARNESSES: Record<string, string> = {
   dsh: 'DeepSeek Harness',
   pi: 'Pi',
   antigravity: 'Antigravity',
+  gravity: 'Gravity',
 };
+
+/** Gravity has its own UI and restart steps but uses Antigravity deliveries. */
+export function displayHarness(s: { harness: string; session_id: string }): string {
+  return s.harness === 'antigravity' && s.session_id.startsWith('agy:gravity-') ? 'gravity' : s.harness;
+}
 
 /** The harness's product name: "codex" -> "Codex CLI". */
 export function harnessName(harness: string): string {

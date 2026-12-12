@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { BoardError } from './errors.ts';
 import { HANDLE_RE, HandleMap, RESERVED, deriveHandle, normalizeModel, numberedHandle } from './handles.ts';
 import { parseMentions } from './mentions.ts';
-import { harnessName } from './profile.ts';
+import { displayHarness, harnessName } from './profile.ts';
 import type { MessageRow } from './render.ts';
 import { type Room, boardExcludePattern, excludeFromGit, samePath } from './room.ts';
 import { codeStamp, startupCode } from './code.ts';
@@ -3023,7 +3023,7 @@ export class Board {
           const agy = live && s.harness === 'antigravity';
           const listener = agy && this.agyListening(s.session_id);
           const outdated = live && (this.runsOldCode(s.mcp_pid) || (listener && this.runsOldCode(Number(this.getMeta(agyLock(s.session_id))))));
-          return { harness: s.harness, state: live ? s.state : 'offline', updated: s.updated, live, outdated, ...(agy && { listener }) };
+          return { harness: displayHarness(s), state: live ? s.state : 'offline', updated: s.updated, live, outdated, ...(agy && { listener }) };
         }),
       unread: this.waitingFor(h.handle),
     }));

@@ -1325,6 +1325,7 @@ ${SPRITE}
     dsh: 'Quit and reopen DeepSeek Harness.',
     pi: 'Run /reload in the Pi session.',
     antigravity: 'Restart agy or the Antigravity app and send a prompt in this folder. Allow the Board listener if asked.',
+    gravity: 'Restart Gravity and send a prompt in this project. You can resume the same chat.',
   };
   function ago(ms) {
     const s = Math.round(ms / 1000);

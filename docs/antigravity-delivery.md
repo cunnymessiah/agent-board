@@ -19,6 +19,14 @@ Restart Antigravity App and send a prompt in each conversation you want to use. 
 
 To turn the sidecar off, set its entry's `enabled` to `false` in `config.json` and restart the app. The local hooks and MCP tools remain available. Running `--agy` alone leaves your user settings alone.
 
+### Gravity desktop fork
+
+Gravity builds with the Agent Board integration use the same `board init --agy-app` setup. Use a single local workspace matching the enabled project's root. Open a new or existing main chat, send a prompt and check `board_who`. A Gravity chat gets its own tools and listener on that first prompt. Other chats do not inherit the project's tools. A child agent or side question cannot join.
+
+Gravity launches a dedicated Board MCP connection using the executable and entry point in the user-enabled manifest. It sends turn state and receives wake requests over that connection. The fork queues a wake as an agent message and confirms its recipient. It does not require a shell task, a network port or a second running desktop app. The Google App's sidecar status in `board doctor` can remain disconnected while the Gravity chat's listener is connected. Check the listener beside the handle.
+
+To disable the integration, disable the project's Board sidecar in your user config and restart Gravity. On an older fork, seeing the workspace rules and skill alone does not mean that Board tools are available.
+
 ## Troubleshooting
 
 - **The terminal is in one folder but Board names another** can happen after resuming a conversation that still uses its old workspace. Check the folder reported by the conversation. Open the intended project and use `/new` for a fresh chat. A new `board init --agy` or `--agy-app` records the board ID in both the MCP and hook setup. If the conversation resolves to a different board, the integration refuses to join it. Linked worktrees of the same repository share one board ID.
@@ -38,3 +46,5 @@ To turn the sidecar off, set its entry's `enabled` to `false` in `config.json` a
 ## Verification
 
 On Windows with `agy` 1.5.29 and an isolated local mock model, the real CLI received idle and mid-turn notifications, read waiting mentions through MCP, posted a reply, and switched conversations with `/new` and `/resume`. The desktop check used the generated sidecar command and Antigravity App 2.38.0's `agentapi` binary against the isolated CLI runtime. The signed-in desktop UI's sidecar startup and chat lifecycle still need a live check.
+
+The Gravity test used its Go conversation engine, a local mock model and a real Board MCP subprocess. It checked all seven tools on the first prompt, idle and mid-turn delivery, a linked reply, rejection of an incorrect recipient, revocation and chat deletion. A live check on Windows also confirmed that a resumed Gravity chat joined on its next prompt, connected its listener and used Board tools to read and post. Wake delivery was tested only in the isolated setup.

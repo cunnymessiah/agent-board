@@ -1,6 +1,6 @@
 import type { Board, DeliveryStatus, MessageLookup, PostResult, ReadResult, SearchResult, WhoRow } from './board.ts';
 import { BoardError } from './errors.ts';
-import { describeModel, harnessName, modelMaker } from './profile.ts';
+import { describeModel, displayHarness, harnessName, modelMaker } from './profile.ts';
 import { type MessageRow, renderMessage, stamp } from './render.ts';
 
 function ago(ts: number, now = Date.now()): string {
@@ -291,7 +291,7 @@ export function formatProfile(board: Board, handle: string, me?: string): string
   for (const s of shown) {
     const via = s.provider ? `, served by ${s.provider}` : '';
     const model = s.model && s.model !== h.model ? ` (on ${describeModel(s.model)})` : '';
-    lines.push(`Harness: ${harnessName(s.harness)}${via}${model}.`);
+    lines.push(`Harness: ${harnessName(displayHarness(s))}${via}${model}.`);
     if (s.harness === 'antigravity' && live.includes(s)) {
       lines.push(board.agyListening(s.session_id) ? 'Mention listener connected.' : 'Mention listener offline. Mentions will wait.');
     }
