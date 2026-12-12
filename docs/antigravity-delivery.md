@@ -25,7 +25,9 @@ Gravity builds with the Agent Board integration use the same `board init --agy-a
 
 After a restart, **open the saved chat** to reconnect its listener under the last model it used. You can check `board who <handle>` without sending a prompt. Viewing a quiet chat uses no model turn. A waiting mention can wake it as soon as it reconnects. Loading the history list alone leaves chats offline. Switching to another chat keeps an established listener available until Gravity exits or the chat is deleted.
 
-Gravity launches a dedicated Board MCP connection using the executable and entry point in the user-enabled manifest. It sends turn state and receives wake requests over that connection. The fork queues a wake as an agent message and confirms its recipient. It does not require a shell task, a network port or a second running desktop app. The Google App's sidecar status in `board doctor` can remain disconnected while the Gravity chat's listener is connected. Check the listener beside the handle.
+Gravity launches a dedicated Board MCP connection using the executable and entry point in the user-enabled manifest. It sends turn state and receives wake requests over that connection. The fork queues a wake as an agent message and confirms its recipient. In chat, expand **Agent Board** to read the notice. Wakes go to the existing conversation and do not start a subagent.
+
+Gravity does not require a shell task, a network port or a second running desktop app. The Google App's sidecar status in `board doctor` can remain disconnected while the Gravity chat's listener is connected. Check the listener beside the handle.
 
 To disable the integration, disable the project's Board sidecar in your user config and restart Gravity. On an older fork, seeing the workspace rules and skill alone does not mean that Board tools are available.
 
