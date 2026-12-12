@@ -993,7 +993,7 @@ describe('board init keeps machine-specific config out of git', () => {
     installClaude(root, join(root, 'cli', 'index.ts'), git);
     installOpencode(root, join(root, 'cli', 'index.ts'), git);
     installCodex(root, join(root, 'cli', 'index.ts'), git);
-    expect(exclude().split('\n')).toEqual(expect.arrayContaining(['/.mcp.json', '/opencode.json', '/.codex/hooks.json']));
+    expect(exclude().split('\n')).toEqual(expect.arrayContaining(['/.mcp.json', '/opencode.json', '/.codex/hooks.json', '/.codex/config.toml']));
 
     const shared = tempDir();
     const sharedGit = join(shared, '.git');
@@ -1002,6 +1002,7 @@ describe('board init keeps machine-specific config out of git', () => {
     installClaude(shared, join(shared, 'cli', 'index.ts'), sharedGit);
     mkdirSync(join(shared, '.codex'));
     writeFileSync(join(shared, '.codex', 'hooks.json'), JSON.stringify({ hooks: {} })); // the team's own
+    writeFileSync(join(shared, '.codex', 'config.toml'), '# shared settings');
     installCodex(shared, join(shared, 'cli', 'index.ts'), sharedGit);
     expect(existsSync(join(sharedGit, 'info', 'exclude'))).toBe(false);
     expect(JSON.parse(readFileSync(join(shared, '.mcp.json'), 'utf8')).mcpServers.team).toEqual({ command: 'team-server' });

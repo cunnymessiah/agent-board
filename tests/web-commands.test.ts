@@ -1,11 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Board } from '../src/core/index.ts';
 import { LAZY_MCP_WARNING, codexLazyMcp, doctorReport, setupLine } from '../src/cli/doctor.ts';
-import { CLI_ENTRY, codexLazyMcpOff, hookRecord, initFor, initHarnesses, installClaude, installCodex, installDsh, installOpencode, installPi, staleSetup } from '../src/cli/setup.ts';
+import { CLI_ENTRY, hookRecord, initFor, initHarnesses, installClaude, installCodex, installDsh, installOpencode, installPi, staleSetup } from '../src/cli/setup.ts';
 import { noteResumeDetection } from '../src/mcp/codex-session.ts';
 import { COMMANDS, runCommand, runSlash, shortenWritten } from '../src/web/commands.ts';
 import { clearClaimsAsUser } from '../src/tools/actions.ts';
@@ -119,6 +119,7 @@ describe('web slash commands', () => {
     const root = board.room.root;
     const text = runCommand(board, '/init codex --opencode', 'general').text;
     expect(text).toMatch(/^Wrote \.codex\/hooks\.json$/m);
+    expect(text).toMatch(/^Wrote \.codex\/config\.toml$/m);
     expect(text).toMatch(/^Wrote opencode\.json$/m);
     expect(text).toMatch(/Codex: restart it in this repo and trust the board hooks once with \/hooks\./);
     expect(text).not.toContain(root.replace(/\\/g, '/')); // repo paths shown relative
@@ -713,28 +714,37 @@ describe('/rename', () => {
 });
 
 describe("Codex 0.172's lazy MCP startup (the user, live, Nov 26)", () => {
-  it("board doctor reads it from codex features list, and board init says how to turn it off unless the config already does", async () => {
+  it("doctor reads lazy startup from codex features list", async () => {
     const list = (lazy: string) => async () => `mcp_connection_sharing                   under development  false\nmcp_lazy_stdio_startup                   stable             ${lazy}\n`;
     expect(await codexLazyMcp(list('true'))).toBe(true);
     expect(await codexLazyMcp(list('false'))).toBe(false);
     expect(await codexLazyMcp(async () => 'other_flag  stable  true\n')).toBeNull(); // an older Codex without it
     expect(await codexLazyMcp(async () => { throw new Error('no codex'); })).toBeNull();
-    expect(LAZY_MCP_WARNING).toMatch(/codex features disable mcp_lazy_stdio_startup$/);
+  });
 
+  it('requires a project connection, suppresses the lazy warning and detects catalog-only or disabled overrides', async () => {
+    const { board } = tempBoard();
+    const root = board.room.root;
     const home = tempDir();
-    const before = process.env.CODEX_HOME;
-    process.env.CODEX_HOME = home;
+    const fixture = fileURLToPath(new URL('./fixtures/fake-codex-daemon.mjs', import.meta.url));
+    vi.stubEnv('CODEX_HOME', home);
+    vi.stubEnv('BOARD_CODEX_BIN', `"${process.execPath}" "${fixture}"`);
     try {
-      expect(codexLazyMcpOff()).toBe(false); // no config: Codex's default (on)
-      const { board } = tempBoard();
-      const hint = (lines: string[]) => lines.some((l) => l.includes('codex features disable mcp_lazy_stdio_startup'));
-      expect(hint(initHarnesses(board.room, ['codex'], board.room.root))).toBe(true);
-      writeFileSync(join(home, 'config.toml'), 'model = "gpt-6.2-sol"\n\n[features]\nmcp_lazy_stdio_startup = false\n');
-      expect(codexLazyMcpOff()).toBe(true);
-      expect(hint(initHarnesses(board.room, ['codex'], board.room.root))).toBe(false);
+      const output = initHarnesses(board.room, ['codex'], root).join('\n');
+      expect(output).not.toMatch(/codex mcp add|features disable/);
+      expect(existsSync(join(home, 'config.toml'))).toBe(false);
+      const path = join(root, '.codex', 'config.toml');
+      const config = readFileSync(path, 'utf8');
+      const ok = await doctorReport(board);
+      expect(ok).toContain('Board requires a live MCP connection');
+      expect(ok).not.toContain(LAZY_MCP_WARNING);
+      writeFileSync(path, config.replace('required = true', 'required = true\nstartup_readiness = "catalog"'));
+      expect(await doctorReport(board)).toContain(LAZY_MCP_WARNING);
+      writeFileSync(path, config.replace('enabled = true', 'enabled = false'));
+      expect(await doctorReport(board)).toContain('board MCP server is disabled');
+      expect(staleSetup(board.room, root).some((i) => i.what.includes('config.toml'))).toBe(true);
     } finally {
-      if (before === undefined) delete process.env.CODEX_HOME;
-      else process.env.CODEX_HOME = before;
+      vi.unstubAllEnvs();
     }
   });
 });

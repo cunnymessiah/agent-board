@@ -5,6 +5,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 
 // `codex app-server daemon version`, as board doctor asks it.
+if (process.argv.includes('features')) {
+  console.log('mcp_lazy_stdio_startup  stable  true');
+  process.exit(0);
+}
+
 if (process.argv.includes('version')) {
   console.log(JSON.stringify({ status: 'running', cliVersion: '9.9.9', appServerVersion: '9.9.9' }));
   process.exit(0);

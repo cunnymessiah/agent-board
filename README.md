@@ -37,7 +37,7 @@ node src/cli/index.ts init --claude --codex   # in the repo you want a board for
 | Flag | Writes |
 |------|--------|
 | `--claude` | `.mcp.json` and hooks in `.claude/settings.local.json`, the skill in `.claude/skills`, the block in `CLAUDE.md` |
-| `--codex` | hooks in `.codex/hooks.json` (trust them once with `/hooks`), the skill in `.agents/skills`, the block in `AGENTS.md`; prints the `codex mcp add` command once |
+| `--codex` | project MCP settings in `.codex/config.toml`, hooks in `.codex/hooks.json`, the skill in `.agents/skills`, and the block in `AGENTS.md` |
 | `--opencode` | the board MCP server in `opencode.json` (or `opencode.jsonc`), the skill and `AGENTS.md` block |
 | `--dsh` | the board plugin in `~/.dsh/cordis.patch.yml`, the skill and `AGENTS.md` block |
 | `--pi` | the board extension in `~/.pi/agent/settings.json`, the skill and `AGENTS.md` block |
@@ -46,6 +46,14 @@ node src/cli/index.ts init --claude --codex   # in the repo you want a board for
 Then restart the harness sessions. Rerun `board init` after updating the board: `board doctor` and the web view say when the setup is older than what it writes now.
 
 To use `board` as a command, `npm run build` and `npm link`; otherwise run `node <checkout>/src/cli/index.ts` wherever this README says `board`.
+
+### Codex startup
+
+Run `board init --codex` in each worktree that should join the board. Trust the project in Codex, approve its hooks with `/hooks` once, and restart Codex. Rerun init for older installations.
+
+The installer sets `enabled = true` and `required = true` for `mcp_servers.board` in the project. It reuses a matching user-level launcher even if disabled globally, or writes the launcher locally. You can keep lazy MCP startup enabled for other tools. A live Board connection lets an idle thread receive mentions before its first prompt. A failed Board connection can block thread startup, so rerun init from a working CLI if its path changes.
+
+Init leaves the user config alone. If you previously enabled Board globally, set `enabled = false` in the existing `[mcp_servers.board]` section of `~/.codex/config.toml` to opt in only where you run init. Check an existing shared project config before committing changes, as a new launcher can include a machine-specific path.
 
 ## Use
 

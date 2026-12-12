@@ -8,7 +8,7 @@ import { assertSafeCodexCommand, codexEnv } from '../adapters/codex-client.ts';
 import { readServiceInfo, serviceFile } from '../adapters/opencode-client.ts';
 import { resumeDetectionMissed, resumeMissedText } from '../mcp/codex-session.ts';
 import { type Board, boardExcludePattern, boardInGitDir, pidAlive, worktreeOf } from '../core/index.ts';
-import { DSH_BEGIN, DSH_END, type StaleItem, blocksOf, boardHookLaunch, codexBoardProblem, codexHasBoard, dshHome, hookRecord, initFor, staleSetup, staleText, installedHooks, isBoardPiExtension, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
+import { DSH_BEGIN, DSH_END, type StaleItem, blocksOf, boardHookLaunch, codexBoardStatus, dshHome, hookRecord, initFor, staleSetup, staleText, installedHooks, isBoardPiExtension, isNode, piAgentDir, runsBoard, stripJsonc } from './setup.ts';
 
 /**
  * `codex app-server daemon version`, or null when it can't be read. Asynchronous,
@@ -31,21 +31,21 @@ async function codexVersions(): Promise<{ cliVersion?: string; appServerVersion?
  * in 0.172), from `codex features list`; null when it can't be told (an older
  * Codex without the flag, or no codex to run).
  */
-export async function codexLazyMcp(run: (cmd: string) => Promise<string> = defaultRun): Promise<boolean | null> {
+export async function codexLazyMcp(run: (cmd: string, cwd?: string) => Promise<string> = defaultRun, cwd?: string): Promise<boolean | null> {
   try {
     const bin = process.env.BOARD_CODEX_BIN || 'codex';
     assertSafeCodexCommand(bin);
-    const line = (await run(`${bin} features list`)).split(/\r?\n/).find((l) => /^mcp_lazy_stdio_startup\s/.test(l));
+    const line = (await run(`${bin} features list`, cwd)).split(/\r?\n/).find((l) => /^mcp_lazy_stdio_startup\s/.test(l));
     return line ? /\strue\s*$/.test(line) : null;
   } catch {
     return null;
   }
 }
-const defaultRun = async (cmd: string) => (await promisify(exec)(cmd, { encoding: 'utf8', timeout: 20_000, windowsHide: true, env: codexEnv() })).stdout;
+const defaultRun = async (cmd: string, cwd?: string) => (await promisify(exec)(cmd, { cwd, encoding: 'utf8', timeout: 20_000, windowsHide: true, env: codexEnv() })).stdout;
 
 /** The doctor's warning when Codex starts the board server only at a thread's first tool call. */
 export const LAZY_MCP_WARNING =
-  "Codex starts MCP servers only at their first tool call (mcp_lazy_stdio_startup, on by default since 0.172), so a resumed session doesn't come back online, and isn't woken, until its first prompt. Turn it off: codex features disable mcp_lazy_stdio_startup";
+  "Codex can defer Board until its first tool call. Run board init --codex to require a live connection at startup for this project.";
 
 /** What `board doctor` and the web view's /doctor show: the setup, harness by harness. */
 export async function doctorReport(board: Board): Promise<string> {
@@ -79,8 +79,8 @@ export async function doctorReport(board: Board): Promise<string> {
   const codexPath = join(tree, '.codex', 'hooks.json');
   const codexHooks = hookCheck(codexPath, CODEX_HOOKS, '--codex', installedHooks(hookRecord(room)));
   // There, and able to run: one disabled or pointing at a moved CLI wakes nobody (astra's project review, F7).
-  const codexMcp = codexHooks.installed ? codexBoardProblem() : null;
-  const codexFix = codexMcp && `${codexMcp}; ${'`board init --codex`'} prints the ${codexHasBoard() ? 'commands to replace it' : 'command to add it'}.`;
+  const codexMcp = codexHooks.installed ? codexBoardStatus(tree) : null;
+  const codexFix = codexMcp?.problem && codexMcp.problem + '. Check the project config and rerun board init --codex.';
   lines.push(`Codex hooks: ${codexHooks.text}${codexFix ? `\n             FIX: ${codexFix}` : ''}`);
   // Codex's daemon only matters to a repo that uses Codex.
   const usesCodex = codexHooks.installed || codexSessions.length > 0;
@@ -98,7 +98,10 @@ export async function doctorReport(board: Board): Promise<string> {
   const missed = resumeDetectionMissed(board);
   if (missed) lines.push(`             WARNING: ${resumeMissedText(missed)}`);
   // A repo using Codex, with Codex starting the board server late (the user, live, Nov 26).
-  if (usesCodex && (await codexLazyMcp())) lines.push(`             WARNING: ${LAZY_MCP_WARNING}`);
+  if (codexMcp && !codexMcp.problem) {
+    if (codexMcp.eager) lines.push('             Board requires a live MCP connection at startup.');
+    else if (await codexLazyMcp(undefined, tree)) lines.push(`             WARNING: ${LAZY_MCP_WARNING}`);
+  }
   lines.push(`Waker:       ${board.lockedByOther('waker', null) ? `running (pid ${wakerPid}); log in .board/waker.log` : codexSessions.length ? 'not running; a Codex board MCP server starts it within 30 s (restart Codex if none runs), or run `board waker`' : 'not running (no Codex sessions yet)'}`);
   // Only the service's pid and address: never its password.
   const oc = readServiceInfo();

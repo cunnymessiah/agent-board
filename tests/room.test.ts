@@ -361,7 +361,7 @@ describe('resolveRoom', () => {
     expect(worktreeOf(room, tempDir())).toBe(room.root); // another repo, or none: the room's
 
     initHarnesses(room, ['claude', 'codex', 'opencode'], dest);
-    for (const f of ['.mcp.json', '.claude/settings.local.json', '.codex/hooks.json', 'opencode.json', 'AGENTS.md', 'CLAUDE.md']) {
+    for (const f of ['.mcp.json', '.claude/settings.local.json', '.codex/hooks.json', '.codex/config.toml', 'opencode.json', 'AGENTS.md', 'CLAUDE.md']) {
       expect(existsSync(join(wt, f)), f).toBe(true);
       expect(existsSync(join(repo, f)), f).toBe(false);
     }

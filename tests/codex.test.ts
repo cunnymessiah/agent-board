@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { CodexClient, type CodexThread, type CodexTurn, assertSafeCodexCommand } from '../src/adapters/codex-client.ts';
 import { checkWindow, forgetWindow, recordWindow, windowClosed } from '../src/adapters/codex-window.ts';
-import { INSTRUCTION_BLOCK, codexBoardProblem, codexHasBoard, installClaude, installCodex, tomlPairs, upsertBlock } from '../src/cli/setup.ts';
+import { INSTRUCTION_BLOCK, CLI_ENTRY, cliCommand, codexBoardStatus, installClaude, installCodex, upsertBlock } from '../src/cli/setup.ts';
+import { tomlPairs } from '../src/cli/toml.ts';
 import { Board, codexEndKey, formatWho, pidAlive, resolveRoom, wakeMarker } from '../src/core/index.ts';
 import { promptSubmit, sessionEnd, sessionStart, stop } from '../src/hooks/codex.ts';
 import { type DiscoverNotes, RESUME_WINDOW_MS, claimedElsewhere, discover, discoverThread, noteResumeDetection, registerThread, resumeArgs, resumeDetectionMissed, resumeMissedText, resumeWindowSignal, rolloutApprovalsReviewer, rolloutResumedAt, threadCreatedMs } from '../src/mcp/codex-session.ts';
@@ -131,17 +132,17 @@ describe("Codex's board MCP server entry (astra's project review, F7)", () => {
     const write = (lines: string[]) => writeFileSync(join(home, 'config.toml'), lines.join('\n'));
     const board = (args = [cli, 'mcp'], ...more: string[]) => ['[mcp_servers.other]', 'command = "x"', '', '[mcp_servers.board]', 'command = "node"', `args = ${JSON.stringify(args)}`, ...more];
     const envTable = ['', '[mcp_servers.board.env]', 'BOARD_HARNESS = "codex"', '', '[windows]', 'sandbox = "x"'];
-    expect(codexBoardProblem(env)).toBe('Codex has no board MCP server');
+    expect(codexBoardStatus(undefined, env).problem).toBe('Codex has no board MCP server');
     write([...board(), ...envTable]);
-    expect(codexBoardProblem(env)).toBeNull();
+    expect(codexBoardStatus(undefined, env).problem).toBeNull();
     write(board(undefined, 'env = { BOARD_HARNESS = "codex" }'));
-    expect(codexBoardProblem(env)).toBeNull();
+    expect(codexBoardStatus(undefined, env).problem).toBeNull();
     // A path with a `]` in it (deepseek's review of 5d7e719..867968d, nit).
     const bracketed = join(home, 'b]oard', 'src', 'cli', 'index.ts').replace(/\\/g, '/');
     mkdirSync(dirname(bracketed), { recursive: true });
     writeFileSync(bracketed, '');
     write([...board([bracketed, 'mcp']), ...envTable]);
-    expect(codexBoardProblem(env)).toBeNull();
+    expect(codexBoardStatus(undefined, env).problem).toBeNull();
     // Comments between the list's strings, quotes in them included (deepseek's verification of 26bdaed).
     write([
       '[mcp_servers.board]',
@@ -151,28 +152,28 @@ describe("Codex's board MCP server entry (astra's project review, F7)", () => {
       ']',
       ...envTable,
     ]);
-    expect(codexBoardProblem(env)).toBeNull();
+    expect(codexBoardStatus(undefined, env).problem).toBeNull();
     // A comment after the header, and the dotted key form (sonnet's review of 031b369, 5).
     write(board(undefined, 'env.BOARD_HARNESS = "codex"').map((l) => (l === '[mcp_servers.board]' ? '[mcp_servers.board] # the board' : l)));
-    expect(codexBoardProblem(env)).toBeNull();
+    expect(codexBoardStatus(undefined, env).problem).toBeNull();
     write([...board(undefined, 'enabled = false'), ...envTable]);
-    expect(codexBoardProblem(env)).toBe("Codex's board MCP server is disabled");
+    expect(codexBoardStatus(undefined, env).problem).toBe("Codex's board MCP server is disabled");
     write(board());
-    expect(codexBoardProblem(env)).toBe("Codex's board MCP server doesn't set BOARD_HARNESS=codex");
+    expect(codexBoardStatus(undefined, env).problem).toBe("Codex's board MCP server doesn't set BOARD_HARNESS=codex");
     // Node running the CLI's mcp command (argon's review of 22a591f..ecb12ce, R3).
     write([...board([cli, 'hook']), ...envTable]);
-    expect(codexBoardProblem(env)).toBe("Codex's board MCP server doesn't run the board CLI's mcp command");
+    expect(codexBoardStatus(undefined, env).problem).toBe("Codex's board MCP server doesn't run the board CLI's mcp command");
     // Only as Node's script: an --eval before it runs something else (sol's catch-up review).
     write([...board(['--eval', "console.log('noop')", cli, 'mcp']), ...envTable]);
-    expect(codexBoardProblem(env)).toBe("Codex's board MCP server doesn't run the board CLI's mcp command");
+    expect(codexBoardStatus(undefined, env).problem).toBe("Codex's board MCP server doesn't run the board CLI's mcp command");
     write([...board(), ...envTable].map((l) => (l === 'command = "node"' ? 'command = "python"' : l)));
-    expect(codexBoardProblem(env)).toBe("Codex's board MCP server doesn't run node");
+    expect(codexBoardStatus(undefined, env).problem).toBe("Codex's board MCP server doesn't run node");
     const node = join(home, 'gone-node', 'node.exe').replace(/\\/g, '/');
     write([...board(), ...envTable].map((l) => (l === 'command = "node"' ? `command = ${JSON.stringify(node)}` : l)));
-    expect(codexBoardProblem(env)).toBe(`Codex's board MCP server runs ${node}, which doesn't exist`);
+    expect(codexBoardStatus(undefined, env).problem).toBe(`Codex's board MCP server runs ${node}, which doesn't exist`);
     const moved = join(home, 'moved', 'src', 'cli', 'index.ts').replace(/\\/g, '/');
     write([...board([moved, 'mcp']), ...envTable]);
-    expect(codexBoardProblem(env)).toBe(`Codex's board MCP server runs ${moved}, which doesn't exist`);
+    expect(codexBoardStatus(undefined, env).problem).toBe(`Codex's board MCP server runs ${moved}, which doesn't exist`);
   });
 
   it('flags a BOARD_ROOM_DIR in it: the entry runs in every folder, so it would send every Codex session to one board', () => {
@@ -183,52 +184,50 @@ describe("Codex's board MCP server entry (astra's project review, F7)", () => {
     const env = { CODEX_HOME: home } as NodeJS.ProcessEnv;
     const config = join(home, 'config.toml');
     const head = ['[mcp_servers.board]', 'command = "node"', `args = ${JSON.stringify([cli, 'mcp'])}`];
-    const pinned = /^Codex's board MCP server sets BOARD_ROOM_DIR, which sends every Codex session to that one board, whatever folder it's in \(remove it from .*config\.toml\)$/;
+    const pinned = /^Codex's board MCP server sets BOARD_ROOM_DIR, which pins the server to one board, whatever folder it's in \(remove it from .*config\.toml\)$/;
     // As a table (how it was found live), inline, and dotted.
     writeFileSync(config, [...head, '', '[mcp_servers.board.env]', 'BOARD_HARNESS = "codex"', 'BOARD_ROOM_DIR = "F:/code/repo"'].join('\n'));
-    expect(codexBoardProblem(env)).toMatch(pinned);
+    expect(codexBoardStatus(undefined, env).problem).toMatch(pinned);
     writeFileSync(config, [...head, 'env = { BOARD_HARNESS = "codex", BOARD_ROOM_DIR = "F:/code/repo" }'].join('\n'));
-    expect(codexBoardProblem(env)).toMatch(pinned);
+    expect(codexBoardStatus(undefined, env).problem).toMatch(pinned);
     writeFileSync(config, [...head, 'env.BOARD_HARNESS = "codex"', 'env.BOARD_ROOM_DIR = "F:/code/repo"'].join('\n'));
-    expect(codexBoardProblem(env)).toMatch(pinned);
+    expect(codexBoardStatus(undefined, env).problem).toMatch(pinned);
     // Quoted keys are the same keys (sol's review of 0f16ac3, R1).
     writeFileSync(config, [...head, 'env = { BOARD_HARNESS = "codex", "BOARD_ROOM_DIR" = "F:/code/repo" }'].join('\n'));
-    expect(codexBoardProblem(env)).toMatch(pinned);
+    expect(codexBoardStatus(undefined, env).problem).toMatch(pinned);
     writeFileSync(config, [...head, '', '[mcp_servers.board.env]', "'BOARD_HARNESS' = 'codex'", '"BOARD_ROOM_DIR" = "F:/code/repo"'].join('\n'));
-    expect(codexBoardProblem(env)).toMatch(pinned);
+    expect(codexBoardStatus(undefined, env).problem).toMatch(pinned);
     writeFileSync(config, [...head, 'env."BOARD_HARNESS" = "codex"', 'env . "BOARD_ROOM_DIR" = "F:/code/repo"'].join('\n'));
-    expect(codexBoardProblem(env)).toMatch(pinned);
+    expect(codexBoardStatus(undefined, env).problem).toMatch(pinned);
     // Its name inside another key's value is no key (R2), inline or in the table.
     writeFileSync(config, [...head, 'env = { BOARD_HARNESS = "codex", COMMENT = "Do not set BOARD_ROOM_DIR=x", NOTE = "a, b = }" }'].join('\n'));
-    expect(codexBoardProblem(env)).toBeNull();
+    expect(codexBoardStatus(undefined, env).problem).toBeNull();
     writeFileSync(config, [...head, '', '[mcp_servers.board.env]', 'BOARD_HARNESS = "codex"', 'COMMENT = "BOARD_ROOM_DIR = x"'].join('\n'));
-    expect(codexBoardProblem(env)).toBeNull();
+    expect(codexBoardStatus(undefined, env).problem).toBeNull();
     // The table quoted or spaced is the same table (deepseek's review of a81bdbb..dda76ff, F1): found, pin and all.
     const quotedHead = ['[mcp_servers."board"]', 'command = "node"', `args = ${JSON.stringify([cli, 'mcp'])}`];
     writeFileSync(config, [...quotedHead, '', '[mcp_servers."board".env]', 'BOARD_HARNESS = "codex"', 'BOARD_ROOM_DIR = "F:/code/repo"'].join('\n'));
-    expect(codexHasBoard(env)).toBe(true);
-    expect(codexBoardProblem(env)).toMatch(pinned);
+    expect(codexBoardStatus(undefined, env).problem).toMatch(pinned);
     writeFileSync(config, ['[ mcp_servers . board ] # spaced', 'command = "node"', `args = [ # the CLI, then its command`, `  ${JSON.stringify(cli)},`, '  "mcp",', ']', "env = { 'BOARD_HARNESS' = 'codex' }"].join('\n'));
-    expect(codexHasBoard(env)).toBe(true);
-    expect(codexBoardProblem(env)).toBeNull();
+    expect(codexBoardStatus(undefined, env).problem).toBeNull();
     // A quoted key with a dot in it is one key, not a path (sol's review of a0f7e9b): Codex ignores these.
     writeFileSync(config, [...quotedHead, '"env.BOARD_HARNESS" = "codex"'].join('\n'));
-    expect(codexBoardProblem(env)).toBe("Codex's board MCP server doesn't set BOARD_HARNESS=codex");
+    expect(codexBoardStatus(undefined, env).problem).toBe("Codex's board MCP server doesn't set BOARD_HARNESS=codex");
     writeFileSync(config, [...quotedHead, 'env = { BOARD_HARNESS = "codex" }', '"env.BOARD_ROOM_DIR" = "F:/code/repo"', '"args.0" = "x"'].join('\n'));
-    expect(codexBoardProblem(env)).toBeNull();
+    expect(codexBoardStatus(undefined, env).problem).toBeNull();
     // Written as dotted keys under [mcp_servers], with no header of its own.
     writeFileSync(config, ['[mcp_servers]', 'board.command = "node"', `board.args = ${JSON.stringify([cli, 'mcp'])}`, 'board.env = { BOARD_HARNESS = "codex" }'].join('\n'));
-    expect(codexBoardProblem(env)).toBeNull();
+    expect(codexBoardStatus(undefined, env).problem).toBeNull();
     // Triple-quoted strings, one spanning lines among them (sol's verification of c483648, R3).
     writeFileSync(config, [...head, '', '[mcp_servers.board.env]', 'BOARD_HARNESS = "codex"', "CONTEXT = '''", 'BOARD_ROOM_DIR = "example documentation"', "'''"].join('\n'));
-    expect(codexBoardProblem(env)).toBeNull();
+    expect(codexBoardStatus(undefined, env).problem).toBeNull();
     writeFileSync(config, [...head, `env = { BOARD_HARNESS = "codex", NOTE = '''ordinary text''', BOARD_ROOM_DIR = "F:/code/elsewhere" }`].join('\n'));
-    expect(codexBoardProblem(env)).toMatch(pinned);
+    expect(codexBoardStatus(undefined, env).problem).toMatch(pinned);
     writeFileSync(config, [...head, 'env = { BOARD_HARNESS = "codex", NOTE = """a "quoted" \\""" word""", BOARD_ROOM_DIR = "x" }'].join('\n'));
-    expect(codexBoardProblem(env)).toMatch(pinned);
+    expect(codexBoardStatus(undefined, env).problem).toMatch(pinned);
     // Another server's, or another table's, is none of its business.
     writeFileSync(config, [...head, 'env = { BOARD_HARNESS = "codex" }', '', '[mcp_servers.other.env]', 'BOARD_ROOM_DIR = "x"'].join('\n'));
-    expect(codexBoardProblem(env)).toBeNull();
+    expect(codexBoardStatus(undefined, env).problem).toBeNull();
   });
 });
 
@@ -1245,7 +1244,7 @@ describe('waker', () => {
 });
 
 describe('board init --codex', () => {
-  it('merges the board hooks into .codex/hooks.json and returns the MCP command', () => {
+  it('merges the hooks and installs a project MCP server', () => {
     const root = tempDir();
     mkdirSync(join(root, '.codex'));
     writeFileSync(join(root, '.codex', 'hooks.json'), JSON.stringify({ description: 'mine', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }));
@@ -1257,8 +1256,71 @@ describe('board init --codex', () => {
     const stopCmds = file.hooks.Stop.flatMap((g: any) => g.hooks.map((h: any) => h.command));
     expect(stopCmds).toHaveLength(2);
     expect(stopCmds[1]).toMatch(/index\.ts" hook codex stop$/);
-    // Node by name, or by path where that's safe in a shell (macOS, Linux).
-    expect(r.mcpCommand).toMatch(/^codex mcp add board --env BOARD_HARNESS=codex -- (\S*\/)?node ".*index\.ts" mcp$/);
+    expect(r.files).toContain(join(root, '.codex', 'config.toml'));
+    const config = readFileSync(join(root, '.codex', 'config.toml'), 'utf8');
+    expect(config.match(/enabled = true/g)).toHaveLength(1);
+    expect(config.match(/required = true/g)).toHaveLength(1);
+  });
+
+  it('uses the matching global command but enables only this project, including with a cached catalog', () => {
+    const root = tempDir();
+    const home = tempDir();
+    const cli = cliCommand(CLI_ENTRY);
+    const global = ['[mcp_servers.board]', 'enabled = false', 'startup_readiness = "catalog"',
+      'command = ' + JSON.stringify(cli.node), 'args = ' + JSON.stringify([...cli.args, 'mcp']),
+      'env.BOARD_HARNESS = "codex"', 'env.BOARD_AGENT = "custom"'].join('\n');
+    const userPath = join(home, 'config.toml');
+    writeFileSync(userPath, global);
+    vi.stubEnv('CODEX_HOME', home);
+    try {
+      installCodex(root, CLI_ENTRY);
+      const local = readFileSync(join(root, '.codex', 'config.toml'), 'utf8');
+      expect(local).toBe('[mcp_servers.board]\nenabled = true\nrequired = true\nstartup_readiness = "connection"\n');
+      expect(codexBoardStatus(root)).toEqual({ problem: null, eager: true });
+      expect(codexBoardStatus(tempDir()).problem).toMatch(/disabled/);
+      expect(readFileSync(userPath, 'utf8')).toBe(global);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    '[mcp_servers."board"] # preserve\nenabled = false # local\nrequired = false\n[mcp_servers.board.env]\nBOARD_AGENT = "reviewer"',
+    '[mcp_servers]\nboard.enabled = false\nboard.env = { BOARD_AGENT = "reviewer" }',
+    'mcp_servers = { board = { enabled = false, env = { BOARD_AGENT = "reviewer" } } }',
+    '[mcp_servers.board]\ncommand = "node"\nargs = ["old", "mcp"]\nenv.BOARD_AGENT = "reviewer"',
+  ])('updates existing project settings without changing other servers or comments (%s)', (initial) => {
+    const root = tempDir();
+    const file = join(root, '.codex', 'config.toml');
+    const tail = '\r\n[mcp_servers.other]\r\ncommand = "keep-me" # mine\r\n';
+    mkdirSync(dirname(file));
+    writeFileSync(file, initial.replaceAll('\n', '\r\n') + tail);
+    vi.stubEnv('CODEX_HOME', tempDir());
+    try {
+      installCodex(root, CLI_ENTRY);
+      const updated = readFileSync(file, 'utf8');
+      expect(updated.endsWith(tail)).toBe(true);
+      expect(updated).not.toMatch(/(?<!\r)\n/);
+      if (initial.includes('# local')) expect(updated).toContain('enabled = true # local');
+      expect(tomlPairs(updated)).toContainEqual([['mcp_servers', 'board', 'env', 'BOARD_AGENT'], 'reviewer']);
+      expect(codexBoardStatus(root)).toEqual({ problem: null, eager: true });
+      installCodex(root, CLI_ENTRY);
+      expect(readFileSync(file, 'utf8')).toBe(updated);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('leaves broken or conflicting config alone and does not install partial hooks', () => {
+    const root = tempDir();
+    const path = join(root, '.codex', 'config.toml');
+    mkdirSync(dirname(path));
+    for (const input of ['[broken', '[mcp_servers.board]\nurl = "https://example.test"']) {
+      writeFileSync(path, input);
+      expect(() => installCodex(root, CLI_ENTRY)).toThrow();
+      expect(readFileSync(path, 'utf8')).toBe(input);
+      expect(existsSync(join(root, '.codex', 'hooks.json'))).toBe(false);
+    }
   });
 });
 

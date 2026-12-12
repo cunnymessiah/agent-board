@@ -9,8 +9,9 @@ Usage:
   board init [--claude] [--codex] [--opencode] [--dsh] [--pi] [--agy] [--here | --all]
                                           Create the board for this repo; --claude writes
                                           .mcp.json and Claude Code hooks, --codex writes
-                                          .codex/hooks.json, --opencode adds the board MCP
-                                          server to opencode.json, --dsh loads the board
+                                          .codex/hooks.json and .codex/config.toml,
+                                          --opencode adds Board to opencode.json,
+                                          --dsh loads the board
                                           plugin into DeepSeek Harness (~/.dsh/cordis.patch.yml),
                                           --pi loads the board extension into Pi
                                           (~/.pi/agent/settings.json), --agy adds the board

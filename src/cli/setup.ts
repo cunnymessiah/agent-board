@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BoardError, type Room, checkoutOf, excludeFromGit, excludeSetupFiles } from '../core/index.ts';
+import { readToml, setTomlValue } from './toml.ts';
 
 /** The etiquette skill shipped with the package (works from src/ and dist/). */
 const SKILL_SOURCE = fileURLToPath(new URL('../../skill/SKILL.md', import.meta.url));
@@ -272,14 +273,10 @@ function mergeHooks(existing: Record<string, unknown>, ours: Record<string, Hook
   return out;
 }
 
-/**
- * Writes the Codex hooks into `<root>/.codex/hooks.json`, preserving unrelated
- * entries. Codex runs project hooks only after the user trusts them with /hooks.
- * Returns the `codex mcp add` command for the MCP server, which lives in the
- * user's Codex config rather than the repo.
- */
-export function installCodex(root: string, entry?: string, gitCommonDir: string | null = null, record?: string): { files: string[]; mcpCommand: string } {
+/** Install the Board launcher and hooks for this trusted worktree only. */
+export function installCodex(root: string, entry?: string, gitCommonDir: string | null = null, record?: string): { files: string[] } {
   const cli = cliCommand(entry);
+  const config = projectCodexConfig(root, cli);
   const path = join(root, '.codex', 'hooks.json');
   const created = !existsSync(path);
   const file = readJson(path);
@@ -290,11 +287,12 @@ export function installCodex(root: string, entry?: string, gitCommonDir: string 
   // out of git; one that existed may hold the team's hooks, so leave it
   // (deepseek's project review, smaller items).
   if (created) excludeFromGit(gitCommonDir, '/.codex/hooks.json');
+  if (config.changed) writeAtomic(config.path, config.text);
+  if (config.created) excludeFromGit(gitCommonDir, '/.codex/config.toml');
   recordHooks(record, path, ours);
   const skill = installSkill(join(root, '.agents', 'skills'));
   upsertBlock(join(root, 'AGENTS.md'));
-  const mcpCommand = `codex mcp add board --env BOARD_HARNESS=codex -- ${cli.shell} mcp`;
-  return { files: [path, skill, join(root, 'AGENTS.md')], mcpCommand };
+  return { files: [path, config.path, skill, join(root, 'AGENTS.md')] };
 }
 
 /**
@@ -853,6 +851,12 @@ export function staleSetup(room: Room, tree: string, entry: string = CLI_ENTRY, 
   const codexPath = join('.codex', 'hooks.json');
   const codex = hookDiff(join(tree, codexPath), codexHooks(cli));
   if (codex.events.length && codex.installed) items.push({ what: `the hooks for ${codex.events.join(', ')} in ${codexPath.replace(/\\/g, '/')}`, init: ['codex'] });
+  if (codex.installed) {
+    const entry = codexEntry(text(join(tree, '.codex', 'config.toml')) ?? '');
+    if (entry.get(entryKey('enabled')) !== 'true' || !needsConnection(entry)) {
+      items.push({ what: 'the board MCP startup settings in .codex/config.toml', init: ['codex'] });
+    }
+  }
   const ocFile = ['opencode.json', 'opencode.jsonc'].find((f) => existsSync(join(tree, f)));
   const ocEntry = ocFile ? object(join(tree, ocFile)).mcp?.servers?.board : undefined;
   // An OpenCode config board init won't rewrite (its comments) stops `init --opencode`
@@ -913,63 +917,100 @@ export function initFor(items: StaleItem[]): HarnessName[] {
   return [...pick];
 }
 
-/** Whether the user's Codex config turns lazy MCP startup off (`[features] mcp_lazy_stdio_startup = false`). */
-export function codexLazyMcpOff(env: NodeJS.ProcessEnv = process.env): boolean {
-  try {
-    const config = readFileSync(join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml'), 'utf8');
-    return tomlPairs(config).some(([path, value]) => path.join('.') === 'features.mcp_lazy_stdio_startup' && value === 'false');
-  } catch {
-    return false;
-  }
-}
-
-/** Whether Codex already has the board MCP server (it lives in the user's Codex config, not the repo). */
-export function codexHasBoard(env: NodeJS.ProcessEnv = process.env): boolean {
-  try {
-    return codexEntry(readFileSync(join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml'), 'utf8')) !== null;
-  } catch {
-    return false;
-  }
-}
-
-/** A key path below an entry, exactly: no two paths share one. */
+const codexConfigPath = (env: NodeJS.ProcessEnv) => join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml');
+const boardPath = ['mcp_servers', 'board'];
 const entryKey = (...path: string[]) => JSON.stringify(path);
+const roomKey = entryKey('env', 'BOARD_ROOM_DIR');
 
-/**
- * The board's entry in Codex's config as TOML reads it, by each key's path
- * below mcp_servers.board (see entryKey: `"env.X"` quoted is one key, not env's
- * X; sol's review of a0f7e9b), or null without one. However TOML spells the table: indented, a comment after
- * it, quoted or spaced names (`[mcp_servers."board"]`; deepseek's review of
- * a81bdbb..dda76ff, F1), dotted keys or inline tables.
- */
-function codexEntry(config: string): Map<string, string> | null {
-  const { pairs, tables } = readToml(config);
-  const mine = (path: string[]) => path[0] === 'mcp_servers' && path[1] === 'board';
+function codexEntry(text: string): Map<string, string> {
   const entry = new Map<string, string>();
-  for (const [path, value] of pairs) if (mine(path) && path.length > 2) entry.set(entryKey(...path.slice(2)), value);
-  return entry.size || tables.some(mine) ? entry : null;
+  const doc = readToml(text);
+  for (const [path, value] of doc.pairs) {
+    if (path[0] === 'mcp_servers' && path[1] === 'board') entry.set(entryKey(...path.slice(2)), value);
+  }
+  // Arrays replace the inherited array, including when the project supplies [].
+  if (doc.values.has(entryKey(...boardPath, 'args'))) entry.set(entryKey('args'), 'present');
+  return entry;
 }
 
-/**
- * What is wrong with the board MCP server in Codex's config, or null: one that
- * is there but can't run (disabled, its board CLI moved, not told it's Codex)
- * would hide the command to add it again (astra's project review, F7). Reads only
- * the keys `codex mcp add` writes.
- */
-export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string | null {
-  const path = join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml');
-  let text: string;
-  try {
-    text = readFileSync(path, 'utf8');
-  } catch {
-    return 'Codex has no board MCP server';
+function readConfig(path: string): string {
+  return existsSync(path) ? readFileSync(path, 'utf8') : '';
+}
+
+function mergedBoard(global: Map<string, string>, local: Map<string, string>) {
+  const merged = new Map(global);
+  if (local.has(entryKey('args'))) {
+    merged.delete(entryKey('args', '0'));
+    merged.delete(entryKey('args', '1'));
   }
-  // Read as TOML: comments, strings holding `]` or `#`, and any spelling of the
-  // table are what Codex reads too (deepseek's reviews; its review of a81bdbb..dda76ff, F1).
-  const entry = codexEntry(text);
-  if (!entry) return 'Codex has no board MCP server';
+  for (const [key, value] of local) merged.set(key, value);
+  return merged;
+}
+
+function needsConnection(entry: Map<string, string>): boolean {
+  return entry.get(entryKey('required')) === 'true' && entry.get(entryKey('startup_readiness')) !== 'catalog';
+}
+
+/** Preserve the user's global defaults and unrelated project settings. */
+function projectCodexConfig(root: string, cli: ReturnType<typeof cliCommand>) {
+  const path = join(root, '.codex', 'config.toml');
+  const homePath = codexConfigPath(process.env);
+  const created = !existsSync(path);
+  if (resolve(path) === resolve(homePath) || danglingTarget(path) || danglingTarget(dirname(path))) {
+    throw new BoardError(`Refusing to edit a shared or linked Codex config at ${path}.`);
+  }
+  const original = readConfig(path);
+  const local = codexEntry(original);
+  const entry = mergedBoard(codexEntry(readConfig(homePath)), local);
+  if (entry.has(entryKey('url'))) throw new BoardError('An HTTP server already uses mcp_servers.board. Rename it before setting up Agent Board.');
+  if (entry.has(roomKey)) {
+    throw new BoardError(`Remove BOARD_ROOM_DIR from ${local.has(roomKey) ? path : homePath} so the hooks and MCP server use the same room.`);
+  }
+
+  const nl = original.includes('\r\n') ? '\r\n' : '\n';
+  let text = original;
+  const doc = readToml(original);
+  if (!local.size && !doc.values.has(entryKey('mcp_servers')) && !doc.values.has(entryKey(...boardPath)) &&
+      !doc.headers.has(entryKey(...boardPath))) {
+    text += (text && !text.endsWith('\n') ? nl : '') + (text ? nl : '') + '[mcp_servers.board]' + nl;
+  }
+  const set = (key: string[], value: string | boolean | string[]) => {
+    try {
+      text = setTomlValue(text, [...boardPath, ...key], JSON.stringify(value));
+    } catch {
+      throw new BoardError(`Cannot safely update ${path}. Check the TOML and the mcp_servers.board table.`);
+    }
+  };
+
+  // A matching global launcher (even if disabled there) only needs a small project override.
+  if (entry.get(entryKey('env', 'BOARD_HARNESS')) !== 'codex') set(['env', 'BOARD_HARNESS'], 'codex');
+  if (entry.get(entryKey('args', '0')) !== cli.args[0] || entry.get(entryKey('args', '1')) !== 'mcp') set(['args'], [...cli.args, 'mcp']);
+  if (entry.get(entryKey('command')) !== cli.node) set(['command'], cli.node);
+  if (entry.get(entryKey('startup_readiness')) === 'catalog') set(['startup_readiness'], 'connection');
+  set(['required'], true);
+  set(['enabled'], true);
+  return { path, text, created, changed: original !== text };
+}
+
+/** Evaluate the worktree override together with its inherited launcher and environment. */
+export function codexBoardStatus(root?: string, env: NodeJS.ProcessEnv = process.env) {
+  const globalPath = codexConfigPath(env);
+  const localPath = root && join(root, '.codex', 'config.toml');
+  try {
+    const local = codexEntry(localPath ? readConfig(localPath) : '');
+    const entry = mergedBoard(codexEntry(readConfig(globalPath)), local);
+    const problem = boardProblem(entry, localPath && local.has(roomKey) ? localPath : globalPath);
+    return { problem, eager: needsConnection(entry) };
+  } catch {
+    return { problem: 'Cannot read the Codex configuration', eager: false };
+  }
+}
+
+function boardProblem(entry: Map<string, string>, path: string): string | null {
+  if (!entry.size) return 'Codex has no board MCP server';
+  if (entry.has(entryKey('url'))) return 'Codex has an HTTP server named board';
   if (entry.get(entryKey('enabled')) === 'false') return "Codex's board MCP server is disabled";
-  // Node running the board CLI's `mcp` command, as `codex mcp add` writes it (argon's review of 22a591f..ecb12ce, R3).
+  // Check the inherited launcher too, since init can reuse the user's command.
   const command = entry.get(entryKey('command'));
   if (!isNode(command)) return "Codex's board MCP server doesn't run node";
   if (/[\\/]/.test(command!) && !existsSync(command!)) return `Codex's board MCP server runs ${command}, which doesn't exist`;
@@ -979,96 +1020,11 @@ export function codexBoardProblem(env: NodeJS.ProcessEnv = process.env): string 
   if (!cli || !/[\\/]cli[\\/]index\.(?:ts|js)$/i.test(cli) || sub !== 'mcp') return "Codex's board MCP server doesn't run the board CLI's mcp command";
   if (!existsSync(cli)) return `Codex's board MCP server runs ${cli}, which doesn't exist`;
   if (entry.get(entryKey('env', 'BOARD_HARNESS')) !== 'codex') return "Codex's board MCP server doesn't set BOARD_HARNESS=codex";
-  // This one entry runs in every folder Codex opens: a BOARD_ROOM_DIR in it sends
-  // every Codex session to that board, while its hooks use the folder's own.
+  // Hooks resolve the room from the folder. A pinned server can send messages elsewhere.
   if (entry.has(entryKey('env', 'BOARD_ROOM_DIR'))) {
-    return `Codex's board MCP server sets BOARD_ROOM_DIR, which sends every Codex session to that one board, whatever folder it's in (remove it from ${path})`;
+    return `Codex's board MCP server sets BOARD_ROOM_DIR, which pins the server to one board, whatever folder it's in (remove it from ${path})`;
   }
   return null;
-}
-
-/**
- * Every key-value pair in a TOML document with a string or plain value, by its
- * full key path (table, dotted key, inline tables). Read token by token, so text
- * inside a string, one spanning lines included, is never taken for a key or a
- * table. Enough of TOML to read a config, not a validator: a line it can't read
- * is skipped.
- */
-export function tomlPairs(text: string): [string[], string][] {
-  return readToml(text).pairs;
-}
-
-/** tomlPairs, and the tables the document's headers name. Array items are pairs under their index. */
-function readToml(text: string): { pairs: [string[], string][]; tables: string[][] } {
-  const out: [string[], string][] = [];
-  const tables: string[][] = [];
-  const at = (re: RegExp, i: number) => {
-    re.lastIndex = i;
-    return re.exec(text);
-  };
-  const SPACE = /(?:\s|#[^\n]*)*/y;
-  const KEY = /[ \t]*(?:"((?:[^"\\\n]|\\.)*)"|'([^'\n]*)'|([A-Za-z0-9_-]+))[ \t]*/y;
-  const STRING = /"""((?:[^\\]|\\[\s\S])*?)"""(?!")|'''([\s\S]*?)'''(?!')|"((?:[^"\\\n]|\\.)*)"|'([^'\n]*)'/y;
-  const BARE = /[^\s,\]}#]*/y;
-  const skip = (i: number) => i + at(SPACE, i)![0].length;
-  const keyPath = (i: number): [string[], number] | null => {
-    const path: string[] = [];
-    for (;;) {
-      const m = at(KEY, i);
-      if (!m) return null;
-      path.push(m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : (m[2] ?? m[3]));
-      i += m[0].length;
-      if (text[i] !== '.') return [path, i];
-      i++;
-    }
-  };
-  // The value at i, recorded under `path` (an array's items under their index); returns where it ends.
-  const value = (i: number, path: string[]): number => {
-    const s = at(STRING, i);
-    if (s) {
-      const basic = s[1] ?? s[3];
-      out.push([path, basic !== undefined ? basic.replace(/\\(.)/g, '$1') : (s[2] ?? s[4])]);
-      return i + s[0].length;
-    }
-    const open = text[i];
-    if (open === '{' || open === '[') {
-      const close = open === '{' ? '}' : ']';
-      let item = 0;
-      i = skip(i + 1);
-      while (i < text.length && text[i] !== close) {
-        let next: number;
-        if (open === '{') {
-          const k = keyPath(i);
-          if (!k || text[k[1]] !== '=') return text.length;
-          next = value(skip(k[1] + 1), [...path, ...k[0]]);
-        } else next = value(i, [...path, String(item++)]);
-        if (next === i) return text.length;
-        i = skip(next);
-        if (text[i] === ',') i = skip(i + 1);
-      }
-      return i + 1;
-    }
-    const bare = at(BARE, i)![0];
-    out.push([path, bare]);
-    return i + bare.length;
-  };
-  let table: string[] = [];
-  for (let i = skip(0); i < text.length; i = skip(i)) {
-    const header = text.startsWith('[[', i) ? 2 : text[i] === '[' ? 1 : 0;
-    const k = keyPath(i + header);
-    if (k && header && text.startsWith(']'.repeat(header), k[1])) {
-      table = k[0];
-      tables.push(table);
-      i = k[1] + header;
-    } else if (k && !header && text[k[1]] === '=') {
-      i = value(skip(k[1] + 1), [...table, ...k[0]]);
-    } else {
-      const eol = text.indexOf('\n', i);
-      if (eol < 0) break;
-      i = eol + 1;
-    }
-  }
-  return { pairs: out, tables };
 }
 
 /**
@@ -1088,19 +1044,8 @@ export function initHarnesses(room: Room, which: readonly HarnessName[], dest: s
   if (which.includes('codex')) {
     const r = installCodex(dest, entry, room.gitCommonDir, hookRecord(room));
     for (const f of r.files) lines.push(`Wrote ${f}`);
-    const problem = codexBoardProblem();
-    if (problem && !codexHasBoard()) lines.push(`Codex: add the board MCP server once (it's per user, not per repo):\n  ${r.mcpCommand}`);
-    else if (problem) {
-      // Other settings it had go with the removal: say so (sonnet's review of 031b369, 5).
-      // Not BOARD_ROOM_DIR, which would pin every folder's Codex to one board.
-      lines.push(`Codex: ${problem}; replace it (it's per user, not per repo; add back any other --env it had, but not BOARD_ROOM_DIR):\n  codex mcp remove board\n  ${r.mcpCommand}`);
-    }
     lines.push('Codex: restart it in this repo and trust the board hooks once with /hooks.');
-    // Codex 0.172 starts MCP servers at their first tool call, so a resume isn't noticed
-    // until the first prompt (the user, live, Nov 26): unless the config turns that off.
-    if (!codexLazyMcpOff()) {
-      lines.push('Codex 0.172+: run `codex features disable mcp_lazy_stdio_startup`, or a resumed session stays offline (and isn\'t woken) until its first prompt.');
-    }
+    lines.push('Codex loads .codex/config.toml in trusted projects. Board must connect at startup so it can receive mentions before the first prompt.');
   }
   if (which.includes('opencode')) {
     for (const f of installOpencode(dest, entry, room.gitCommonDir)) lines.push(`Wrote ${f}`);
