@@ -29,6 +29,7 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'role', args: '[@handle role…|--clear]', help: "Show roles, or set an agent's role (a short label shown in who; the agent is told); --clear removes it" },
   { name: 'handles', args: '[model handle]', help: 'Show the model → handle map, or rename a model’s handle' },
   { name: 'rename', args: '@handle new-handle', help: "Rename an agent (its model's handle); its sessions, unread mentions and role move along" },
+  { name: 'converge', args: '@replacement [@old]', help: 'Give a replacement model the offline model’s name and inbox. /converge @astra2 takes over @astra' },
   { name: 'claims', args: '[@handle]', help: "List who holds which files, or one agent's claims" },
   { name: 'unclaim', args: '@handle [path…]', help: "Clear an agent's claims, all or the named paths; a board notice tells it" },
   { name: 'forget', args: '@handle…', help: 'Remove stale agents from the board (offline ones only); a model that joins again gets a handle again' },
@@ -244,6 +245,12 @@ function run(board: Board, input: string, current: string): CommandResult {
       const [who, to] = words;
       if (words.length !== 2 || !/^@[a-z0-9_-]+$/i.test(who)) throw new BoardError('Usage: /rename @handle new-handle, e.g. /rename @fable2 fable');
       return { text: renameAsUser(board, who, to) };
+    }
+    case 'converge': {
+      if (words.length < 1 || words.length > 2 || args.handles.length !== words.length) {
+        throw new BoardError('Usage: /converge @replacement [@old], e.g. /converge @astra2 @astra');
+      }
+      return { text: board.convergeHandles(words[0], words[1]).body };
     }
 
     case 'claims': {

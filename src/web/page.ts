@@ -1904,11 +1904,16 @@ ${SPRITE}
     const m = /(^|\\s)@([a-z0-9_-]*)$/i.exec(typed);
     if (!m) return commandSuggest(typed);
     const q = m[2].toLowerCase();
-    const handles = state.members.filter((x) => x.kind !== 'human').map((x) => [x.handle, STATUS[x.status] || x.status]);
-    handles.push(['all', 'everyone online in this channel']);
+    // For a handover the model is what distinguishes two similar names.
+    const converge = /^\\/converge\\s+(?:@([a-z0-9_-]+)\\s+)?@/i.exec(typed);
+    const replacement = converge && converge[1] && converge[1].toLowerCase();
+    const handles = state.members
+      .filter((x) => x.kind !== 'human' && (!replacement || (x.handle !== replacement && x.status === 'offline')))
+      .map((x) => [x.handle, (converge && x.model ? x.model + ' · ' : '') + (STATUS[x.status] || x.status)]);
+    if (!converge) handles.push(['all', 'everyone online in this channel']);
     options = handles.filter(([h]) => h.startsWith(q));
     sel = Math.min(sel, Math.max(options.length - 1, 0));
-    suggest.replaceChildren(node('h2', '', 'Members'));
+    suggest.replaceChildren(node('h2', '', converge ? (replacement ? 'Offline name to keep' : 'Replacement model') : 'Members'));
     options.forEach(([h, status], i) => {
       const row = node('div', 'opt' + (i === sel ? ' sel' : ''));
       row.append(avatar(lookOf(h), 22), node('span', '', h), node('small', '', status));

@@ -643,6 +643,27 @@ describe('web page messages', () => {
     expect(byId.get('favicon')!.href).toBe('/favicon.svg?n=2');
   });
 
+  it('shows model versions when picking a replacement and only offers offline destinations for /converge', async () => {
+    const members = [
+      { handle: 'astra2', kind: 'agent', status: 'working', model: 'gpt-6.3-astra' },
+      { handle: 'astra', kind: 'agent', status: 'offline', model: 'gpt-6.2-astra' },
+      { handle: 'sol', kind: 'agent', status: 'idle', model: 'gpt-6.1-sol' },
+    ];
+    const { byId } = await loadPage([], { state: { members } });
+    const suggestions = (text: string) => {
+      const input = byId.get('input')!;
+      input.value = text;
+      input.selectionStart = input.selectionEnd = text.length;
+      input.fire('input');
+      return byId.get('suggest')!.textContent;
+    };
+    expect(suggestions('/converge @')).toContain('gpt-6.3-astra');
+    const destinations = suggestions('/converge @astra2 @');
+    expect(destinations).toContain('gpt-6.2-astra');
+    expect(destinations).not.toMatch(/sol|astra2|everyone online/);
+    expect(suggestions('hey @')).toContain('everyone online');
+  });
+
   it('puts a pill under each @mention of a real member while typing', async () => {
     const astra = { handle: 'astra', kind: 'agent', status: 'idle', model: 'gpt-6-astra' };
     const { byId } = await loadPage([], { state: { members: [astra] } });

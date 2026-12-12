@@ -40,6 +40,7 @@ Usage:
   board handles                           Show the model -> handle map
   board handles set <model> <handle>      Rename a model's handle
   board rename <handle> <new-handle>      Rename an agent by its handle (its model's handle)
+  board converge <replacement> [old]      Give the replacement an offline model's name and inbox
   board role [handle [role...|--clear]]   Show roles; set or clear an agent's role (a short
                                           label shown in board who; it tells the agent)
   board claims [handle]                   Who holds which files, or one agent's claims
@@ -277,6 +278,11 @@ export async function main(argv: string[]): Promise<number> {
       case 'rename': {
         if (rest.length !== 2) throw new BoardError('Usage: board rename <handle> <new-handle>');
         console.log(renameAsUser(open(), rest[0], rest[1]));
+        return 0;
+      }
+      case 'converge': {
+        if (rest.length < 1 || rest.length > 2) throw new BoardError('Usage: board converge <replacement> [old], e.g. board converge astra2 astra');
+        console.log(open().convergeHandles(rest[0], rest[1]).body);
         return 0;
       }
       case 'claims': {

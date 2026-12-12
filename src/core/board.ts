@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'nod
 import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BoardError } from './errors.ts';
-import { HANDLE_RE, HandleMap, RESERVED, normalizeModel, numberedHandle } from './handles.ts';
+import { HANDLE_RE, HandleMap, RESERVED, deriveHandle, normalizeModel, numberedHandle } from './handles.ts';
 import { parseMentions } from './mentions.ts';
 import { harnessName } from './profile.ts';
 import type { MessageRow } from './render.ts';
@@ -1717,29 +1717,108 @@ export class Board {
       this.syncRoster();
       if (!from || from === to) return { from, to };
       const live = this.liveSessions().filter((x) => x.handle === from);
-      this.db.prepare('UPDATE sessions SET handle = ? WHERE handle = ? AND model = ?').run(to, from, id);
-      if (!this.sessions().some((x) => x.handle === from)) {
-        this.moveInbox(from, to);
-        this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(from);
-        // A role belongs to the name, so it is renamed with it, with any offer to or from it.
-        for (const table of ['roles', 'role_offers']) {
-          this.db.prepare(`UPDATE OR IGNORE ${table} SET handle = ? WHERE handle = ?`).run(to, from);
-          this.db.prepare(`DELETE FROM ${table} WHERE handle = ?`).run(from);
-        }
-        this.db.prepare('UPDATE role_offers SET offered_by = ? WHERE offered_by = ?').run(to, from);
-        this.db.prepare('UPDATE roles SET set_by = ? WHERE set_by = ?').run(to, from); // who set a role, under its new name (sol's review of d4ff196, R1)
-        // Its past pings still count toward the loop and rate budgets: the budget
-        // queries take a deleted handle for an agent, and the rate limit follows
-        // the author's earlier names (sol's project review #1). Messages sent
-        // under `from` so far are `to`'s, even if another model takes `from` later
-        // (R2). With nothing sent since an earlier rename away, that one's owner keeps them.
-        this.db.prepare('UPDATE handle_history SET owner = ? WHERE owner = ?').run(to, from);
-        this.db
-          .prepare('INSERT OR IGNORE INTO handle_history (name, owner, until_id) SELECT ?, ?, COALESCE(MAX(id), 0) FROM messages')
-          .run(from, to);
-      }
+      this.moveModelSessions(id, from, to);
       if (live.length) this.system(`${from} is now ${to} (renamed in handles.json).`);
       return { from, to };
+    });
+  }
+
+  /** Shared by rename and converge. The caller owns the model map update. */
+  private moveModelSessions(id: string, from: string, to: string): void {
+    this.db.prepare('UPDATE sessions SET handle = ? WHERE handle = ? AND model = ?').run(to, from, id);
+    if (!this.sessions().some((x) => x.handle === from)) {
+      this.moveInbox(from, to);
+      this.db.prepare("DELETE FROM handles WHERE handle = ? AND kind = 'agent'").run(from);
+      // A role belongs to the name, so it is renamed with it, with any offer to or from it.
+      for (const table of ['roles', 'role_offers']) {
+        this.db.prepare(`UPDATE OR IGNORE ${table} SET handle = ? WHERE handle = ?`).run(to, from);
+        this.db.prepare(`DELETE FROM ${table} WHERE handle = ?`).run(from);
+      }
+      this.db.prepare('UPDATE role_offers SET offered_by = ? WHERE offered_by = ?').run(to, from);
+      this.db.prepare('UPDATE roles SET set_by = ? WHERE set_by = ?').run(to, from); // who set a role, under its new name (sol's review of d4ff196, R1)
+      // Its past pings still count toward the loop and rate budgets: the budget
+      // queries take a deleted handle for an agent, and the rate limit follows
+      // the author's earlier names (sol's project review #1). Messages sent
+      // under `from` so far are `to`'s, even if another model takes `from` later
+      // (R2). With nothing sent since an earlier rename away, that one's owner keeps them.
+      this.db.prepare('UPDATE handle_history SET owner = ? WHERE owner = ?').run(to, from);
+      this.db
+        .prepare('INSERT OR IGNORE INTO handle_history (name, owner, until_id) SELECT ?, ?, COALESCE(MAX(id), 0) FROM messages')
+        .run(from, to);
+    }
+  }
+
+  /**
+   * Give a replacement model an offline model's name. Unlike forget followed by
+   * rename, this keeps the destination inbox and membership throughout.
+   */
+  convergeHandles(source: string, destination?: string): MessageRow {
+    return this.tx(() => {
+      const map = this.handleMap.read();
+      const sessions = this.sessions();
+      const owner = (h: string) => {
+        const row = this.handle(h);
+        if (!row) throw new BoardError(`No member @${h}. Nothing was changed.`);
+        if (row.kind !== 'agent') throw new BoardError(`@${h} isn't an agent. Nothing was changed.`);
+        const models = Object.keys(map).filter((model) => map[model] === h);
+        if (sessions.some((s) => s.handle === h && s.pinned)) {
+          throw new BoardError(`@${h} is pinned with BOARD_AGENT. Change the override first. Nothing was changed.`);
+        }
+        if (models.length !== 1 || !HANDLE_RE.test(h) || RESERVED.has(h)) {
+          throw new BoardError(`@${h} must be the permanent handle of exactly one model. Check /handles. Nothing was changed.`);
+        }
+        const model = models[0];
+        if (row.model !== model || sessions.some((s) => s.handle === h && s.model !== model)) {
+          throw new BoardError(`@${h} has conflicting model identities. Nothing was changed.`);
+        }
+        return model;
+      };
+      const from = source.trim().replace(/^@/, '').toLowerCase();
+      const model = owner(from);
+      let to = destination?.trim().replace(/^@/, '').toLowerCase();
+      if (to === undefined) {
+        // Match the allocator's suffix on the model's own base. An intrinsic
+        // digit (o3), or a second session (astra-2), is not an upgrade suffix.
+        const base = deriveHandle(model);
+        const suffix = from.slice(base.length);
+        if (!from.startsWith(base) || !/^(?:[2-9]|[1-9]\d+)$/.test(suffix)) {
+          throw new BoardError(`Cannot infer the old handle for @${from}. Specify both handles, e.g. /converge @astra2 @astra.`);
+        }
+        to = base;
+      }
+      if (from === to) throw new BoardError('Choose two different model handles. Nothing was changed.');
+      const retired = owner(to);
+      const online = sessions.find((s) => (s.handle === to || s.model === retired) && this.isLive(s));
+      if (online) throw new BoardError(`@${online.handle} is online. End the old model's session first. Nothing was changed.`);
+
+      const a = this.role(from), b = this.role(to);
+      if (a && b && a.role !== b.role) {
+        throw new BoardError(`@${from} and @${to} have different roles. Clear one with /role @handle --clear first. Nothing was changed.`);
+      }
+      // An offer between the two names would become an offer to oneself.
+      this.db.prepare('DELETE FROM role_offers WHERE (handle = ? AND offered_by = ?) OR (handle = ? AND offered_by = ?)').run(from, to, to, from);
+      if (this.roleOffer(from) && this.roleOffer(to)) {
+        throw new BoardError(`@${from} and @${to} both have pending role offers. Resolve one first. Nothing was changed.`);
+      }
+      for (const s of sessions) if (s.handle === to) this.deleteSession(s.session_id);
+      this.db.prepare('UPDATE handles SET model = ? WHERE handle = ?').run(model, to);
+      // The old agent may have read a message before an edit mentioned its
+      // replacement. Keep the historical receipt, but let the unread delivery
+      // win the shared slot. A failed wake must not swallow a pending one either.
+      this.db.prepare(
+        `UPDATE deliveries AS d SET status = s.status, via = s.via, attempts = s.attempts, claim = s.claim, updated = s.updated
+         FROM deliveries AS s WHERE d.handle = ? AND s.handle = ? AND d.message_id = s.message_id
+           AND ((d.status = 'delivered' AND s.status <> 'delivered')
+             OR (d.status = 'failed' AND s.status IN ('pending', 'sent')))`,
+      ).run(to, from);
+      this.moveModelSessions(model, from, to);
+      const notice = this.system(`@${from} is now @${to}. ${model} takes over from ${retired}.`);
+      // A file write can't be rolled back by SQLite. Do it once, last, under
+      // the same write lock used by registration, forget and rename.
+      delete map[retired];
+      map[model] = to;
+      this.handleMap.write(map);
+      return notice;
     });
   }
 
@@ -2485,12 +2564,14 @@ export class Board {
     const undelivered = `EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.handle = $me
       AND d.status IN ('pending', 'sent', 'suppressed', 'failed'))`;
     // A message already shown (a mention read ahead of the backlog) isn't unread again once the cursor reaches it.
-    const afterCursor = 'm.id > COALESCE(k.last_read_id, 0) AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.message_id = m.id AND r.handle = $me)';
+    // A pending mention may have been written by the previous owner of our
+    // handle. Only exclude our own posts from the ordinary channel backlog.
+    const afterCursor = 'm.author != $me AND m.id > COALESCE(k.last_read_id, 0) AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.message_id = m.id AND r.handle = $me)';
     const member = `(m.channel = 'general' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel = m.channel AND cm.handle = $me))`;
     return `FROM messages m
       JOIN channels c ON c.name = m.channel
       LEFT JOIN cursors k ON k.handle = $me AND k.channel = m.channel
-      WHERE m.author != $me AND m.deleted = 0 AND (${channel ? afterCursor : `(c.archived = 0 AND ${member} AND ${afterCursor})`} OR ${undelivered})
+      WHERE m.deleted = 0 AND (${channel ? afterCursor : `(c.archived = 0 AND ${member} AND ${afterCursor})`} OR ${undelivered})
       ${channel ? 'AND m.channel = $channel' : ''}`;
   }
 
