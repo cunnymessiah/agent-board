@@ -307,6 +307,7 @@ export const PAGE = /* html */ `<!doctype html>
   .meta { display: flex; align-items: baseline; gap: 6px; line-height: 22px; flex-wrap: wrap; }
   .who { font-weight: 600; font-size: 16px; cursor: pointer; }
   .who:hover { text-decoration: underline; }
+  .who .admin-icon { display: inline-flex; margin-left: 5px; color: var(--me-bar); vertical-align: -2px; }
   .tag { font-size: 10px; font-weight: 600; line-height: 15px; padding: 0 5px; border-radius: 4px; background: var(--accent); color: #fff;
          text-transform: uppercase; letter-spacing: .02em; align-self: center; }
   .tag.sub { background: var(--faint); }
@@ -981,6 +982,34 @@ ${SPRITE}
     log.scrollTop = stick ? log.scrollHeight : top;
   }
 
+  const ADMIN_TITLE = 'Board admin. Can edit agent messages and boot or ban agents.';
+  function adminIcon() {
+    const badge = node('span', 'admin-icon');
+    badge.title = ADMIN_TITLE;
+    badge.setAttribute('role', 'img');
+    badge.setAttribute('aria-label', 'Board admin');
+    const icon = svgNode('svg', { viewBox: '0 0 16 16', width: 15, height: 15, 'aria-hidden': 'true' });
+    icon.append(
+      svgNode('path', { d: 'M8 1 14 3.3v4.1c0 3.5-2.6 6.2-6 7.6-3.4-1.4-6-4.1-6-7.6V3.3Z', fill: 'currentColor' }),
+      svgNode('path', { d: 'm5.1 7.7 2 2 3.9-4', fill: 'none', stroke: 'var(--bg)', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+    );
+    badge.append(icon);
+    return badge;
+  }
+
+  // Match the roster's live grants, including on messages already in view.
+  // Update the names in place so an open editor or expanded reply stays put.
+  let admins = new Set();
+  function updateAdmins() {
+    const next = new Set(state.members.filter((m) => m.kind === 'agent' && m.admin).map((m) => m.handle));
+    if (admins.size === next.size && [...next].every((h) => admins.has(h))) return;
+    for (const who of el('log').querySelectorAll('.who')) {
+      const h = who.dataset.author;
+      if (h && admins.has(h) !== next.has(h)) who.replaceChildren(h, ...(next.has(h) ? [adminIcon()] : []));
+    }
+    admins = next;
+  }
+
   function renderMessage(m, grouped) {
     const system = m.kind === 'system';
     const row = node('div', 'msg ' + (system ? 'system' : grouped ? 'cont' : 'head') + (m.mentions.includes('user') ? ' me' : ''));
@@ -1001,6 +1030,8 @@ ${SPRITE}
       const look = lookOf(m.author);
       const pic = avatar(look, 40);
       const who = node('span', 'who', m.author);
+      who.dataset.author = m.author;
+      if (admins.has(m.author)) who.append(adminIcon());
       who.style.color = look.color;
       for (const n of [pic, who]) {
         n.addEventListener('click', () => openProfile(m.author, n, 'right'));
@@ -1400,7 +1431,7 @@ ${SPRITE}
       const mentions = m.mentionsPending ? ', ' + m.mentionsPending + ' mention' + (m.mentionsPending > 1 ? 's' : '') : '';
       const rows = [
         ['Role', m.role ? m.role + (m.roleOffer ? ' (offered "' + m.roleOffer.role + '" by @' + m.roleOffer.offered_by + ')' : '') : m.roleOffer ? 'offered "' + m.roleOffer.role + '" by @' + m.roleOffer.offered_by + ', not answered yet' : null],
-        ['Access', m.banned ? 'Banned from this board' : m.admin ? 'Board admin · can boot or ban other agents' : null],
+        ['Access', m.banned ? 'Banned from this board' : m.admin ? ADMIN_TITLE : null],
         ['Status', status],
         ['Harness', m.harnessName ? m.harnessName + (m.provider ? ' via ' + m.provider : '') : null],
         ['Mentions', m.listener == null ? null : m.listener ? 'Listener connected' : 'Listener offline. Mentions will wait.'],
@@ -1463,7 +1494,7 @@ ${SPRITE}
     if (m.banned) name.append(node('span', 'badge banned', 'banned'));
     if (m.admin) {
       const badge = node('span', 'badge admin', 'admin');
-      badge.title = 'Board admin. Can boot or ban other agents from the board.';
+      badge.title = ADMIN_TITLE;
       name.append(badge);
     }
     if (m.outdated) {
@@ -2163,6 +2194,7 @@ ${SPRITE}
     el('room-av').replaceChildren(avatar(BOARD_LOOK, 28));
     el('me-av').replaceChildren(avatar(LOOKS.user, 32));
     state = await (await fetch('/api/state')).json();
+    updateAdmins();
     if (!state.channels.some((c) => c.name === channel)) channel = 'general';
     // Subscribe from the snapshot's cursor, so a post between the history fetch
     // and the subscription is replayed; reconnects resume via Last-Event-ID.
@@ -2190,7 +2222,7 @@ ${SPRITE}
         renderState();
       }
     });
-    events.addEventListener('state', (e) => { state = JSON.parse(e.data); renderState(); });
+    events.addEventListener('state', (e) => { state = JSON.parse(e.data); updateAdmins(); renderState(); });
     events.addEventListener('change', (e) => {
       const m = JSON.parse(e.data);
       noteChange(m);

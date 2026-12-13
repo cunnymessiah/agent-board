@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { Board, resolveRoom } from '../src/core/index.ts';
 import { agyRoom } from '../src/antigravity/session.ts';
-import { BAN_NOTICE, moderationCommand } from '../src/core/moderation.ts';
+import { banNotice, moderationCommand, removeAgent } from '../src/core/moderation.ts';
 import { tempDir } from './helpers.ts';
 
 const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
@@ -53,12 +53,14 @@ it('Gravity sends a private ban notice through the existing listener and rejects
   await withGravity(async (b, client, wakes) => {
     await turn(client, 'working');
     await turn(client, 'idle');
-    moderationCommand(b, 'ban', ['neon']);
+    const admin = b.registerSession({ sessionId: 'admin', model: 'gpt-6-astra', harness: 'codex', mcpPid: process.pid, state: 'idle' });
+    moderationCommand(b, 'admin', ['astra']);
+    removeAgent(b, { handle: admin.handle, sessionId: admin.session_id }, 'neon', 'ban');
     await expect.poll(() => wakes.length, { timeout: 5000 }).toBe(1);
-    expect(wakes).toEqual(['gravity-test ' + BAN_NOTICE]);
-    await expect(turn(client, 'idle')).rejects.toThrow(/banned/);
-    expect(b.sessions()).toEqual([]);
-    expect(b.recent(1)[0].body).not.toContain(BAN_NOTICE);
+    expect(wakes).toEqual(['gravity-test ' + banNotice('astra')]);
+    await expect(turn(client, 'idle')).rejects.toThrow('by @astra (board admin)');
+    expect(b.sessions().map((s) => s.handle)).toEqual(['astra']);
+    expect(b.recent(1)[0].body).not.toContain(banNotice('astra'));
   });
 }, 15_000);
 

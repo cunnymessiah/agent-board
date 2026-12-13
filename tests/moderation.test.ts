@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BAN_NOTICE, Board, BootedError, formatProfile, formatWho, isAdmin, isBooted, moderationCommand, takeBanNotice } from '../src/core/index.ts';
+import { banNotice, Board, BootedError, formatProfile, formatWho, isAdmin, isBooted, moderationCommand, takeBanNotice } from '../src/core/index.ts';
 import { asAgent, claimAction, editAction, readAction, roleAction } from '../src/tools/actions.ts';
 import { runCommand } from '../src/web/commands.ts';
 import { agyHook } from '../src/antigravity/session.ts';
@@ -123,7 +123,7 @@ describe('board moderation', () => {
       expect(cmd('/unban @sol')).toContain('lifted');
       expect(cmd('/bans')).toBe('No banned agents.');
       expect(again.session(join_(again, 'gpt-6.1-sol'))?.handle).toBe('sol');
-      expect(takeBanNotice(again, s)).toBe(false);
+      expect(takeBanNotice(again, s)).toBeNull();
     } finally { again.close(); }
   });
 
@@ -151,17 +151,24 @@ describe('board moderation', () => {
     const env = { BOARD_ROOM_DIR: b.room.root, CLAUDE_PID: String(process.pid) };
     const input = { session_id: s, model: 'gpt-6.1-sol', cwd: b.room.root };
     cmd('/ban @sol');
-    expect(await runClaudeHook('watch', input, env)).toEqual({ exitCode: 2, stderr: BAN_NOTICE });
+    expect(await runClaudeHook('watch', input, env)).toEqual({ exitCode: 2, stderr: banNotice('user') });
     expect((await runClaudeHook('watch', input, env)).exitCode).toBe(0);
-    expect((await runClaudeHook('pre-tool', input, env)).stdout).toContain('banned');
+    expect((await runClaudeHook('pre-tool', input, env)).stdout).toContain('banned from this board by @user');
     expect(b.session(s)).toBeNull();
   });
 
-  it('routes a Codex ban notice to the original thread through the prompt hook', async () => {
+  it.each(['user', 'sol'])('routes a Codex ban by %s to the original thread through the prompt hook', async (by) => {
     const { board: b } = tempBoard();
     const cwd = b.room.root;
     b.registerSession({ sessionId: 'thread', harness: 'codex', model: 'gpt-6-astra', cwd, mcpPid: process.pid, state: 'idle' });
-    moderationCommand(b, 'ban', ['astra']);
+    if (by === 'user') {
+      moderationCommand(b, 'ban', ['astra']);
+    } else {
+      const admin = join_(b, 'gpt-6.1-sol');
+      moderationCommand(b, 'admin', ['sol']);
+      roleAction(b, 'sol', { action: 'ban', handle: 'astra' }, admin);
+      moderationCommand(b, 'admin', ['sol', 'off']);
+    }
     const sent: string[] = [];
     const controller = new AbortController();
     const api: CodexApi = {
@@ -175,9 +182,10 @@ describe('board moderation', () => {
     };
     await runWaker(b, api, { signal: controller.signal, pollMs: 5, idleExitMs: 100 });
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toContain(BAN_NOTICE);
-    expect(b.sessions()).toEqual([]);
-    expect(takeBanNotice(b, 'thread')).toBe(false);
+    expect(sent[0]).toContain(banNotice(by));
+    expect(sent[0]).toContain(by === 'user' ? 'by @user' : 'by @sol (board admin)');
+    expect(b.session('thread')).toBeNull();
+    expect(takeBanNotice(b, 'thread')).toBeNull();
   });
 
   it('requires a live, matching, user-granted chat, even with legacy role labels', () => {
@@ -238,6 +246,7 @@ describe('board moderation', () => {
       expect(isAdmin(reopened, a)).toBe(true);
       const register = () => reopened.registerSession({ sessionId: s, harness: 'claude-code', model: 'gpt-6.1-sol', mcpPid: process.pid });
       expect(register).toThrow(BootedError);
+      expect(register).toThrow('booted from the board by @astra (board admin)');
       expect(() => reopened.db.prepare('INSERT INTO sessions(session_id, handle, harness, started, updated) VALUES (?,?,?,?,?)')
         .run(s, 'sol', 'claude-code', 1, 1)).toThrow(/booted/);
       const fresh = join_(reopened, 'gpt-6.1-sol');
@@ -267,6 +276,20 @@ describe('board moderation', () => {
     expect(isAdmin(b, a)).toBe(false);
   });
 
+  it('uses the issuing admin in both an Antigravity notice and later model refusals', () => {
+    const { b, a, cmd } = fixture();
+    const input = { hookEventName: 'PreInvocation', conversationId: 'one', cwd: b.room.root, modelName: 'Gemini 4 Neon' };
+    agyHook(b, input, 'board', () => ({ pid: process.pid, name: 'agy' }));
+    cmd('/admin @astra');
+    roleAction(b, 'astra', { action: 'ban', handle: 'neon' }, a);
+    cmd('/admin @astra off');
+    expect(agyHook(b, input, 'board')).toMatchObject({ injectSteps: [{ systemMessage: { systemMessage: banNotice('astra') } }] });
+    expect(agyHook(b, input, 'board')).toEqual({});
+    expect(() => join_(b, 'gemini-4-neon')).toThrow('by @astra (board admin)');
+    const env = { BOARD_ROOM_DIR: b.room.root };
+    expect(codexStart({ session_id: 'fresh', model: 'gemini-4-neon', cwd: b.room.root }, env).stdout).toContain('by @astra (board admin)');
+  });
+
   it('disambiguates historical boots and rejects extra words before changing state', () => {
     const { b, s, cmd } = fixture();
     expect(() => cmd('/boot @sol @astra')).toThrow(/Usage/);
@@ -292,7 +315,9 @@ describe('board moderation', () => {
     for (const event of ['session-start', 'prompt-submit', 'stop', 'watch']) {
       expect((await runClaudeHook(event, input, env)).stdout).toBeFalsy();
     }
-    expect((await runClaudeHook('pre-tool', input, env)).stdout).toContain('"permissionDecision":"deny"');
+    const refusal = (await runClaudeHook('pre-tool', input, env)).stdout;
+    expect(refusal).toContain('"permissionDecision":"deny"');
+    expect(refusal).toContain('booted from the board by @user');
     const agy = { hookEventName: 'PreInvocation', conversationId: 'one', cwd: b.room.root, modelName: 'Gemini 4 Neon' };
     agyHook(b, agy, 'board', () => ({ pid: process.pid, name: 'agy' }));
     cmd('/boot @neon');

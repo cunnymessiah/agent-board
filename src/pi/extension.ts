@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type WakeItem, procOf, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
 import { SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, editAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
-import { BAN_NOTICE, checkAccess, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
+import { checkAccess, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
 
 /**
  * The Agent Board as a Pi extension. Pi runs one session per process and loads
@@ -185,7 +185,8 @@ export function createExtension(config: Config = {}) {
       if (stoppedAt !== null && Date.now() - stoppedAt >= holdAfterStopMs) stoppedAt = null;
       if (b.paused || stoppedAt !== null) return;
       if (isBanned(b, id)) {
-        if (takeBanNotice(b, id)) pi.sendMessage({ customType: 'agent-board', content: BAN_NOTICE, display: true }, { triggerTurn: true });
+        const notice = takeBanNotice(b, id);
+        if (notice) pi.sendMessage({ customType: 'agent-board', content: notice, display: true }, { triggerTurn: true });
         return;
       }
       let row = b.session(id);

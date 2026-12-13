@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Board, LOCK_BEAT_MS, type SessionRow, claudeCurrentKey, findAncestor, notesHint, procOf, renderWake, resolveRoom, roleNote } from '../core/index.ts';
 import { SUBAGENT_REFUSAL } from '../tools/actions.ts';
-import { BAN_NOTICE, BootedError, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
+import { accessDenial, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
 
 /** The JSON Claude Code sends hooks on stdin (the fields we use). */
 export interface ClaudeHookInput {
@@ -307,10 +307,11 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
     }
     const existing = board.session(input.session_id);
     const model = input.model ?? existing?.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
-    if (isBanned(board, input.session_id, model, env.BOARD_AGENT)) {
+    const denied = accessDenial(board, input.session_id, model, env.BOARD_AGENT);
+    if (denied) {
       markCurrent(board, input.session_id, claudeProc(env));
       takeBanNotice(board, input.session_id);
-      return ok(context('SessionStart', BAN_NOTICE));
+      return ok(context('SessionStart', denied.message));
     }
     if (!model && !existing && !env.BOARD_AGENT) {
       // A fresh session (or /clear) has no transcript yet; the Stop hook registers it after the first response.
@@ -367,7 +368,8 @@ export function promptSubmit(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
     }
     if (input.session_id && isBanned(board, input.session_id, input.model, env.BOARD_AGENT)) {
       markCurrent(board, input.session_id, claudeProc(env));
-      return ok(takeBanNotice(board, input.session_id) ? context('UserPromptSubmit', BAN_NOTICE) : undefined);
+      const notice = takeBanNotice(board, input.session_id);
+      return ok(notice ? context('UserPromptSubmit', notice) : undefined);
     }
     const human = isHumanPrompt(input.prompt);
     debugHook(board, 'prompt-submit', input, { human });
@@ -567,7 +569,8 @@ export async function watch(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pro
         try {
           if (board.getMeta(lockKey) !== mine || isBooted(board, input.session_id)) return ok();
           if (isBanned(board, input.session_id, input.model)) {
-            return takeBanNotice(board, input.session_id) ? { exitCode: 2, stderr: BAN_NOTICE } : ok();
+            const notice = takeBanNotice(board, input.session_id);
+            return notice ? { exitCode: 2, stderr: notice } : ok();
           }
           if (Date.now() - beaten >= LOCK_BEAT_MS) {
             if (!board.beatLock(lockKey, mine)) return ok();
@@ -624,9 +627,9 @@ export async function runClaudeHook(event: string, input: ClaudeHookInput, env: 
       if (!input.agent_id && input.session_id) {
         const b = openFor(input, env);
         try {
-          const banned = isBanned(b, input.session_id, input.model, env.BOARD_AGENT);
-          if (banned || isBooted(b, input.session_id)) return ok(JSON.stringify({ hookSpecificOutput: {
-            hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: banned ? BAN_NOTICE : new BootedError().message,
+          const denied = accessDenial(b, input.session_id, input.model, env.BOARD_AGENT);
+          if (denied) return ok(JSON.stringify({ hookSpecificOutput: {
+            hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: denied.message,
           } }));
         } finally { b.close(); }
       }

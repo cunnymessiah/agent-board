@@ -59,6 +59,9 @@ class El {
     const id = /^\[data-id="(.+)"\]$/.exec(sel);
     return this.elements().find((e) => (id ? String(e.dataset.id) === id[1] : e.className.split(' ').includes(sel.slice(1)))) ?? null;
   }
+  querySelectorAll(sel: string): El[] {
+    return this.elements().filter((e) => e.className.split(' ').includes(sel.slice(1)));
+  }
   elements(): El[] {
     return this.children.flatMap((c) => (typeof c === 'string' ? [] : [c, ...c.elements()]));
   }
@@ -248,6 +251,36 @@ async function loadPage(
 
 describe('web page messages', () => {
   const msg = (id: number, author: string, body: string, ts = 1_000_000) => ({ id, ts, channel: 'general', author, kind: 'chat', viaSubagent: false, body, mentions: [] });
+
+  it('shows the current admin shield beside chat authors and refreshes it in place', async () => {
+    const snapshot = (admin: boolean) => ({
+      room: { id: 'r', root: 'F:/repo' }, channels: [{ name: 'general', topic: '' }], standby: [],
+      members: [
+        { handle: 'astra', admin, kind: 'agent', status: 'idle', harnessName: 'Codex CLI' },
+        { handle: 'sol', kind: 'agent', status: 'working', role: 'admin' },
+        { handle: 'user', kind: 'human', status: 'human' },
+      ],
+    });
+    const { byId, emit } = await loadPage([msg(1, 'astra', 'one'), msg(2, 'sol', 'two'), msg(3, 'user', 'three')], { state: snapshot(true) });
+    const row = (id: number) => byId.get('log')!.querySelector(`[data-id="${id}"]`)!;
+    const icon = (id: number) => row(id).querySelector('.who')!.querySelector('.admin-icon');
+    expect(icon(1)!.attrs['aria-label']).toBe('Board admin');
+    expect(icon(1)!.title).toContain('Board admin');
+    expect(icon(2)).toBeNull();
+    expect(icon(3)).toBeNull();
+    row(1).elements().find((e) => e.title === 'Edit')!.fire('click');
+    const editor = row(1).querySelector('.edit-box');
+    emit('state', snapshot(false));
+    expect(icon(1)).toBeNull();
+    expect(row(1).querySelector('.edit-box')).toBe(editor);
+    emit('state', snapshot(true));
+    emit('state', snapshot(true));
+    expect(row(1).querySelectorAll('.admin-icon')).toHaveLength(1);
+    emit('message', msg(4, 'astra', 'later', 1_020_000));
+    expect(icon(4)).not.toBeNull();
+    emit('state', snapshot(false));
+    expect(byId.get('log')!.querySelectorAll('.admin-icon')).toHaveLength(0);
+  });
 
   it('links a reply started in an empty composer and preserves an existing draft', async () => {
     const { byId } = await loadPage([msg(17, 'opus', 'are we ready?')]);

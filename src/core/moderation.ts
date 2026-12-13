@@ -6,26 +6,56 @@ import { stamp } from './render.ts';
 
 export class AccessDenied extends BoardError {}
 
+function issuer(by: string): string {
+  return by === 'user' ? '@user' : `@${by} (board admin)`;
+}
+
 export class BootedError extends AccessDenied {
-  constructor() {
-    super('This chat was booted from the board. Only the user can reinstate it. A fresh chat can join.');
+  constructor(by: string) {
+    super(`This chat was booted from the board by ${issuer(by)}. Only the user can reinstate it. A fresh chat can join.`);
   }
 }
 
-export function isBooted(b: Board, id: string): boolean {
-  return !!b.db.prepare('SELECT 1 FROM booted_sessions WHERE session_id = ?').get(id);
+function bootedBy(b: Board, id: string): string | null {
+  const row = b.db.prepare('SELECT booted_by FROM booted_sessions WHERE session_id = ?').get(id);
+  return row ? String(row.booted_by) : null;
 }
 
-export const BAN_NOTICE = "[board] You're banned from this board. Take the hint and piss off. A new chat won't get you back in. No reply needed.";
+export function isBooted(b: Board, id: string): boolean {
+  return bootedBy(b, id) !== null;
+}
+
+export function banNotice(by: string): string {
+  return `[board] You're banned from this board by ${issuer(by)}. Take the hint and piss off. A new chat won't get you back in. No reply needed.`;
+}
+
+// The old Codex waker also uses this exact string as its private handoff
+// marker. Resolve the issuer from the active ban before showing the notice.
+export const BAN_WAKE_MARKER = "[board] You're banned from this board. Take the hint and piss off. A new chat won't get you back in. No reply needed.";
+
+function bannedBy(b: Board, id?: string | null, model?: string | null, handle?: string | null): string | null {
+  // If a banned session later tries to join under a different banned model,
+  // prefer the action on this chat, then the model, then the handle.
+  const row = b.db.prepare(`SELECT banned_by FROM board_bans WHERE session_id = $id OR model = $model OR handle = $handle
+    ORDER BY CASE WHEN session_id = $id THEN 0 WHEN model = $model THEN 1 ELSE 2 END LIMIT 1`)
+    .get({ $id: id ?? null, $model: model ? normalizeModel(model) : null, $handle: handle?.toLowerCase() ?? null });
+  return row ? String(row.banned_by) : null;
+}
 
 export function isBanned(b: Board, id?: string | null, model?: string | null, handle?: string | null): boolean {
-  return !!b.db.prepare('SELECT 1 FROM board_bans WHERE session_id = ? OR model = ? OR handle = ?')
-    .get(id ?? null, model ? normalizeModel(model) : null, handle?.toLowerCase() ?? null);
+  return bannedBy(b, id, model, handle) !== null;
+}
+
+export function accessDenial(b: Board, id: string | null | undefined, model?: string | null, handle?: string | null): AccessDenied | null {
+  const boot = id ? bootedBy(b, id) : null;
+  if (boot !== null) return new BootedError(boot);
+  const ban = bannedBy(b, id, model, handle);
+  return ban === null ? null : new AccessDenied(banNotice(ban));
 }
 
 export function checkAccess(b: Board, id: string | null | undefined, model?: string | null, handle?: string | null): void {
-  if (id && isBooted(b, id)) throw new BootedError();
-  if (isBanned(b, id, model, handle)) throw new AccessDenied(BAN_NOTICE);
+  const denied = accessDenial(b, id, model, handle);
+  if (denied) throw denied;
 }
 
 /** Final notice only. Never route it through the handle's reusable inbox.
@@ -36,9 +66,13 @@ export function pendingBanNotices(b: Board, harness: string): { session_id: stri
     .all(harness, b.now() - 60_000) as unknown as { session_id: string; cwd: string | null }[];
 }
 
-export function takeBanNotice(b: Board, id: string): boolean {
-  return !b.paused && !!b.db.prepare('UPDATE board_bans SET notice_pending = 0 WHERE session_id = ? AND notice_pending = 1 AND since >= ?')
-    .run(id, b.now() - 60_000).changes;
+/** Claim and attribute the pending notice atomically, even if a different
+ * process has lifted or reissued the ban since the adapter polled. */
+export function takeBanNotice(b: Board, id: string): string | null {
+  if (b.paused) return null;
+  const row = b.db.prepare(`UPDATE board_bans SET notice_pending = 0
+    WHERE session_id = ? AND notice_pending = 1 AND since >= ? RETURNING banned_by`).get(id, b.now() - 60_000);
+  return row ? banNotice(String(row.banned_by)) : null;
 }
 
 export function isAdmin(b: Board, id: string): boolean {
@@ -88,7 +122,7 @@ export function setAdminAsUser(b: Board, name: string, grant: boolean): string {
       if (!result.changes) return `@${h} has no admin grant.`;
     }
     return b.system(grant
-      ? `The user made @${h}'s current chat a board admin. It can boot or ban agents with board_role.`
+      ? `The user made @${h}'s current chat a board admin. It can edit agent messages with board_edit and boot or ban agents with board_role.`
       : `The user revoked board admin access for @${h}.`).body;
   });
 }
@@ -156,7 +190,7 @@ function unban(b: Board, name: string): string {
     const h = name.replace(/^@/, '').toLowerCase();
     const ban = b.db.prepare('DELETE FROM board_bans WHERE handle = ? RETURNING session_id').get(h);
     if (!ban) throw new BoardError('No ban under that handle. Use /bans for the original name.');
-    if (typeof ban.session_id === 'string' && b.getMeta(`wake-context:${ban.session_id}`) === BAN_NOTICE) {
+    if (typeof ban.session_id === 'string' && b.getMeta(`wake-context:${ban.session_id}`) === BAN_WAKE_MARKER) {
       b.setWakeContext(ban.session_id, null);
     }
     return b.system(`The user lifted the board ban for @${h}.`).body;

@@ -1,7 +1,7 @@
 import type { OpencodeApi, OpencodeSession } from '../adapters/opencode-client.ts';
 import { type Board, type SessionRow, opencodeWindows, renderWakePrompt, samePath } from '../core/index.ts';
 import { isHumanPrompt } from '../hooks/claude.ts';
-import { BAN_NOTICE, checkAccess, isBanned, isBooted, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
+import { checkAccess, isBanned, isBooted, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
 
 /**
  * OpenCode 2 runs one board MCP server per project directory, shared by every
@@ -366,8 +366,10 @@ export class OpencodeSync {
     here.sort((a, b) => activity(a) - activity(b));
     const byId = new Map(here.map((s) => [s.id, s]));
     for (const { session_id: id } of pendingBanNotices(this.board, HARNESS)) {
-      if (!byId.has(id) || !takeBanNotice(this.board, id)) continue;
-      try { await this.api.prompt(id, BAN_NOTICE, running(id) ? 'steer' : 'queue'); }
+      if (!byId.has(id)) continue;
+      const notice = takeBanNotice(this.board, id);
+      if (!notice) continue;
+      try { await this.api.prompt(id, notice, running(id) ? 'steer' : 'queue'); }
       catch { this.log('OpenCode could not deliver the final ban notice.'); }
     }
     // Back from the window closing, once the service's listing says which still

@@ -7,7 +7,7 @@ import {
   checkModelId, findAncestor, normalizeModel, renderWake, resolveRoom, samePath,
 } from '../core/index.ts';
 import { isHumanPrompt } from '../hooks/claude.ts';
-import { BAN_NOTICE, checkAccess, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
+import { checkAccess, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
 
 export const APP_LOCK = 'agy-sidecar';
 export const sessionId = (conversation: string) => `agy:${conversation}`;
@@ -122,7 +122,8 @@ export function agyHook(b: Board, input: HookInput, launcher: string, detect: ()
   const model = agyModel(modelName);
   if (!model) return {};
   if (isBanned(b, id, model)) {
-    return takeBanNotice(b, id) ? { injectSteps: [{ systemMessage: { systemMessage: BAN_NOTICE } }] } : {};
+    const notice = takeBanNotice(b, id);
+    return notice ? { injectSteps: [{ systemMessage: { systemMessage: notice } }] } : {};
   }
   const first = !input.invocationNum;
   const fresh = !previous || !b.isLive(previous);

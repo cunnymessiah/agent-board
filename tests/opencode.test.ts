@@ -12,7 +12,7 @@ import { cliCommand, initHarnesses, installClaude, installCodex, installOpencode
 import { Board, formatProfile, formatWho, resolveRoom } from '../src/core/index.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf, retirePeers } from '../src/mcp/opencode-session.ts';
 import { tempBoard, tempDir } from './helpers.ts';
-import { BAN_NOTICE, moderationCommand } from '../src/core/moderation.ts';
+import { banNotice, moderationCommand } from '../src/core/moderation.ts';
 
 const DIR = 'F:\\repo';
 const dead = 2 ** 22 + 17;
@@ -82,7 +82,7 @@ describe('OpenCode identity', () => {
     moderationCommand(board, 'ban', ['glm']);
     await sync.tick();
     await sync.tick();
-    expect(oc.prompts.map(({ id, text }) => [id, text])).toEqual([['ses_original', BAN_NOTICE]]);
+    expect(oc.prompts.map(({ id, text }) => [id, text])).toEqual([['ses_original', banNotice('user')]]);
     oc.session('ses_fresh', 'glm-5.3');
     await expect(identifyCall(board, oc, 'ses_fresh')).rejects.toThrow(/banned/);
     expect(await identifyCall(board, oc, 'ses_peer')).toMatchObject({ handle: 'astra' });

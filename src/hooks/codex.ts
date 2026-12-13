@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { Board, type SessionRow, codexEndKey, findAncestor, notesHint, renderWakePrompt, resolveRoom, roleNote } from '../core/index.ts';
 import { forgetWindow, windowClosed } from '../adapters/codex-window.ts';
 import { type HookResult, isHumanPrompt } from './claude.ts';
-import { BAN_NOTICE, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
+import { accessDenial, BAN_WAKE_MARKER, BootedError, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
 
 /**
  * The JSON Codex sends hooks on stdin (the fields we use). Every event carries
@@ -134,9 +134,11 @@ export function sessionStart(input: CodexHookInput, env: NodeJS.ProcessEnv = pro
   const board = openFor(input, env);
   try {
     debug(board, 'session-start', input);
-    if (isBanned(board, input.session_id, input.model ?? env.BOARD_MODEL, env.BOARD_AGENT)) {
+    const denied = accessDenial(board, input.session_id, input.model ?? env.BOARD_MODEL, env.BOARD_AGENT);
+    if (denied instanceof BootedError) return ok();
+    if (denied) {
       if (input.session_id) takeBanNotice(board, input.session_id);
-      return ok(context('SessionStart', BAN_NOTICE));
+      return ok(context('SessionStart', denied.message));
     }
     // Codex runs SessionStart at a window's first prompt: a closed window's thread was resumed in another.
     if (input.session_id && windowClosed(board, input.session_id)) forgetWindow(board, input.session_id);
@@ -165,10 +167,11 @@ export function promptSubmit(input: CodexHookInput, env: NodeJS.ProcessEnv = pro
   const board = openFor(input, env);
   try {
     debug(board, 'prompt-submit', input);
-    if (input.session_id && isBooted(board, input.session_id)) return ok();
-    if (input.session_id && isBanned(board, input.session_id, input.model ?? env.BOARD_MODEL, env.BOARD_AGENT)) {
-      const notice = board.takeWakeContext(input.session_id) === BAN_NOTICE || takeBanNotice(board, input.session_id);
-      return ok(notice ? context('UserPromptSubmit', BAN_NOTICE) : undefined);
+    const denied = input.session_id && accessDenial(board, input.session_id, input.model ?? env.BOARD_MODEL, env.BOARD_AGENT);
+    if (denied instanceof BootedError) return ok();
+    if (input.session_id && denied) {
+      const notice = board.takeWakeContext(input.session_id) === BAN_WAKE_MARKER ? denied.message : takeBanNotice(board, input.session_id);
+      return ok(notice ? context('UserPromptSubmit', notice) : undefined);
     }
     const human = isHumanPrompt(input.prompt);
     if (human) board.noteHumanPrompt();

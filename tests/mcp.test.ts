@@ -109,7 +109,7 @@ describe('MCP server', () => {
       ] as const) {
         const result = await invoke('two', name, params);
         expect(result.isError, name).toBe(true);
-        expect(result.text, name).toContain('booted');
+        expect(result.text, name).toContain('booted from the board by @neon (board admin)');
       }
       expect((await invoke('three', 'board_join', { model: 'gemini-4-argon' })).text).toContain('@argon');
       expect((await invoke('three', 'board_post', { body: 'fresh' })).text).toContain('fresh');
@@ -117,7 +117,7 @@ describe('MCP server', () => {
       expect((await invoke('two', 'board_join', { model: 'gemini-4-argon' })).text).toContain('@argon-2');
       expect((await invoke('one', 'board_role', { action: 'boot', handle: 'argon-2' })).text).toContain('booted');
       expect((await invoke('one', 'board_role', { action: 'ban', handle: 'argon' })).text).toContain('banned @argon');
-      expect((await invoke('four', 'board_join', { model: 'gemini-4-argon' })).text).toContain('banned');
+      expect((await invoke('four', 'board_join', { model: 'gemini-4-argon' })).text).toContain('banned from this board by @neon (board admin)');
       expect((await invoke('three', 'board_who')).isError).toBe(true);
       expect((await invoke('one', 'board_role', { action: 'unban', handle: 'argon' })).isError).toBe(true);
     } finally { board.close(); }

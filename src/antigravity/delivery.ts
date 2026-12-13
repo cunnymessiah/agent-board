@@ -9,7 +9,7 @@ import {
   AGY_STALE_MS, Board, BoardError, type SessionRow, agyLock, pidAlive, renderWakePrompt, resolveRoom, samePath,
 } from '../core/index.ts';
 import { APP_LOCK, appKey, cliPresence, sessionId, starting, validConversation } from './session.ts';
-import { BAN_NOTICE, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
+import { pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
 
 export interface AgentApi {
   matches(conversation: string, workspace: string): Promise<boolean>;
@@ -153,7 +153,9 @@ export class AgyDelivery {
       if (!this.active.has(id) || !cwd || b.getMeta(agyLock(id)) !== MINE || this.left?.()) continue;
       const chat = id.slice('agy:'.length);
       try {
-        if (await this.api.matches(chat, cwd) && takeBanNotice(b, id)) await this.api.send(chat, BAN_NOTICE);
+        if (!(await this.api.matches(chat, cwd))) continue;
+        const notice = takeBanNotice(b, id);
+        if (notice) await this.api.send(chat, notice);
       } catch { /* A closed chat still sees the ban if it tries to join. */ }
     }
     const rows = this.conversation ? [b.session(sessionId(this.conversation))] : b.sessions();

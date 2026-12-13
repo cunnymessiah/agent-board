@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { BAN_NOTICE, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
+import { BAN_WAKE_MARKER, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
 import { CodexClient, type CodexThread, type CodexTurn } from '../adapters/codex-client.ts';
 import { type Board, LOCK_BEAT_MS, type SessionRow, type WakeItem, renderWake, resolveRoom, samePath, wakeMarker } from '../core/index.ts';
 
@@ -305,11 +305,11 @@ export async function runWaker(board: Board, api: CodexApi, opts: WakerOptions =
           const turn = thread.status.type === 'active' ? await api.activeTurn?.(id) : null;
           if (thread.status.type === 'active' && (!turn || !api.steerTurn)) continue;
           if (!holding() || !takeBanNotice(board, id)) continue;
-          board.setWakeContext(id, BAN_NOTICE);
+          board.setWakeContext(id, BAN_WAKE_MARKER);
           if (turn) await api.steerTurn!(id, turn, wakeMarker());
           else await api.startTurn(id, wakeMarker());
         } catch {
-          if (board.getMeta(`wake-context:${id}`) === BAN_NOTICE) board.setWakeContext(id, null);
+          if (board.getMeta(`wake-context:${id}`) === BAN_WAKE_MARKER) board.setWakeContext(id, null);
           log('Could not deliver the private ban notice.');
         }
       }

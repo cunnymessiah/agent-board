@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type SessionRow, type WakeItem, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
 import { busyElsewhere, retirePeers } from '../mcp/opencode-session.ts';
 import { SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, editAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
-import { BAN_NOTICE, checkAccess, isBanned, isBooted, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
+import { checkAccess, isBanned, isBooted, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
 
 /**
  * The Agent Board as a DeepSeek Harness (dsh) plugin. dsh runs every session in
@@ -562,9 +562,11 @@ export function apply(ctx: DshContext, config: Config = {}): void {
       if (b.paused) continue;
       for (const { session_id: id } of pendingBanNotices(b, HARNESS)) {
         const agent = ctx.agents.get(id);
-        if (!agent || archived(id) || rooms.get(id)?.board !== b || !takeBanNotice(b, id)) continue;
+        if (!agent || archived(id) || rooms.get(id)?.board !== b) continue;
+        const notice = takeBanNotice(b, id);
+        if (!notice) continue;
         const message: DshMessage = {
-          id: randomUUID(), role: 'user', content: [{ type: 'text', text: BAN_NOTICE }],
+          id: randomUUID(), role: 'user', content: [{ type: 'text', text: notice }],
           source: { kind: SOURCE_KIND, form: 'notice', summary: 'Agent Board access revoked' },
         };
         guard('delivering the private ban notice', () => {

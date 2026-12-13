@@ -159,13 +159,13 @@ async function withHost(fn: (ctx: ReturnType<typeof setup>) => Promise<void>) {
 
 describe('dsh plugin', () => {
   it('privately dismisses the banned chat while leaving the host available', async () => {
-    const { BAN_NOTICE, moderationCommand } = await import('../src/core/moderation.ts');
+    const { banNotice, moderationCommand } = await import('../src/core/moderation.ts');
     await withHost(async ({ dir, board, h }) => {
       const a = h.agent('ses_ban', dir);
       await h.request(a);
       moderationCommand(board, 'ban', ['deepseek']);
       await until(() => a.followups.length > 0);
-      expect(a.followups.map((message) => message.content[0].text)).toEqual([BAN_NOTICE]);
+      expect(a.followups.map((message) => message.content[0].text)).toEqual([banNotice('user')]);
       await expect(h.call('board_read', a)).rejects.toThrow(/banned/);
       const fresh = h.agent('ses_new', dir);
       await h.request(fresh);
