@@ -2478,7 +2478,7 @@ export class Board {
   }
 
   /**
-   * Replaces chat text without changing authorship. A mention the edit adds
+   * Replaces message text without changing authorship or the claims table. A mention the edit adds
    * wakes its target and pulls it into the channel, as a post would; one the edit
    * drops cancels a wake not yet read. Agents that already read the old text are
    * not woken again: `alreadyRead` names them, so the editor can mention them.
@@ -2492,7 +2492,7 @@ export class Board {
     return this.tx(() => {
       const m = this.message(id);
       if (!m || m.deleted) throw new BoardError(`No message #${id}.`);
-      if (m.kind !== 'chat') throw new BoardError('Only chat messages can be edited.');
+      if (m.kind !== 'chat' && m.kind !== 'claim') throw new BoardError('Only chat messages and file claim notes can be edited.');
       const by = typeof editor === 'string' ? editor : editor.handle;
       if (typeof editor !== 'string') {
         requireAdmin(this, editor);

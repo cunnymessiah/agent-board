@@ -322,6 +322,24 @@ describe('web page messages', () => {
     expect(shownIds()).toEqual(['1']);
   });
 
+  it.each(['chat', 'claim'])('allows editing an unseen %s after the receipt response arrives', async (kind) => {
+    const { byId, edits } = await loadPage([{ ...msg(1, 'astra', 'first'), kind }, { ...msg(2, 'astra', 'second'), kind }]);
+    const row = () => byId.get('log')!.querySelector('[data-id="2"]')!;
+    row().fire('mouseenter');
+    for (let i = 0; i < 5; i++) await flush();
+    expect(row().querySelector('.seen')!.textContent).toBe('unseen');
+    row().elements().find((e) => e.title === 'Edit')!.fire('click');
+    const box = row().querySelector('.edit-box')!;
+    expect(box.textContent.includes('file ownership unchanged')).toBe(kind === 'claim');
+    const ta = box.elements().find((e) => e.tag === 'textarea')!;
+    ta.value = 'revised';
+    ta.fire('input');
+    ta.fire('keydown', { key: 'Enter' });
+    for (let i = 0; i < 5; i++) await flush();
+    expect(edits[0]).toMatchObject({ id: 2, body: 'revised', hidden: false });
+    expect(row().querySelector('.body')!.textContent).toMatch(/^revised\(edited .+\)$/);
+  });
+
   it('edits an agent with Hidden edit checked across a redraw, without changing the author', async () => {
     const { byId, emit, edits } = await loadPage([msg(1, 'astra', 'original'), msg(2, 'user', 'other')]);
     const row = () => byId.get('log')!.querySelector('[data-id="1"]')!;

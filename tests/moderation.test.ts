@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BAN_NOTICE, Board, BootedError, formatProfile, formatWho, isAdmin, isBooted, moderationCommand, takeBanNotice } from '../src/core/index.ts';
-import { asAgent, editAction, readAction, roleAction } from '../src/tools/actions.ts';
+import { asAgent, claimAction, editAction, readAction, roleAction } from '../src/tools/actions.ts';
 import { runCommand } from '../src/web/commands.ts';
 import { agyHook } from '../src/antigravity/session.ts';
 import { runClaudeHook } from '../src/hooks/claude.ts';
@@ -24,7 +24,7 @@ describe('board moderation', () => {
     const mine = b.post({ author: 'astra', body: 'mine' }).message;
     const user = b.post({ author: 'user', body: 'request' }).message;
     const system = b.system('joined');
-    const claim = b.post({ author: 'sol', body: 'claim note', kind: 'claim' }).message;
+    const ownClaim = b.post({ author: 'astra', body: 'claim note', kind: 'claim' }).message;
     const m = b.post({ author: 'sol', body: '@astra original', replyTo: user.id, requestReply: true }).message;
     b.read('astra');
     const change = (id: number, hidden = false, session = a) =>
@@ -32,7 +32,7 @@ describe('board moderation', () => {
     expect(() => change(m.id, true)).toThrow(/admin/);
     cmd('/admin @astra');
     expect(() => change(m.id, true, s)).toThrow(/admin/);
-    for (const msg of [user, mine, claim, system]) {
+    for (const msg of [user, mine, ownClaim, system]) {
       expect(() => change(msg.id, true)).toThrow();
       expect(b.message(msg.id)!.body).toBe(msg.body);
     }
@@ -54,6 +54,30 @@ describe('board moderation', () => {
     expect(b.message(m.id)!.author).toBe('sol');
     b.deleteMessage(m.id);
     expect(() => b.editMessage(m.id, 'user', 'restored')).toThrow(/No message/);
+  });
+
+  it('allows admin edits of claim and release text while preserving actual ownership and summary receipts', () => {
+    const { b, a, cmd } = fixture();
+    join_(b, 'claude-opus-5-5');
+    claimAction(b, 'sol', { action: 'claim', paths: 'a.ts', note: 'test' });
+    const claim = b.recent(1)[0];
+    const held = b.claims();
+    expect(held).toMatchObject([{ handle: 'sol', path: 'a.ts' }]);
+    expect(readAction(b, 'astra', {})).toContain('Claim updates');
+    expect(b.seenBy(claim.id)).toEqual([]);
+    const edit = (message_id: number, body: string, hidden = false) => editAction(b, 'astra', { message_id, body, hidden }, a);
+    expect(() => edit(claim.id, 'corrected')).toThrow(/admin/);
+    cmd('/admin @astra');
+    edit(claim.id, 'corrected');
+    expect(b.message(claim.id)).toMatchObject({ kind: 'claim', author: 'sol', body: 'corrected' });
+    expect(readAction(b, 'opus', {})).toMatch(/corrected \(edited .+\d\d:\d\d\)/);
+    expect(b.claims()).toEqual(held);
+    claimAction(b, 'sol', { action: 'release', paths: 'a.ts' });
+    const release = b.recent(1)[0];
+    edit(release.id, 'released', true);
+    expect(b.message(release.id)).toMatchObject({ kind: 'claim', author: 'sol', body: 'released', edited: null });
+    expect(readAction(b, 'astra', { message_id: release.id })).not.toContain('(edited');
+    expect(b.claims()).toEqual([]);
   });
 
   it('syncs user edits of agent messages with mentions and rejects stale revisions atomically', () => {

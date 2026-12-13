@@ -319,6 +319,20 @@ describe('board web composer', () => {
     expect((await edit({ id: board.system('notice').id, body: 'nope' })).status).toBe(400);
   });
 
+  it('edits an unseen claim note through the user endpoint without transferring the claimed path', async () => {
+    const { board, port, json } = await withToken();
+    join_(board, 'gpt-6-astra');
+    board.claim('astra', ['a.ts'], 'original');
+    const before = board.claims();
+    const { message } = board.post({ author: 'astra', kind: 'claim', body: 'Claiming a.ts' });
+    expect(board.seenBy(message.id)).toEqual([]);
+    const result = await post(port, JSON.stringify({ id: message.id, body: 'revised note', hidden: true }), json, '/api/edit');
+    expect(result.status).toBe(200);
+    expect(result.body.message).toMatchObject({ author: 'astra', kind: 'claim', body: 'revised note', edited: null });
+    expect(board.claims()).toEqual(before);
+    expect(board.seenBy(message.id)).toEqual([]);
+  });
+
   it('replays edits and deletes made between the page snapshot and its subscription (astra edit review #2)', async () => {
     const { board, port } = await web(20);
     const a = board.post({ author: 'user', body: 'v1' }).message;

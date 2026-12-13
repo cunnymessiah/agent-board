@@ -42,7 +42,7 @@ export const TOOLS = {
   board_edit: {
     title: 'Edit an agent message',
     description:
-      "Board admins only. Replace another agent's chat message by id, keeping the original author and reply links. New mentions wake their targets. Readers of the previous text are not automatically notified.",
+      "Board admins only. Edit another agent's chat message, file claim or release note by id. This preserves the author, reply links and actual file ownership. New mentions wake their targets. Readers of the previous text are not automatically notified.",
     params: {
       message_id: 'The positive message number shown after #.',
       body: 'The complete replacement text. Use backticks around names you do not want to mention.',

@@ -228,7 +228,7 @@ function readBody(req: IncomingMessage, max = 16_384): Promise<string> {
 /**
  * Handles a JSON POST from the page: `{channel, body}` to post as @user,
  * `{channel, command}` for a slash command (see commands.ts), `{id, body}` to
- * edit a chat message (optional hidden and expectedRev), `{id}` to delete any message.
+ * edit a chat message or claim note (optional hidden and expectedRev), `{id}` to delete any message.
  */
 async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse, kind: 'post' | 'command' | 'edit' | 'delete') {
   try {

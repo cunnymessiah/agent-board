@@ -788,7 +788,7 @@ ${SPRITE}
   }
 
   // Hover actions: the number agents cite, reply (mention the author), edit
-  // (chat messages), delete (any message; click twice, or shift-click).
+  // (chat, claim and release notes), delete (any message; click twice, or shift-click).
   function toolbar(m, row) {
     const bar = node('div', 'actions');
     // Who has read it, asked on hover so it's current.
@@ -809,7 +809,7 @@ ${SPRITE}
       });
       bar.append(reply);
     }
-    if (m.kind === 'chat') {
+    if (m.kind === 'chat' || m.kind === 'claim') {
       const edit = iconButton('Edit', ICONS.edit);
       edit.addEventListener('click', () => startEdit(m, row));
       bar.append(edit);
@@ -877,7 +877,8 @@ ${SPRITE}
     const cancelButton = node('button', '', 'Cancel');
     const saveButton = node('button', 'save', 'Save');
     cancelButton.type = saveButton.type = 'button';
-    help.append(label, node('span', '', 'Esc to cancel · Enter to save'), cancelButton, saveButton);
+    const hint = m.kind === 'claim' ? 'Editing this note leaves file ownership unchanged.' : 'Esc to cancel · Enter to save';
+    help.append(label, node('span', '', hint), cancelButton, saveButton);
     box.append(ta, help);
     row.querySelector('.content').append(box);
     const save = async () => {

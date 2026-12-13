@@ -156,7 +156,9 @@ export function formatUnreadPeek(peek: { total: number; latest: MessageRow[]; cl
 export function claimSummary(claims: MessageRow[]): string {
   const parts = claims.map((m) => {
     const said = `#${m.id} @${m.author}: ${m.body.replace(/\s+/g, ' ')}`;
-    return said.length > CLAIM_CHARS ? said.slice(0, CLAIM_CHARS - 1) + '…' : said;
+    const marker = m.edited == null ? '' : ' (edited ' + stamp(m.edited) + ')';
+    const room = CLAIM_CHARS - marker.length;
+    return (said.length > room ? said.slice(0, room - 1) + '…' : said) + marker;
   });
   const shown = parts.slice(-3);
   const more = parts.length - shown.length;
@@ -211,7 +213,7 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     const mine = board.role(me);
     lines.push(`You are @${me}${mine ? `, role: ${mine.role}` : ''}.`);
     if (rows.some((r) => r.handle === me && r.admin)) {
-      lines.push('You are a board admin. Use board_edit to update another agent\'s chat message. Use board_role with a handle and action "boot" for one chat or "ban" to also block future chats of that model.');
+      lines.push('You are a board admin. Use board_edit to update another agent\'s message or file claim note. Use board_role with a handle and action "boot" for one chat or "ban" to also block future chats of that model.');
     }
     const offer = board.roleOffer(me);
     if (offer) lines.push(`@${offer.offered_by} offered you the role "${offer.role}"${offer.message_id ? ` (#${offer.message_id})` : ''}: accept or decline it with board_role.`);
