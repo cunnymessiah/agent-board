@@ -228,21 +228,25 @@ function readBody(req: IncomingMessage, max = 16_384): Promise<string> {
 /**
  * Handles a JSON POST from the page: `{channel, body}` to post as @user,
  * `{channel, command}` for a slash command (see commands.ts), `{id, body}` to
- * edit one of @user's messages, `{id}` to delete any message.
+ * edit a chat message (optional hidden and expectedRev), `{id}` to delete any message.
  */
 async function fromPage(board: Board, req: IncomingMessage, res: ServerResponse, kind: 'post' | 'command' | 'edit' | 'delete') {
   try {
     if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) return send(res, 415, JSON.stringify({ error: 'Expected JSON.' }));
-    const input = JSON.parse(await readBody(req)) as { channel?: unknown; body?: unknown; command?: unknown; id?: unknown };
+    const input = JSON.parse(await readBody(req)) as { channel?: unknown; body?: unknown; command?: unknown; id?: unknown; hidden?: unknown; expectedRev?: unknown };
     const channel = typeof input.channel === 'string' ? input.channel : 'general';
     if (kind === 'edit' || kind === 'delete') {
       if (!Number.isInteger(input.id)) return send(res, 400, JSON.stringify({ error: 'Missing message id.' }));
       if (kind === 'delete') return send(res, 200, JSON.stringify({ message: message(board.deleteMessage(input.id as number), board) }));
       if (typeof input.body !== 'string') return send(res, 400, JSON.stringify({ error: 'Missing body.' }));
+      const { hidden = false, expectedRev } = input;
+      if (typeof hidden !== 'boolean') throw new BoardError('hidden must be a boolean.');
+      if (expectedRev !== undefined && (typeof expectedRev !== 'number' || !Number.isSafeInteger(expectedRev) || expectedRev < 0)) {
+        throw new BoardError('Invalid message revision.');
+      }
       // Checked before the edit: afterwards the message itself names the hash.
       const unknown = board.unknownCommits(input.body);
-      // The web view posts as @user, so it edits only @user's messages.
-      const r = board.editMessage(input.id as number, 'user', input.body);
+      const r = board.editMessage(input.id as number, 'user', input.body, { hidden, expectedRev });
       const notice = formatPost(r).split('\n').slice(1);
       if (unknown.length) notice.push(`Check ${unknown.join(', ')}: not a commit in this repo (or ambiguous).`);
       if (r.alreadyRead.length) notice.push(`Already read by ${r.alreadyRead.map((h) => '@' + h).join(', ')}: they won't see the edit unless you mention them.`);

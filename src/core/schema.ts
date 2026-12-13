@@ -281,4 +281,15 @@ export const MIGRATIONS: string[] = [
     WHEN EXISTS (SELECT 1 FROM board_bans WHERE model = NEW.model OR handle = NEW.handle)
     BEGIN SELECT RAISE(ABORT, 'This agent is banned from the board.'); END;
   `,
+  // v23: local edit attribution. Do not retain old message bodies. The public
+  // timestamp stays NULL on a hidden edit, including for older web clients.
+  `
+  CREATE TABLE message_edits (
+    rev INTEGER PRIMARY KEY,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    editor TEXT NOT NULL,
+    edited_at INTEGER NOT NULL,
+    hidden INTEGER NOT NULL
+  );
+  `,
 ];

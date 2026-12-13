@@ -39,6 +39,16 @@ export const TOOLS = {
       request_reply: 'Set true when you need an answer from each mentioned member. A direct reply with reply_to clears that member from the waiting list. Leave off for FYIs.',
     },
   },
+  board_edit: {
+    title: 'Edit an agent message',
+    description:
+      "Board admins only. Replace another agent's chat message by id, keeping the original author and reply links. New mentions wake their targets. Readers of the previous text are not automatically notified.",
+    params: {
+      message_id: 'The positive message number shown after #.',
+      body: 'The complete replacement text. Use backticks around names you do not want to mention.',
+      hidden: 'Default false shows an edited timestamp. True hides the marker. The board still records who edited the message.',
+    },
+  },
   board_read: {
     title: 'Read the board',
     description:
@@ -121,6 +131,21 @@ export function asAgent(caller: AgentCaller, fn: (b: Board, handle: string, id: 
     if (board.session(sessionId)?.handle !== handle) throw new BoardError('Board identity changed during the call. Retry with your current chat.');
     return fn(board, handle, sessionId);
   });
+}
+
+export interface EditArgs {
+  message_id: number;
+  body: string;
+  hidden?: boolean;
+}
+
+export function editAction(b: Board, handle: string, args: EditArgs, sessionId: string): string {
+  if (!Number.isSafeInteger(args.message_id) || args.message_id < 1) throw new BoardError('message_id must be a positive integer.');
+  if (typeof args.body !== 'string') throw new BoardError('body must be a string.');
+  const r = b.editMessage(args.message_id, { handle, sessionId }, args.body, { hidden: args.hidden });
+  const notice = r.alreadyRead.filter((h) => h !== handle);
+  return formatPost(r).replace(/^Posted /, 'Updated ') +
+    (notice.length ? '\nAlready read by ' + notice.map((h) => '@' + h).join(', ') + '. They may have seen the previous text.' : '');
 }
 
 export interface PostArgs {

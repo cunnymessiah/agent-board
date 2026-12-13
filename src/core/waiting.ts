@@ -23,6 +23,7 @@ export interface WaitingRequest {
   channel: string;
   author: string;
   body: string;
+  edited?: number;
   targets: WaitingTarget[];
 }
 
@@ -38,11 +39,12 @@ function owner(name: string, id: string) {
 // model handoffs and replies from clients that predate this feature.
 const OPEN = `
   WITH targets AS (
-    SELECT m.id, m.ts, m.channel, m.body, ${owner('m.author', 'm.id')} AS author,
+    SELECT m.id, m.ts, m.channel, m.body, m.edited, ${owner('m.author', 'm.id')} AS author,
            ${owner('d.handle', 'm.id')} AS recipient, d.status,
-           (m.edited IS NOT NULL AND d.status = 'delivered' AND
-            CASE WHEN r.rev IS NULL THEN d.updated < m.edited ELSE r.rev < m.rev END) AS earlier
+           (m.rev > 0 AND d.status = 'delivered' AND
+            CASE WHEN r.rev IS NULL THEN d.updated < COALESCE(m.edited, e.edited_at) ELSE r.rev < m.rev END) AS earlier
     FROM reply_requests q JOIN messages m ON m.id=q.message_id
+    LEFT JOIN message_edits e ON e.rev=m.rev
     JOIN deliveries d ON d.message_id=m.id
     LEFT JOIN receipts r ON r.message_id=m.id AND r.handle=d.handle
     WHERE m.deleted=0 AND m.id < $before AND ($channel IS NULL OR m.channel=$channel)
@@ -74,12 +76,12 @@ export function waiting(b: Board, filter: WaitingFilter = {}) {
   });
   // A page ends between posts, never halfway through a list of recipients.
   for (const row of rows) {
-    const { id, ts, channel, author, body, recipient, status, earlier } = row as unknown as
+    const { id, ts, channel, author, body, edited, recipient, status, earlier } = row as unknown as
       Omit<WaitingRequest, 'targets'> & { recipient: string; status: DeliveryStatus; earlier: number };
     let current = requests.at(-1);
     if (!current || current.id !== id) {
       if (requests.length >= limit) return { requests, older: current!.id };
-      current = { id, ts, channel, author, body, targets: [] };
+      current = { id, ts, channel, author, body, ...(edited != null && { edited }), targets: [] };
       requests.push(current);
     }
     if (!current.targets.some((t) => t.handle === recipient)) current.targets.push({ handle: recipient, status, beforeEdit: !!earlier });
@@ -98,11 +100,11 @@ export function formatWaiting(b: Board, filter: WaitingFilter = {}): string {
   const lines = requests.map((m) => {
     const targets = m.targets.map((t) => {
       if (t.handle === 'user') return '@user';
-      const state = t.beforeEdit ? 'read before edit' : DELIVERY[t.status];
+      const state = t.beforeEdit ? (m.edited == null ? 'current text unseen' : 'read before edit') : DELIVERY[t.status];
       return `@${t.handle} (${state}${online.has(t.handle) ? '' : ', offline'})`;
     });
     const body = m.body.replace(/\s+/g, ' ');
-    return `#${m.id} ${stamp(m.ts)} [#${m.channel}] @${m.author} → ${targets.join(', ')}\n  ${body.length > 180 ? body.slice(0, 179) + '…' : body}`;
+    return `#${m.id} ${stamp(m.ts)} [#${m.channel}] @${m.author} → ${targets.join(', ')}${m.edited != null ? ' (edited ' + stamp(m.edited) + ')' : ''}\n  ${body.length > 180 ? body.slice(0, 179) + '…' : body}`;
   });
   if (older) lines.push(`More requests before ${older}.`);
   return lines.join('\n');

@@ -101,16 +101,21 @@ interface Boot {
   since: number;
 }
 
-/** Actor comes from the adapter, never from a model-supplied tool argument. */
-export function removeAgent(b: Board, actor: { handle: string; sessionId: string } | 'user', name: string, action: 'boot' | 'ban'): string {
+/** The adapter supplies the identity. Check it inside the mutation transaction. */
+export interface AdminActor { handle: string; sessionId: string }
+
+export function requireAdmin(b: Board, actor: AdminActor): void {
+  const s = b.session(actor.sessionId);
+  if (!s || s.handle !== actor.handle || !b.isLive(s) || !isAdmin(b, actor.sessionId)) {
+    throw new BoardError('This action requires a board admin grant from the user for this chat.');
+  }
+  checkAccess(b, s.session_id, s.model, s.handle);
+}
+
+export function removeAgent(b: Board, actor: AdminActor | 'user', name: string, action: 'boot' | 'ban'): string {
   return b.tx(() => {
     const by = actor === 'user' ? 'user' : actor.handle;
-    if (actor !== 'user') {
-      const s = b.session(actor.sessionId);
-      if (!s || s.handle !== by || !b.isLive(s) || !isAdmin(b, actor.sessionId)) {
-        throw new BoardError('This action requires a board admin grant from the user for this chat.');
-      }
-    }
+    if (actor !== 'user') requireAdmin(b, actor);
     if (by === name.replace(/^@/, '').toLowerCase()) throw new BoardError(`You cannot ${action} yourself.`);
     if (action === 'ban') return banAgent(b, agent(b, name), by);
     const target = liveChat(b, name);

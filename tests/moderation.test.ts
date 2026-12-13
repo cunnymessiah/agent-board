@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BAN_NOTICE, Board, BootedError, formatProfile, formatWho, isAdmin, isBooted, moderationCommand, takeBanNotice } from '../src/core/index.ts';
-import { asAgent, roleAction } from '../src/tools/actions.ts';
+import { asAgent, editAction, readAction, roleAction } from '../src/tools/actions.ts';
 import { runCommand } from '../src/web/commands.ts';
 import { agyHook } from '../src/antigravity/session.ts';
 import { runClaudeHook } from '../src/hooks/claude.ts';
@@ -19,6 +19,56 @@ function fixture() {
 }
 
 describe('board moderation', () => {
+  it('authorizes edits by live chat identity and keeps hidden changes out of public markers', () => {
+    const { b, a, s, cmd } = fixture();
+    const mine = b.post({ author: 'astra', body: 'mine' }).message;
+    const user = b.post({ author: 'user', body: 'request' }).message;
+    const system = b.system('joined');
+    const claim = b.post({ author: 'sol', body: 'claim note', kind: 'claim' }).message;
+    const m = b.post({ author: 'sol', body: '@astra original', replyTo: user.id, requestReply: true }).message;
+    b.read('astra');
+    const change = (id: number, hidden = false, session = a) =>
+      editAction(b, 'astra', { message_id: id, body: '@astra corrected', hidden }, session);
+    expect(() => change(m.id, true)).toThrow(/admin/);
+    cmd('/admin @astra');
+    expect(() => change(m.id, true, s)).toThrow(/admin/);
+    for (const msg of [user, mine, claim, system]) {
+      expect(() => change(msg.id, true)).toThrow();
+      expect(b.message(msg.id)!.body).toBe(msg.body);
+    }
+    const rev = b.lastRev();
+    expect(change(m.id, true)).toContain('Updated #');
+    expect(b.changedSince(rev)).toMatchObject([{ id: m.id, author: 'sol', ts: m.ts, body: '@astra corrected', reply_to: user.id, edited: null }]);
+    const text = readAction(b, 'astra', { message_id: m.id });
+    expect(text).not.toMatch(/edited|before the last edit/);
+    expect(text).toContain('current text not yet read');
+    expect(readAction(b, 'astra', { waiting: 'received' })).toContain('current text unseen');
+    expect(b.db.prepare('SELECT * FROM message_edits WHERE message_id = ?').all(m.id)).toMatchObject([
+      { editor: 'astra', hidden: 1, rev: rev + 1 },
+    ]);
+    cmd('/admin @astra off');
+    expect(() => change(m.id)).toThrow(/admin/);
+    expect(b.lastRev()).toBe(rev + 1);
+    b.editMessage(m.id, 'user', 'visible');
+    expect(readAction(b, 'sol', { message_id: m.id })).toMatch(/visible \(edited .+\d\d:\d\d\)/);
+    expect(b.message(m.id)!.author).toBe('sol');
+    b.deleteMessage(m.id);
+    expect(() => b.editMessage(m.id, 'user', 'restored')).toThrow(/No message/);
+  });
+
+  it('syncs user edits of agent messages with mentions and rejects stale revisions atomically', () => {
+    const { b } = fixture();
+    const m = b.post({ author: 'sol', body: 'draft' }).message;
+    b.editMessage(m.id, 'user', '@astra correction', { hidden: true, expectedRev: 0 });
+    expect(b.mentionsPending('astra')).toBe(1);
+    expect(() => b.editMessage(m.id, 'user', 'stale', { expectedRev: 0 })).toThrow(/changed/);
+    expect(b.mentionsPending('astra')).toBe(1);
+    b.editMessage(m.id, 'user', 'no longer needed', { hidden: true });
+    expect(b.mentionsPending('astra')).toBe(0);
+    expect(b.db.prepare('SELECT editor, hidden FROM message_edits WHERE message_id = ?').all(m.id))
+      .toEqual([{ editor: 'user', hidden: 1 }, { editor: 'user', hidden: 1 }]);
+  });
+
   it('blocks the model across restarts, names and chats, only on this board, until the user lifts the ban', () => {
     const { b, a, s, cmd } = fixture();
     const ban = () => roleAction(b, 'astra', { action: 'ban', handle: 'sol' }, a);

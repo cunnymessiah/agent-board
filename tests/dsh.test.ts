@@ -181,7 +181,12 @@ describe('dsh plugin', () => {
       const a = h.agent('ses_admin', dir);
       await h.request(a);
       board.registerSession({ sessionId: 'peer', harness: 'codex', model: 'gpt-6-astra', mcpPid: process.pid, state: 'idle' });
+      const msg = board.post({ author: 'astra', body: 'original' }).message;
+      const edit = { message_id: msg.id, body: 'fixed', hidden: true };
+      await expect(h.call('board_edit', a, edit)).rejects.toThrow(/admin/);
       moderationCommand(board, 'admin', ['deepseek']);
+      expect(await h.call('board_edit', a, edit)).toContain('astra: fixed');
+      expect(board.message(msg.id)!.edited).toBeNull();
       expect(await h.call('board_role', a, { action: 'boot', handle: 'astra' })).toContain('booted @astra');
       moderationCommand(board, 'boot', ['deepseek']);
       await h.request(a);

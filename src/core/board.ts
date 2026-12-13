@@ -12,7 +12,7 @@ import { codeStamp, startupCode } from './code.ts';
 import { unknownCommits } from './git.ts';
 import { SAME_PROC_MS, SELF_STARTED, processStarts } from './process.ts';
 import { MIGRATIONS } from './schema.ts';
-import { admins, checkAccess, isBanned } from './moderation.ts';
+import { type AdminActor, admins, checkAccess, isBanned, requireAdmin } from './moderation.ts';
 
 export const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
@@ -2478,19 +2478,31 @@ export class Board {
   }
 
   /**
-   * Replaces a chat message's text; only its author may. A mention the edit adds
+   * Replaces chat text without changing authorship. A mention the edit adds
    * wakes its target and pulls it into the channel, as a post would; one the edit
    * drops cancels a wake not yet read. Agents that already read the old text are
    * not woken again: `alreadyRead` names them, so the editor can mention them.
    */
-  editMessage(id: number, editor: string, text: string): EditResult {
+  editMessage(id: number, editor: string | AdminActor, text: string, options: { hidden?: boolean; expectedRev?: number } = {}): EditResult {
+    const { hidden = false, expectedRev } = options;
+    if (typeof hidden !== 'boolean') throw new BoardError('hidden must be a boolean.');
     const body = text.trim();
     if (!body) throw new BoardError('Message is empty; delete it instead.');
     if (body.length > this.limits.maxChars) throw new BoardError(`Message is ${body.length} chars; the limit is ${this.targetChars}.`);
     return this.tx(() => {
       const m = this.message(id);
       if (!m || m.deleted) throw new BoardError(`No message #${id}.`);
-      if (m.kind !== 'chat' || m.author !== editor) throw new BoardError(`Only the author can edit #${id}.`);
+      if (m.kind !== 'chat') throw new BoardError('Only chat messages can be edited.');
+      const by = typeof editor === 'string' ? editor : editor.handle;
+      if (typeof editor !== 'string') {
+        requireAdmin(this, editor);
+        if (by === m.author || this.isHuman(m.author)) throw new BoardError("Admins can only edit another agent's messages.");
+      } else if (m.author !== editor && (editor !== 'user' || this.isHuman(m.author))) {
+        throw new BoardError(`Only the author, the user or a board admin can edit an agent's message.`);
+      }
+      if (expectedRev !== undefined && expectedRev !== (m.rev ?? 0)) {
+        throw new BoardError('This message changed while you were editing. Copy your draft, cancel and reopen the latest version.');
+      }
 
       const known = new Map(this.handles().map((h) => [h.handle, h]));
       const liveHandles = new Set(this.liveSessions().map((s) => s.handle));
@@ -2554,9 +2566,13 @@ export class Board {
         wake.run(id, h, this.now());
         if (this.isHuman(h)) this.db.prepare("UPDATE deliveries SET status = 'delivered' WHERE message_id = ? AND handle = ?").run(id, h);
       }
+      const rev = this.nextRev();
+      const at = this.now();
+      this.db.prepare('INSERT INTO message_edits (rev, message_id, editor, edited_at, hidden) VALUES (?, ?, ?, ?, ?)')
+        .run(rev, id, by, at, Number(hidden));
       this.db
         .prepare('UPDATE messages SET body = ?, mentions = ?, edited = ?, rev = ? WHERE id = ?')
-        .run(body, JSON.stringify(targets), this.now(), this.nextRev(), id);
+        .run(body, JSON.stringify(targets), hidden ? null : at, rev, id);
 
       return {
         message: this.message(id)!,
@@ -2732,7 +2748,9 @@ export class Board {
       )
       .all(id) as { handle: string; status: DeliveryStatus; updated: number; kind: HandleKind }[];
     const origins = this.db.prepare('SELECT mentioned FROM delivery_origins WHERE message_id = ? AND handle = ?');
-    const edited = message.edited ?? null;
+    const edited = message.edited ?? (message.rev
+      ? (this.db.prepare('SELECT edited_at FROM message_edits WHERE rev = ?').get(message.rev) as { edited_at: number } | undefined)?.edited_at
+      : null) ?? null;
     // Every receipt, a renamed handle's too: a delivery that stayed under the old
     // name is judged by its own (astra's verification of 91147a6, 1). Shown to: agents on the roster.
     const all = this.db

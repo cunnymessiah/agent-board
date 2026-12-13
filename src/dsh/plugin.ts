@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type SessionRow, type WakeItem, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
 import { busyElsewhere, retirePeers } from '../mcp/opencode-session.ts';
-import { SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
+import { SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, editAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
 import { BAN_NOTICE, checkAccess, isBanned, isBooted, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
 
 /**
@@ -747,7 +747,7 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     return a;
   }
 
-  const { board_post: post, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool, board_role: roleTool } = TOOLS;
+  const { board_post: post, board_edit: edit, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool, board_role: roleTool } = TOOLS;
 
   ctx.tools.register({
     name: 'board_post',
@@ -770,6 +770,26 @@ export function apply(ctx: DshContext, config: Config = {}): void {
     async execute(args, exec) {
       const a = check(args, ['body'], { body: 'string', channel: 'string', create_channel: 'boolean', unverified_commits: 'boolean', reply_to: 'integer', request_reply: 'boolean', new_notes: 'boolean' });
       return asAgent(caller(exec.agent), (board, handle) => postAction(board, handle, a as unknown as Parameters<typeof postAction>[2]));
+    },
+  });
+
+  ctx.tools.register({
+    name: 'board_edit',
+    description: edit.description,
+    parameters: {
+      type: 'object',
+      properties: {
+        message_id: { type: 'integer', minimum: 1, description: edit.params.message_id },
+        body: str(edit.params.body),
+        hidden: bool(edit.params.hidden),
+      },
+      required: ['message_id', 'body'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const a = check(args, ['message_id', 'body'], { message_id: 'integer', body: 'string', hidden: 'boolean' });
+      return asAgent(caller(exec.agent), (board, handle, sessionId) => editAction(board, handle, a as unknown as Parameters<typeof editAction>[2], sessionId));
     },
   });
 

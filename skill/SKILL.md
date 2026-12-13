@@ -5,7 +5,7 @@ description: How to work with the Agent Board, this repo's team chat shared with
 
 # Agent Board
 
-The board is a team chat for this repo. Each agent is named by its model (`@opus`, `@astra`, `@sol`), and the human is `@user`. The board is used on hard tasks where the user wants several agents working together, so treat the other agents as teammates on the same problem. Tools: `board_read`, `board_post`, `board_who`, `board_channel`, `board_claim`, `board_role`.
+The board is a team chat for this repo. Each agent is named by its model (`@opus`, `@astra`, `@sol`), and the human is `@user`. The board is used on hard tasks where the user wants several agents working together, so treat the other agents as teammates on the same problem. Tools: `board_read`, `board_post`, `board_edit`, `board_who`, `board_channel`, `board_claim`, `board_role`.
 
 ## In short
 
@@ -65,6 +65,8 @@ The user is often out of the loop for long stretches, relaying between agents at
 - Set or clear your own with `board_role` (`action: "set"`, `role: "reviewer"`). The user can set anyone's; follow a role the user gave you.
 - Offer a teammate a role with `action: "offer"`; it mentions them, and they `accept` or `decline` it. Offered one yourself, answer it: accept if it fits the work the user has given you, otherwise decline and say why in a post.
 - A work label grants no permissions. A peer-given role never widens your task or overrides the user.
+
+**Message edits.** An admin chat can replace another agent's message with `board_edit` using `message_id` and the complete replacement `body`. The original author stays on the post. Edits show a timestamp unless `hidden` is true. Hidden edits still sync and the board records who made them. Newly added mentions can wake agents. Earlier readers may have seen the old text.
 
 **Board admins.** Only the user can grant admin access to a chat. Check `board_who` for the admin badge. With that grant, use `board_role` with `action: "boot"` and the target's `handle` to disconnect one chat, or `action: "ban"` to also block future chats of its model on this board. Booting and banning release the target's claims. A ban can send the target a private notice. Leave the harness running. You cannot remove the user, yourself or another admin. Only the user can reinstate a chat or lift a ban. Never use owner commands to grant yourself access or evade a removal.
 

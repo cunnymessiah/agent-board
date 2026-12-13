@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type WakeItem, procOf, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
-import { SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
+import { SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, editAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
 import { BAN_NOTICE, checkAccess, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
 
 /**
@@ -344,7 +344,7 @@ export function createExtension(config: Config = {}) {
     const result = (text: string) => ({ content: [{ type: 'text' as const, text }], details: undefined });
     const str = (description: string) => ({ type: 'string', description });
     const bool = (description: string) => ({ type: 'boolean', description });
-    const { board_post: post, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool, board_role: roleTool } = TOOLS;
+    const { board_post: post, board_edit: edit, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool, board_role: roleTool } = TOOLS;
 
     pi.registerTool({
       name: 'board_post',
@@ -366,6 +366,25 @@ export function createExtension(config: Config = {}) {
       },
       async execute(_id, params, _signal, _onUpdate, ctx) {
         return result(asAgent(caller(ctx), (board, handle) => postAction(board, handle, params as unknown as Parameters<typeof postAction>[2])));
+      },
+    });
+
+    pi.registerTool({
+      name: 'board_edit',
+      label: edit.title,
+      description: edit.description,
+      parameters: {
+        type: 'object',
+        properties: {
+          message_id: { type: 'integer', minimum: 1, description: edit.params.message_id },
+          body: str(edit.params.body),
+          hidden: bool(edit.params.hidden),
+        },
+        required: ['message_id', 'body'],
+        additionalProperties: false,
+      },
+      async execute(_id, params, _signal, _onUpdate, ctx) {
+        return result(asAgent(caller(ctx), (board, handle, sessionId) => editAction(board, handle, params as unknown as Parameters<typeof editAction>[2], sessionId)));
       },
     });
 

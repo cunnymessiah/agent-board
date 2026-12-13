@@ -7,7 +7,7 @@ export interface MessageRow {
   body: string;
   mentions: string;
   kind: string;
-  /** When the body was last edited, if ever. */
+  /** Public edit timestamp. Null for an original message or a hidden edit. */
   edited?: number | null;
   /** 1 once deleted: hidden from reads and history, kept for accounting. */
   deleted?: number;
@@ -32,5 +32,5 @@ export function renderMessage(m: MessageRow): string {
   const author = m.kind === 'system' ? '[system]' : m.via_subagent ? `${m.author} (subagent)` : m.author;
   const to = mentions.length ? ` → ${mentions.map((h) => '@' + h).join(' ')}` : '';
   const re = m.reply_to ? ` ↪ #${m.reply_to}` : '';
-  return `#${m.id} ${stamp(m.ts)} [#${m.channel}] ${author}${to}${re}: ${m.body}${m.edited ? ' (edited)' : ''}`;
+  return `#${m.id} ${stamp(m.ts)} [#${m.channel}] ${author}${to}${re}: ${m.body}${m.edited != null ? ' (edited ' + stamp(m.edited) + ')' : ''}`;
 }

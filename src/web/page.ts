@@ -325,7 +325,13 @@ export const PAGE = /* html */ `<!doctype html>
   .msg.editing { background: var(--row-hover); }
   .edit-box textarea { width: 100%; resize: none; border: 0; border-radius: 8px; margin: 4px 0 2px; padding: 8px 12px; max-height: 50vh;
                        background: var(--input); color: var(--text); font: inherit; outline: none; }
-  .edit-help { font-size: 12px; color: var(--muted); }
+  .edit-help { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
+  .edit-help label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; color: var(--text); }
+  .edit-help input { margin: 0; cursor: pointer; accent-color: var(--accent); }
+  .edit-help button { padding: 3px 8px; border: none; border-radius: 4px; font: inherit; color: var(--link); background: none; cursor: pointer; }
+  .edit-help button:hover { text-decoration: underline; }
+  .edit-help button.save { background: var(--accent); color: white; font-weight: 600; }
+  .edit-help button:disabled { cursor: default; opacity: .65; }
   .body .edited { font-size: 11px; color: var(--faint); margin-left: 4px; }
   .body { white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg.me { background: var(--me-bg); }
@@ -748,9 +754,9 @@ ${SPRITE}
   }
 
   function messageBody(m) {
-    if (!m.edited) return renderBody(m.body);
-    const mark = node('span', 'edited', '(edited)');
-    mark.title = 'Edited ' + stamp(m.edited);
+    if (m.edited == null) return renderBody(m.body);
+    const mark = node('span', 'edited', '(edited ' + stamp(m.edited) + ')');
+    mark.title = 'Edited ' + new Date(m.edited).toLocaleString();
     return renderBody(m.body, [mark]);
   }
 
@@ -782,7 +788,7 @@ ${SPRITE}
   }
 
   // Hover actions: the number agents cite, reply (mention the author), edit
-  // (your own posts), delete (any message; click twice, or shift-click).
+  // (chat messages), delete (any message; click twice, or shift-click).
   function toolbar(m, row) {
     const bar = node('div', 'actions');
     // Who has read it, asked on hover so it's current.
@@ -803,7 +809,7 @@ ${SPRITE}
       });
       bar.append(reply);
     }
-    if (m.kind === 'chat' && m.author === 'user') {
+    if (m.kind === 'chat') {
       const edit = iconButton('Edit', ICONS.edit);
       edit.addEventListener('click', () => startEdit(m, row));
       bar.append(edit);
@@ -847,8 +853,10 @@ ${SPRITE}
     const box = node('div', 'edit-box');
     const ta = node('textarea');
     ta.dataset.edit = String(m.id);
-    ta.value = draft === undefined ? m.body : draft;
-    drafts.set(m.id, ta.value);
+    ta.setAttribute('aria-label', 'Edit message #' + m.id + ' from ' + m.author);
+    const state = draft || { text: m.body, hidden: false, rev: m.rev || 0 };
+    ta.value = state.text;
+    drafts.set(m.id, state);
     ta.rows = 1;
     const close = () => {
       drafts.delete(m.id);
@@ -858,13 +866,29 @@ ${SPRITE}
       ta.style.height = 'auto';
       ta.style.height = ta.scrollHeight + 'px';
     };
-    box.append(ta, node('div', 'edit-help', 'escape to cancel · enter to save'));
+    const help = node('div', 'edit-help');
+    const label = node('label');
+    label.title = 'Hide the edited timestamp. The board still records the editor and time.';
+    const hidden = node('input');
+    hidden.type = 'checkbox';
+    hidden.checked = state.hidden;
+    hidden.addEventListener('change', () => { state.hidden = hidden.checked; });
+    label.append(hidden, 'Hidden edit');
+    const cancelButton = node('button', '', 'Cancel');
+    const saveButton = node('button', 'save', 'Save');
+    cancelButton.type = saveButton.type = 'button';
+    help.append(label, node('span', '', 'Esc to cancel · Enter to save'), cancelButton, saveButton);
+    box.append(ta, help);
     row.querySelector('.content').append(box);
     const save = async () => {
+      if (saveButton.disabled) return;
       const text = ta.value.trim();
       if (text === m.body) return close();
       if (!text) return setHint('An edit can’t be empty: delete the message instead.', true);
-      const r = await api('/api/edit', { id: m.id, body: text });
+      saveButton.disabled = cancelButton.disabled = hidden.disabled = ta.readOnly = true;
+      const r = await api('/api/edit', { id: m.id, body: text, hidden: hidden.checked, expectedRev: state.rev })
+        .catch(() => ({ error: 'Could not confirm the edit. Your draft is still open.' }));
+      saveButton.disabled = cancelButton.disabled = hidden.disabled = ta.readOnly = false;
       if (r.error) return setHint(r.error, true);
       // Saved: close the editor even if the stream already brought this version
       // and applyChange has nothing left to apply (astra's edit review R3).
@@ -873,10 +897,11 @@ ${SPRITE}
       setHint(r.notice || '');
     };
     ta.addEventListener('input', () => {
-      drafts.set(m.id, ta.value);
+      state.text = ta.value;
       grow();
     });
-    ta.addEventListener('keydown', (e) => {
+    const editKey = (e) => {
+      if (saveButton.disabled) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         close();
@@ -884,7 +909,11 @@ ${SPRITE}
         e.preventDefault();
         save();
       }
-    });
+    };
+    ta.addEventListener('keydown', editKey);
+    hidden.addEventListener('keydown', editKey);
+    cancelButton.addEventListener('click', close);
+    saveButton.addEventListener('click', save);
     grow();
     if (caret === null) return;
     ta.focus();
@@ -920,10 +949,10 @@ ${SPRITE}
   // Reopens unsaved edits after a redraw. A draft whose message isn't shown here
   // (another channel's) waits for it; one whose message was deleted is dropped.
   function restoreDrafts(focused) {
-    for (const [id, text] of drafts) {
+    for (const [id, draft] of drafts) {
       const m = msgs.find((x) => x.id === id);
       const row = m && el('log').querySelector('[data-id="' + id + '"]');
-      if (row) startEdit(m, row, text, focused && focused.id === id ? focused : null);
+      if (row) startEdit(m, row, draft, focused && focused.id === id ? focused : null);
       else if (latest.get(id) && latest.get(id).deleted) drafts.delete(id);
     }
   }
@@ -1285,6 +1314,7 @@ ${SPRITE}
       const who = node('b', '', m.kind === 'system' ? 'board' : m.author);
       if (m.kind !== 'system') who.style.color = lookOf(m.author).color;
       where.append(who, ' in #' + m.channel + ' · ' + stamp(m.ts));
+      if (m.edited != null) where.append(' (edited ' + stamp(m.edited) + ')');
       const text = node('div', 'text');
       text.append(...highlight(excerpt(m.body, searched.terms), searched.terms));
       row.append(where, text);

@@ -290,7 +290,7 @@ describe('board web composer', () => {
 
     const call = (path: string, payload: unknown, headers = json) => post(port, JSON.stringify(payload), headers, path);
     expect((await call('/api/edit', { id: mine.id, body: 'x' }, { ...json, 'x-board-token': 'nope' })).status).toBe(403);
-    expect((await call('/api/edit', { id: theirs.id, body: 'mine now' })).body.error).toMatch(/Only the author/);
+    expect((await call('/api/edit', { id: theirs.id, body: 'bad', hidden: 'true' })).status).toBe(400);
     const edit = await call('/api/edit', { id: mine.id, body: 'use b0271fa @opus' });
     expect(edit.body.message).toMatchObject({ body: 'use b0271fa @opus', mentions: ['opus'] });
     expect(edit.body.notice).toMatch(/Offline.*@opus.*Already read by @astra: they won't see the edit unless you mention them\./);
@@ -302,6 +302,21 @@ describe('board web composer', () => {
     expect(deleted).toMatchObject({ id: theirs.id, deleted: true });
     const history = JSON.parse((await get(port, '/api/messages?channel=general')).body);
     expect(history.map((m: any) => m.id)).toEqual([mine.id]);
+  });
+
+  it('lets the user correct an agent, hide the edit label and reject stale drafts', async () => {
+    const { board, port, json } = await withToken();
+    const original = board.post({ author: 'astra', body: 'original' }).message;
+    const edit = (args: object) => post(port, JSON.stringify({ id: original.id, ...args }), json, '/api/edit');
+    const visible = (await edit({ body: 'fixed', expectedRev: 0 })).body.message;
+    expect(visible).toMatchObject({ author: 'astra', body: 'fixed', ts: original.ts });
+    expect(visible.edited).toBeGreaterThan(0);
+    expect((await edit({ body: 'stale', expectedRev: 0 })).body.error).toMatch(/changed/);
+    const result = (await edit({ body: 'quiet', hidden: true, expectedRev: visible.rev })).body.message;
+    expect(result).toMatchObject({ author: 'astra', body: 'quiet', edited: null });
+    expect(result.rev).toBeGreaterThan(visible.rev);
+    expect(JSON.parse((await get(port, '/api/message?id=' + original.id)).body)).toMatchObject(result);
+    expect((await edit({ id: board.system('notice').id, body: 'nope' })).status).toBe(400);
   });
 
   it('replays edits and deletes made between the page snapshot and its subscription (astra edit review #2)', async () => {

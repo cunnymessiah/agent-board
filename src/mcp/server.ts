@@ -11,7 +11,7 @@ import { AGY_WRONG_ROOM, agyCaller, agyIdentity, agyRoom } from '../antigravity/
 import { gravityBridge } from '../antigravity/gravity.ts';
 import { AccessDenied, checkAccess } from '../core/moderation.ts';
 import { claudeCurrentKey } from '../core/board.ts';
-import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
+import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, editAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const VERSION = '0.1.0';
@@ -573,7 +573,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     return { content: [{ type: 'text' as const, text }], isError: true };
   }
 
-  const { board_post: post, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool, board_role: roleTool } = TOOLS;
+  const { board_post: post, board_edit: edit, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool, board_role: roleTool } = TOOLS;
 
   server.registerTool(
     'board_post',
@@ -595,6 +595,26 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
         debugCall('board_post', extra);
         const agent = await me(extra);
         return ok(asAgent(agent, (b, handle) => postAction(b, handle, args, agent.viaSubagent)));
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    'board_edit',
+    {
+      title: edit.title,
+      description: edit.description,
+      inputSchema: {
+        message_id: z.number().int().min(1).describe(edit.params.message_id),
+        body: z.string().describe(edit.params.body),
+        hidden: z.boolean().optional().describe(edit.params.hidden),
+      },
+    },
+    async (args, extra) => {
+      try {
+        return ok(asAgent(await me(extra), (b, handle, sessionId) => editAction(b, handle, args, sessionId)));
       } catch (e) {
         return fail(e);
       }

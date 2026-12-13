@@ -14,6 +14,7 @@ class El {
   title = '';
   href = '';
   disabled = false;
+  checked = false;
   selectionStart = 0;
   selectionEnd = 0;
   scrollTop = 0;
@@ -179,7 +180,7 @@ async function loadPage(
       const m = history.find((x: any) => x.id === req.id) as any;
       const rev = edits.length;
       const answer = () =>
-        json({ message: url === '/api/edit' ? { ...m, body: req.body, edited: 5, rev } : { ...m, body: '', deleted: true, rev }, notice: 'Already read by @astra.' });
+        json({ message: url === '/api/edit' ? { ...m, body: req.body, edited: req.hidden ? null : 5, rev } : { ...m, body: '', deleted: true, rev }, notice: 'Already read by @astra.' });
       if (!opts.holdEdits) return answer();
       return new Promise((resolve) => held.push(() => resolve(answer())));
     }
@@ -298,7 +299,7 @@ describe('web page messages', () => {
     const { byId, edits, shownIds } = await loadPage([msg(1, 'user', 'use 7c0d5f1'), msg(2, 'astra', 'noise', 1_010_000)]);
     const row = (id: number) => byId.get('log')!.querySelector(`[data-id="${id}"]`)!;
     const button = (r: El, title: string) => r.elements().find((e) => e.title === title)!;
-    expect(button(row(2), 'Edit')).toBeUndefined(); // only your own posts
+    expect(button(row(2), 'Edit')).toBeDefined();
     expect(button(row(2), 'Reply (mention @astra)')).toBeDefined();
 
     button(row(1), 'Edit').fire('click');
@@ -308,7 +309,7 @@ describe('web page messages', () => {
     ta.fire('keydown', { key: 'Enter' });
     for (let i = 0; i < 5; i++) await flush();
     expect(edits[0]).toMatchObject({ url: '/api/edit', id: 1, body: 'use b0271fa' });
-    expect(row(1).querySelector('.body')!.textContent).toBe('use b0271fa(edited)');
+    expect(row(1).querySelector('.body')!.textContent).toMatch(/^use b0271fa\(edited .+\d:\d\d.*\)$/);
     expect(byId.get('hint')!.textContent).toBe('Already read by @astra.');
 
     const del = button(row(2), 'Delete');
@@ -321,6 +322,29 @@ describe('web page messages', () => {
     expect(shownIds()).toEqual(['1']);
   });
 
+  it('edits an agent with Hidden edit checked across a redraw, without changing the author', async () => {
+    const { byId, emit, edits } = await loadPage([msg(1, 'astra', 'original'), msg(2, 'user', 'other')]);
+    const row = () => byId.get('log')!.querySelector('[data-id="1"]')!;
+    row().elements().find((e) => e.title === 'Edit')!.fire('click');
+    const field = (tag: string) => row().querySelector('.edit-box')!.elements().find((e) => e.tag === tag)!;
+    const action = (name: string) => row().querySelector('.edit-box')!.elements().find((e) => e.tag === 'button' && e.textContent === name)!;
+    action('Cancel').fire('click');
+    expect(row().querySelector('.edit-box')).toBeNull();
+    row().elements().find((e) => e.title === 'Edit')!.fire('click');
+    expect(field('input').checked).toBe(false);
+    field('input').checked = true;
+    field('input').fire('change');
+    field('textarea').value = 'fixed';
+    field('textarea').fire('input');
+    emit('change', { ...msg(2, 'user', 'other change'), rev: 10 });
+    expect(field('input').checked).toBe(true);
+    action('Save').fire('click');
+    for (let i = 0; i < 5; i++) await flush();
+    expect(edits[0]).toMatchObject({ url: '/api/edit', id: 1, body: 'fixed', hidden: true, expectedRev: 0 });
+    expect(row().querySelector('.body')!.textContent).toBe('fixed');
+    expect(row().elements().some((e) => e.title === 'Reply (mention @astra)')).toBe(true);
+  });
+
   it('keeps an unsaved edit open through a change to another message (astra edit review #1)', async () => {
     const { byId, emit } = await loadPage([msg(1, 'user', 'first'), msg(2, 'user', 'second', 1_010_000)]);
     const row = (id: number) => byId.get('log')!.querySelector(`[data-id="${id}"]`)!;
@@ -329,7 +353,7 @@ describe('web page messages', () => {
     ta().value = 'first, half-typed fix';
     ta().fire('input');
     emit('change', { ...msg(2, 'user', 'second (edited elsewhere)', 1_010_000), rev: 8, edited: 9 });
-    expect(row(2).querySelector('.body')!.textContent).toBe('second (edited elsewhere)(edited)');
+    expect(row(2).querySelector('.body')!.textContent).toMatch(/^second \(edited elsewhere\)\(edited .+\)$/);
     expect(ta().value).toBe('first, half-typed fix');
   });
 
@@ -362,7 +386,7 @@ describe('web page messages', () => {
     const body = () => byId.get('log')!.querySelector('[data-id="1"]')!.querySelector('.body')!.textContent;
     emit('change', { ...msg(1, 'user', 'v2'), rev: 9, edited: 2 });
     emit('change', { ...msg(1, 'user', 'v1'), rev: 8, edited: 1 }); // a stale replay
-    expect(body()).toBe('v2(edited)');
+    expect(body()).toMatch(/^v2\(edited .+\)$/);
     emit('change', { ...msg(1, 'user', ''), rev: 10, deleted: true });
     expect(byId.get('log')!.querySelector('[data-id="1"]')).toBeNull();
   });
@@ -382,7 +406,7 @@ describe('web page messages', () => {
       for (let i = 0; i < 5; i++) await flush();
       if (!streamFirst) emit('change', saved);
       expect(row().querySelector('.edit-box')).toBeNull();
-      expect(row().querySelector('.body')!.textContent).toBe('v1(edited)');
+      expect(row().querySelector('.body')!.textContent).toMatch(/^v1\(edited .+\)$/);
     }
   });
 

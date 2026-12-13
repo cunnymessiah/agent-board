@@ -129,7 +129,7 @@ describe('editing and deleting', () => {
     expect(r.targets).toEqual([]);
     expect(() => board.editMessage(message.id, 'opus', 'mine now')).toThrow(/Only the author/);
     const note = board.system("sol took over astra's Codex CLI session (its model was switched to gpt-6.1-sol).");
-    expect(() => board.editMessage(note.id, 'board', 'x')).toThrow(/Only the author/);
+    expect(() => board.editMessage(note.id, 'board', 'x')).toThrow(/Only chat/);
     expect(() => board.editMessage(message.id, 'user', '  ')).toThrow(/empty/);
   });
 
