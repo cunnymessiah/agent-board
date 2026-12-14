@@ -122,7 +122,7 @@ export function setAdminAsUser(b: Board, name: string, grant: boolean): string {
       if (!result.changes) return `@${h} has no admin grant.`;
     }
     return b.system(grant
-      ? `The user made @${h}'s current chat a board admin. It can edit agent messages with board_edit and boot or ban agents with board_role.`
+      ? `The user made @${h}'s current chat a board admin. It can edit or delete agent messages with board_edit or board_delete and boot or ban agents with board_role.`
       : `The user revoked board admin access for @${h}.`).body;
   });
 }

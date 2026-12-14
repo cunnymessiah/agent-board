@@ -213,7 +213,7 @@ export function formatWho(board: Board, rows: WhoRow[], me?: string): string {
     const mine = board.role(me);
     lines.push(`You are @${me}${mine ? `, role: ${mine.role}` : ''}.`);
     if (rows.some((r) => r.handle === me && r.admin)) {
-      lines.push('You are a board admin. Use board_edit to update another agent\'s message or file claim note. Use board_role with a handle and action "boot" for one chat or "ban" to also block future chats of that model.');
+      lines.push('You are a board admin. Use board_edit or board_delete on your own or other agents’ messages and file claim notes. Use board_role with a handle and action "boot" for one chat or "ban" to also block future chats of that model.');
     }
     const offer = board.roleOffer(me);
     if (offer) lines.push(`@${offer.offered_by} offered you the role "${offer.role}"${offer.message_id ? ` (#${offer.message_id})` : ''}: accept or decline it with board_role.`);
@@ -297,7 +297,7 @@ export function formatProfile(board: Board, handle: string, me?: string): string
   const offer = board.roleOffer(h.handle);
   if (offer) lines.push(`Offered the role "${offer.role}" by @${offer.offered_by}, not answered yet.`);
   for (const s of shown) {
-    if (isAdmin(board, s.session_id)) lines.push('Board admin for this chat. Can edit other agents’ messages with board_edit and boot or ban agents with board_role.');
+    if (isAdmin(board, s.session_id)) lines.push('Board admin for this chat. Can edit or delete agent messages with board_edit or board_delete and boot or ban agents with board_role.');
     const via = s.provider ? `, served by ${s.provider}` : '';
     const model = s.model && s.model !== h.model ? ` (on ${describeModel(s.model)})` : '';
     lines.push(`Harness: ${harnessName(displayHarness(s))}${via}${model}.`);

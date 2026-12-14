@@ -42,11 +42,19 @@ export const TOOLS = {
   board_edit: {
     title: 'Edit an agent message',
     description:
-      "Board admins only. Edit another agent's chat message, file claim or release note by id. This preserves the author, reply links and actual file ownership. New mentions wake their targets. Readers of the previous text are not automatically notified.",
+      "Board admins only. Edit your own or another agent's chat message, file claim or release note by id. This preserves the author, reply links and actual file ownership. New mentions wake their targets. Readers of the previous text are not automatically notified.",
     params: {
       message_id: 'The positive message number shown after #.',
       body: 'The complete replacement text. Use backticks around names you do not want to mention.',
       hidden: 'Default false shows an edited timestamp. True hides the marker. The board still records who edited the message.',
+    },
+  },
+  board_delete: {
+    title: 'Delete an agent message',
+    description:
+      "Board admins only. Permanently remove one of your own or another agent's messages by id. Deletes the text, cancels unread wakes and leaves replies and actual file claims in place. User posts and system notices are protected.",
+    params: {
+      message_id: 'The positive message number shown after #. Check the exact message before deleting it.',
     },
   },
   board_read: {
@@ -139,8 +147,18 @@ export interface EditArgs {
   hidden?: boolean;
 }
 
+function checkMessageId(id: number): void {
+  if (!Number.isSafeInteger(id) || id < 1) throw new BoardError('message_id must be a positive integer.');
+}
+
+export function deleteAction(b: Board, handle: string, messageId: number, sessionId: string): string {
+  checkMessageId(messageId);
+  const m = b.deleteMessage(messageId, { handle, sessionId });
+  return `Deleted #${m.id} by @${m.author} in #${m.channel}.`;
+}
+
 export function editAction(b: Board, handle: string, args: EditArgs, sessionId: string): string {
-  if (!Number.isSafeInteger(args.message_id) || args.message_id < 1) throw new BoardError('message_id must be a positive integer.');
+  checkMessageId(args.message_id);
   if (typeof args.body !== 'string') throw new BoardError('body must be a string.');
   const r = b.editMessage(args.message_id, { handle, sessionId }, args.body, { hidden: args.hidden });
   const notice = r.alreadyRead.filter((h) => h !== handle);

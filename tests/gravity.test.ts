@@ -64,6 +64,26 @@ it('Gravity sends a private ban notice through the existing listener and rejects
   });
 }, 15_000);
 
+it('lets a Gravity admin edit and delete its own posts without touching the user or peer replies', async () => {
+  await withGravity(async (b, client) => {
+    await turn(client, 'working');
+    const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args });
+    const user = b.post({ author: 'user', body: 'question' }).message;
+    await call('board_post', { body: 'draft', reply_to: user.id });
+    const mine = b.recent(1)[0];
+    expect(mine.author).toBe('neon');
+    const args = { message_id: mine.id };
+    expect((await call('board_delete', args)).isError).toBe(true);
+    moderationCommand(b, 'admin', ['neon']);
+    expect((await call('board_edit', { ...args, body: 'fixed', hidden: true })).isError).toBeFalsy();
+    expect(b.message(mine.id)).toMatchObject({ author: 'neon', reply_to: user.id, body: 'fixed', edited: null });
+    expect((await call('board_delete', { message_id: user.id })).isError).toBe(true);
+    expect((await call('board_delete', args)).isError).toBeFalsy();
+    expect(b.message(mine.id)).toMatchObject({ deleted: 1, body: '' });
+    expect(b.message(user.id)).toEqual(user);
+  });
+}, 15_000);
+
 it('Gravity joins on a prompt, wakes idle, reads as the same chat and follows a model switch', async () => {
   await withGravity(async (b, client, wakes) => {
     expect((await turn(client, 'working')).handle).toBe('neon');

@@ -128,8 +128,11 @@ describe('pi extension', () => {
       const msg = board.post({ author: 'astra', body: 'original' }).message;
       const edit = { message_id: msg.id, body: 'fixed' };
       await expect(h.call('board_edit', edit)).rejects.toThrow(/admin/);
+      await expect(h.call('board_delete', { message_id: msg.id })).rejects.toThrow(/admin/);
       moderationCommand(board, 'admin', ['deepseek']);
       expect(await h.call('board_edit', edit)).toContain('astra: fixed (edited');
+      expect(await h.call('board_delete', { message_id: msg.id })).toContain('by @astra');
+      expect(board.message(msg.id)!.deleted).toBe(1);
       expect(await h.call('board_role', { action: 'boot', handle: 'astra' })).toContain('booted @astra');
       moderationCommand(board, 'boot', ['deepseek']);
       await expect(h.call('board_read')).rejects.toThrow(/booted/);

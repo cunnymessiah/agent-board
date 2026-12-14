@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { banNotice, Board, BootedError, formatProfile, formatWho, isAdmin, isBooted, moderationCommand, takeBanNotice } from '../src/core/index.ts';
-import { asAgent, claimAction, editAction, readAction, roleAction } from '../src/tools/actions.ts';
+import { asAgent, claimAction, deleteAction, editAction, readAction, roleAction } from '../src/tools/actions.ts';
 import { runCommand } from '../src/web/commands.ts';
 import { agyHook } from '../src/antigravity/session.ts';
 import { runClaudeHook } from '../src/hooks/claude.ts';
@@ -30,9 +30,14 @@ describe('board moderation', () => {
     const change = (id: number, hidden = false, session = a) =>
       editAction(b, 'astra', { message_id: id, body: '@astra corrected', hidden }, session);
     expect(() => change(m.id, true)).toThrow(/admin/);
+    expect(() => change(mine.id, true)).toThrow(/admin/);
     cmd('/admin @astra');
     expect(() => change(m.id, true, s)).toThrow(/admin/);
-    for (const msg of [user, mine, ownClaim, system]) {
+    for (const msg of [mine, ownClaim]) {
+      change(msg.id, true);
+      expect(b.message(msg.id)).toMatchObject({ author: 'astra', body: '@astra corrected', edited: null });
+    }
+    for (const msg of [user, system]) {
       expect(() => change(msg.id, true)).toThrow();
       expect(b.message(msg.id)!.body).toBe(msg.body);
     }
@@ -56,6 +61,42 @@ describe('board moderation', () => {
     expect(() => b.editMessage(m.id, 'user', 'restored')).toThrow(/No message/);
   });
 
+  it('allows admin deletes of agent posts only, without cascading to replies or leaving pending wakes', () => {
+    const { b, a, s, cmd } = fixture();
+    const user = b.post({ author: 'user', body: 'keep this' }).message;
+    const system = b.system('keep this too');
+    const mine = b.post({ author: 'astra', body: '@sol erase this', requestReply: true }).message;
+    const reply = b.post({ author: 'sol', body: 'a reply', replyTo: mine.id }).message;
+    const remove = (id: number, session = a) => deleteAction(b, 'astra', id, session);
+    expect(() => remove(mine.id)).toThrow(/admin/);
+    cmd('/admin @astra');
+    const rev = b.lastRev();
+    for (const target of [user, system]) {
+      expect(() => remove(target.id)).toThrow();
+      expect(b.message(target.id)).toEqual(target);
+    }
+    expect(() => remove(mine.id, s)).toThrow(/admin/);
+    for (const id of [0, -1, 2.5, NaN, Number.MAX_SAFE_INTEGER + 1]) expect(() => remove(id)).toThrow(/positive integer/);
+    expect(b.lastRev()).toBe(rev);
+    expect(b.mentionsPending('sol')).toBe(1);
+    expect(remove(mine.id)).toBe(`Deleted #${mine.id} by @astra in #general.`);
+    expect(b.changedSince(rev)).toMatchObject([{ id: mine.id, deleted: 1, body: '' }]);
+    expect(b.mentionsPending('sol')).toBe(0);
+    expect(b.message(reply.id)).toEqual(reply);
+    expect(readAction(b, 'sol', { message_id: reply.id })).toContain(`#${mine.id} (deleted)`);
+    expect(() => remove(mine.id)).toThrow(/No message/);
+    cmd('/admin @astra off');
+    expect(() => remove(reply.id)).toThrow(/admin/);
+    cmd('/admin @astra');
+    expect(remove(reply.id)).toContain('by @sol');
+    b.deleteMessage(user.id);
+    expect(b.db.prepare('SELECT message_id, deleted_by FROM message_deletions ORDER BY message_id').all()).toEqual([
+      { message_id: user.id, deleted_by: 'user' },
+      { message_id: mine.id, deleted_by: 'astra' },
+      { message_id: reply.id, deleted_by: 'astra' },
+    ]);
+  });
+
   it('allows admin edits of claim and release text while preserving actual ownership and summary receipts', () => {
     const { b, a, cmd } = fixture();
     join_(b, 'claude-opus-5-5');
@@ -71,12 +112,14 @@ describe('board moderation', () => {
     edit(claim.id, 'corrected');
     expect(b.message(claim.id)).toMatchObject({ kind: 'claim', author: 'sol', body: 'corrected' });
     expect(readAction(b, 'opus', {})).toMatch(/corrected \(edited .+\d\d:\d\d\)/);
+    deleteAction(b, 'astra', claim.id, a);
     expect(b.claims()).toEqual(held);
     claimAction(b, 'sol', { action: 'release', paths: 'a.ts' });
     const release = b.recent(1)[0];
     edit(release.id, 'released', true);
     expect(b.message(release.id)).toMatchObject({ kind: 'claim', author: 'sol', body: 'released', edited: null });
     expect(readAction(b, 'astra', { message_id: release.id })).not.toContain('(edited');
+    deleteAction(b, 'astra', release.id, a);
     expect(b.claims()).toEqual([]);
   });
 

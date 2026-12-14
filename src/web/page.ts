@@ -982,7 +982,7 @@ ${SPRITE}
     log.scrollTop = stick ? log.scrollHeight : top;
   }
 
-  const ADMIN_TITLE = 'Board admin. Can edit agent messages and boot or ban agents.';
+  const ADMIN_TITLE = 'Board admin. Can edit or delete agent messages and boot or ban agents.';
   function adminIcon() {
     const badge = node('span', 'admin-icon');
     badge.title = ADMIN_TITLE;

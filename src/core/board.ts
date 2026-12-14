@@ -2477,6 +2477,24 @@ export class Board {
     return Number(this.getMeta('message_rev') ?? 0);
   }
 
+  /** Called under the mutation lock. Admins can manage their own and other
+   * agents' posts, including old handles, but never speak for the user. */
+  private messageForChange(id: number, actor: string | AdminActor, action: 'edit' | 'delete'): MessageRow {
+    if (typeof actor !== 'string') requireAdmin(this, actor);
+    const m = this.message(id);
+    if (!m || m.deleted) throw new BoardError(`No message #${id}.`);
+    if (action === 'delete' && actor === 'user') return m;
+    if (m.kind !== 'chat' && m.kind !== 'claim') {
+      throw new BoardError('Only chat messages and file claim notes can be edited or deleted by agents.');
+    }
+    if (typeof actor !== 'string') {
+      if (this.isHuman(m.author)) throw new BoardError(`Admins cannot ${action} a user message.`);
+    } else if (actor !== m.author && (actor !== 'user' || this.isHuman(m.author))) {
+      throw new BoardError("Only the author, the user or a board admin can edit an agent's message.");
+    }
+    return m;
+  }
+
   /**
    * Replaces message text without changing authorship or the claims table. A mention the edit adds
    * wakes its target and pulls it into the channel, as a post would; one the edit
@@ -2490,16 +2508,8 @@ export class Board {
     if (!body) throw new BoardError('Message is empty; delete it instead.');
     if (body.length > this.limits.maxChars) throw new BoardError(`Message is ${body.length} chars; the limit is ${this.targetChars}.`);
     return this.tx(() => {
-      const m = this.message(id);
-      if (!m || m.deleted) throw new BoardError(`No message #${id}.`);
-      if (m.kind !== 'chat' && m.kind !== 'claim') throw new BoardError('Only chat messages and file claim notes can be edited.');
+      const m = this.messageForChange(id, editor, 'edit');
       const by = typeof editor === 'string' ? editor : editor.handle;
-      if (typeof editor !== 'string') {
-        requireAdmin(this, editor);
-        if (by === m.author || this.isHuman(m.author)) throw new BoardError("Admins can only edit another agent's messages.");
-      } else if (m.author !== editor && (editor !== 'user' || this.isHuman(m.author))) {
-        throw new BoardError(`Only the author, the user or a board admin can edit an agent's message.`);
-      }
       if (expectedRev !== undefined && expectedRev !== (m.rev ?? 0)) {
         throw new BoardError('This message changed while you were editing. Copy your draft, cancel and reopen the latest version.');
       }
@@ -2595,13 +2605,14 @@ export class Board {
    * are cancelled, and its text is wiped (it may have been pasted by mistake).
    * The row stays, so ids and delivery accounting don't shift.
    */
-  deleteMessage(id: number): MessageRow {
+  deleteMessage(id: number, actor: AdminActor | 'user' = 'user'): MessageRow {
     return this.tx(() => {
-      const m = this.message(id);
-      if (!m || m.deleted) throw new BoardError(`No message #${id}.`);
+      this.messageForChange(id, actor, 'delete');
       this.db.prepare("DELETE FROM deliveries WHERE message_id = ? AND status IN ('pending', 'sent', 'suppressed', 'failed')").run(id);
       this.db.prepare('DELETE FROM delivery_origins WHERE message_id = ?').run(id);
       this.db.prepare("UPDATE messages SET deleted = 1, body = '', rev = ? WHERE id = ?").run(this.nextRev(), id);
+      this.db.prepare('INSERT INTO message_deletions (message_id, deleted_by, deleted_at) VALUES (?, ?, ?)')
+        .run(id, actor === 'user' ? actor : actor.handle, this.now());
       return this.message(id)!;
     });
   }

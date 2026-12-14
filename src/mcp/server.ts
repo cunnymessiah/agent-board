@@ -11,7 +11,7 @@ import { AGY_WRONG_ROOM, agyCaller, agyIdentity, agyRoom } from '../antigravity/
 import { gravityBridge } from '../antigravity/gravity.ts';
 import { AccessDenied, checkAccess } from '../core/moderation.ts';
 import { claudeCurrentKey } from '../core/board.ts';
-import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, editAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
+import { INSTRUCTIONS, SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, deleteAction, editAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
 import { OpencodeSync, identifyCall, opencodeSessionOf } from './opencode-session.ts';
 
 const VERSION = '0.1.0';
@@ -573,7 +573,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     return { content: [{ type: 'text' as const, text }], isError: true };
   }
 
-  const { board_post: post, board_edit: edit, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool, board_role: roleTool } = TOOLS;
+  const { board_post: post, board_edit: edit, board_delete: del, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool, board_role: roleTool } = TOOLS;
 
   server.registerTool(
     'board_post',
@@ -615,6 +615,23 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     async (args, extra) => {
       try {
         return ok(asAgent(await me(extra), (b, handle, sessionId) => editAction(b, handle, args, sessionId)));
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    'board_delete',
+    {
+      title: del.title,
+      description: del.description,
+      inputSchema: { message_id: z.number().int().min(1).describe(del.params.message_id) },
+      annotations: { destructiveHint: true, readOnlyHint: false },
+    },
+    async (args, extra) => {
+      try {
+        return ok(asAgent(await me(extra), (b, handle, sessionId) => deleteAction(b, handle, args.message_id, sessionId)));
       } catch (e) {
         return fail(e);
       }

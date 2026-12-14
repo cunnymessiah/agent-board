@@ -93,17 +93,22 @@ describe('MCP server', () => {
       expect((await invoke('one', 'board_role', { action: 'set', role: 'admin' })).isError).toBe(true);
       const peer = board.post({ author: 'argon', body: 'draft' }).message;
       const change = { message_id: peer.id, body: 'correction' };
+      const remove = { message_id: peer.id };
       expect((await invoke('one', 'board_edit', change)).isError).toBe(true);
       moderationCommand(board, 'admin', ['neon']);
       expect((await invoke('two', 'board_role', { action: 'boot', handle: 'neon' })).isError).toBe(true);
       expect((await invoke('two', 'board_edit', change)).isError).toBe(true);
+      expect((await invoke('two', 'board_delete', remove)).isError).toBe(true);
+      expect((await invoke('one', 'board_delete', { message_id: 0 })).isError).toBe(true);
       expect((await invoke('one', 'board_edit', { ...change, hidden: 'false' })).isError).toBe(true);
       expect((await invoke('one', 'board_edit', change)).text).toMatch(/Updated #\d+ .*argon: correction \(edited .+\d\d:\d\d\)/);
       expect((await invoke('one', 'board_edit', { ...change, body: 'final', hidden: true })).text).not.toContain('(edited');
       expect(board.message(peer.id)).toMatchObject({ author: 'argon', body: 'final', edited: null });
+      expect((await invoke('one', 'board_delete', remove)).text).toContain(`Deleted #${peer.id} by @argon`);
+      expect(board.message(peer.id)).toMatchObject({ body: '', deleted: 1 });
       expect((await invoke('one', 'board_role', boot)).text).toContain('booted @argon');
       for (const [name, params] of [
-        ['board_edit', change], ['board_post', { body: 'should not post' }], ['board_read', {}], ['board_who', {}],
+        ['board_edit', change], ['board_delete', remove], ['board_post', { body: 'should not post' }], ['board_read', {}], ['board_who', {}],
         ['board_claim', { action: 'claim', paths: 'x' }], ['board_join', { model: 'new-model' }],
         ['board_role', { action: 'set', role: 'test' }], ['board_channel', { action: 'join', channel: 'general' }],
       ] as const) {
@@ -140,7 +145,7 @@ describe('MCP server', () => {
   it('exposes the seven board tools and the etiquette instructions', async () => {
     const client = await connect(tempDir(), { BOARD_HARNESS: 'codex' });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(['board_channel', 'board_claim', 'board_edit', 'board_join', 'board_post', 'board_read', 'board_role', 'board_who']);
+    expect(tools.map((t) => t.name).sort()).toEqual(['board_channel', 'board_claim', 'board_delete', 'board_edit', 'board_join', 'board_post', 'board_read', 'board_role', 'board_who']);
     expect(client.getInstructions()).toMatch(/Never post acknowledgements/);
   });
 

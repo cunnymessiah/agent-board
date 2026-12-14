@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Board, BoardError, NoRoomError, RECONCILE_LOCK, type WakeItem, procOf, reconcileRooms, renderWakePrompt, resolveRoom, startupCode } from '../core/index.ts';
-import { SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, editAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
+import { SUBAGENT_REFUSAL, TOOLS, type AgentCaller, asAgent, channelAction, claimAction, deleteAction, editAction, postAction, readAction, roleAction, whoAction } from '../tools/actions.ts';
 import { checkAccess, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
 
 /**
@@ -345,7 +345,7 @@ export function createExtension(config: Config = {}) {
     const result = (text: string) => ({ content: [{ type: 'text' as const, text }], details: undefined });
     const str = (description: string) => ({ type: 'string', description });
     const bool = (description: string) => ({ type: 'boolean', description });
-    const { board_post: post, board_edit: edit, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool, board_role: roleTool } = TOOLS;
+    const { board_post: post, board_edit: edit, board_delete: del, board_read: read, board_who: who, board_channel: chan, board_claim: claimTool, board_role: roleTool } = TOOLS;
 
     pi.registerTool({
       name: 'board_post',
@@ -386,6 +386,21 @@ export function createExtension(config: Config = {}) {
       },
       async execute(_id, params, _signal, _onUpdate, ctx) {
         return result(asAgent(caller(ctx), (board, handle, sessionId) => editAction(board, handle, params as unknown as Parameters<typeof editAction>[2], sessionId)));
+      },
+    });
+
+    pi.registerTool({
+      name: 'board_delete',
+      label: del.title,
+      description: del.description,
+      parameters: {
+        type: 'object',
+        properties: { message_id: { type: 'integer', minimum: 1, description: del.params.message_id } },
+        required: ['message_id'],
+        additionalProperties: false,
+      },
+      async execute(_id, params, _signal, _onUpdate, ctx) {
+        return result(asAgent(caller(ctx), (board, handle, sessionId) => deleteAction(board, handle, params.message_id as number, sessionId)));
       },
     });
 

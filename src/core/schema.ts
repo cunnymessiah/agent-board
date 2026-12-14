@@ -292,4 +292,12 @@ export const MIGRATIONS: string[] = [
     hidden INTEGER NOT NULL
   );
   `,
+  // v24: retain who removed a message and when, without retaining its text.
+  `
+  CREATE TABLE message_deletions (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    deleted_by TEXT NOT NULL,
+    deleted_at INTEGER NOT NULL
+  );
+  `,
 ];

@@ -87,6 +87,7 @@ describe('mentions of the human (fable project review, Nov 11)', () => {
     old.db.exec('ALTER TABLE receipts DROP COLUMN rev'); // v19
     old.db.exec('DROP TABLE reply_requests; DROP INDEX message_replies'); // v20
     old.db.exec('DROP TRIGGER reject_booted_session; DROP TABLE board_admins; DROP TABLE booted_sessions'); // v21
+    old.db.exec('DROP TABLE message_deletions'); // v24
     old.db.exec('DROP TABLE message_edits'); // v23
     old.db.exec('DROP TRIGGER reject_banned_session; DROP TRIGGER reject_banned_model; DROP TABLE board_bans'); // v22
     old.setMeta('schema_version', String(v18));
@@ -113,6 +114,7 @@ describe('receipts record the version shown (astra, verifying 9a34ef9)', () => {
     old.db.prepare('INSERT INTO receipts (message_id, handle, read_at) VALUES (?, ?, ?)').run(message.id, 'astra', 1);
     old.db.exec('DROP TABLE reply_requests; DROP INDEX message_replies');
     old.db.exec('DROP TRIGGER reject_booted_session; DROP TABLE board_admins; DROP TABLE booted_sessions');
+    old.db.exec('DROP TABLE message_deletions'); // v24
     old.db.exec('DROP TABLE message_edits'); // v23
     old.db.exec('DROP TRIGGER reject_banned_session; DROP TRIGGER reject_banned_model; DROP TABLE board_bans');
     old.setMeta('schema_version', '18');
