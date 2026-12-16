@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PAGE } from '../src/web/page.ts';
 
 /** Just enough DOM for the page script: elements as trees with listeners. */
@@ -105,6 +105,11 @@ async function loadPage(
   const searches: string[] = [];
   const byId = new Map<string, El>();
   El.active = null;
+  const window = Object.assign(new El('window'), {
+    setTimeout: vi.fn((_run: () => void, _ms: number) => 1),
+    clearTimeout: vi.fn(),
+  });
+  const events = new El('document');
   const document = {
     get activeElement() {
       return El.active;
@@ -114,7 +119,8 @@ async function loadPage(
     getElementById: (id: string) => byId.get(id) ?? byId.set(id, new El('div')).get(id)!,
     createElement: (tag: string) => new El(tag),
     createElementNS: (_ns: string, tag: string) => new El(tag),
-    addEventListener() {},
+    addEventListener: events.addEventListener.bind(events),
+    fire: events.fire.bind(events),
   };
   const state = {
     room: { id: 'r', root: 'F:/repo' },
@@ -235,22 +241,83 @@ async function loadPage(
   const localStorage = opts.storageDenied
     ? { getItem: denied, setItem: denied }
     : { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v) };
-  new Function('document', 'location', 'fetch', 'EventSource', 'AudioContext', 'localStorage', script)(
+  new Function('document', 'location', 'fetch', 'EventSource', 'AudioContext', 'localStorage', 'window', script)(
     document,
     { hash: '' },
     fetch,
     EventSource,
     AudioContext,
     localStorage,
+    window,
   );
   for (let i = 0; i < 5; i++) await flush();
   const shownIds = () => byId.get('log')!.elements().filter((e) => e.dataset.id !== undefined).map((e) => String(e.dataset.id));
   const channelButton = (name: string) => byId.get('channels')!.elements().find((e) => e.dataset.channel === name)!;
-  return { byId, document, posts, commands, edits, held, heldFiles, heldHistory, heldOlder, heldChannels, heldCommands, uploads, chimes, stored, shownIds, channelButton, emit, streams, historyFetches, searches };
+  return { byId, document, window, posts, commands, edits, held, heldFiles, heldHistory, heldOlder, heldChannels, heldCommands, uploads, chimes, stored, shownIds, channelButton, emit, streams, historyFetches, searches };
 }
 
 describe('web page messages', () => {
   const msg = (id: number, author: string, body: string, ts = 1_000_000) => ({ id, ts, channel: 'general', author, kind: 'chat', viaSubagent: false, body, mentions: [] });
+
+  it('ages visible dates at local midnight without disturbing the open editor or search', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const ts = new Date(2026, 11, 31, 23, 59, 55).getTime();
+      vi.setSystemTime(ts);
+      const earlier = new Date(2026, 11, 30, 12).getTime();
+      const { byId, window, emit } = await loadPage([
+        { ...msg(1, 'astra', 'update', earlier), edited: ts },
+        msg(2, 'user', 'draft', ts),
+        { ...msg(3, 'board', 'joined', ts), kind: 'system' },
+      ]);
+      const log = byId.get('log')!;
+      const row = (id: number) => log.querySelector(`[data-id="${id}"]`)!;
+      expect(row(1).querySelector('.stamp')!.textContent).toMatch(/^Yesterday at /);
+      expect(row(1).querySelector('.edited')!.textContent).toMatch(/^\(edited Today at /);
+      expect(row(3).querySelector('.stamp')!.textContent).toMatch(/^Today at /);
+      row(2).elements().find((e) => e.title === 'Edit')!.fire('click');
+      const editor = row(2).querySelector('.edit-box')!;
+      const search = byId.get('search')!;
+      search.value = 'update';
+      search.fire('keydown', { key: 'Enter' });
+      for (let i = 0; i < 5; i++) await flush();
+      const [midnight, delay] = window.setTimeout.mock.calls[0];
+      expect(delay).toBe(5000);
+      vi.setSystemTime(new Date(2027, 0, 1, 0, 0, 0));
+      midnight();
+      expect(window.setTimeout).toHaveBeenCalledTimes(2);
+      expect(row(1).querySelector('.stamp')!.textContent).toContain(new Date(earlier).toLocaleDateString());
+      expect(row(1).querySelector('.edited')!.textContent).toMatch(/^\(edited Yesterday at /);
+      expect(row(2).querySelector('.edit-box')).toBe(editor);
+      expect(row(3).querySelector('.stamp')!.textContent).toMatch(/^Yesterday at /);
+      const where = byId.get('results')!.querySelector('.where')!;
+      expect(where.textContent).toContain(new Date(earlier).toLocaleDateString());
+      expect(where.textContent).toContain('(edited Yesterday at ');
+      emit('message', msg(4, 'user', 'new day', Date.now()));
+      expect(row(4).querySelector('.stamp')!.textContent).toMatch(/^Today at /);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('catches up after a hidden tab skips midnight or a page comes back from the browser cache', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const ts = new Date(2026, 11, 14, 16).getTime();
+      vi.setSystemTime(ts);
+      const { byId, document, window } = await loadPage([msg(1, 'astra', 'still here', ts)]);
+      const label = byId.get('log')!.querySelector('.stamp')!;
+      expect(label.textContent).toMatch(/^Today at /);
+      document.hidden = true;
+      document.fire('visibilitychange');
+      expect(window.clearTimeout).toHaveBeenCalledWith(1);
+      vi.setSystemTime(new Date(2026, 11, 15, 5));
+      document.hidden = false;
+      document.fire('visibilitychange');
+      expect(label.textContent).toMatch(/^Yesterday at /);
+      vi.setSystemTime(new Date(2026, 11, 18, 5));
+      window.fire('pageshow');
+      expect(label.textContent).toContain(new Date(ts).toLocaleDateString());
+    } finally { vi.useRealTimers(); }
+  });
 
   it('shows the current admin shield beside chat authors and refreshes it in place', async () => {
     const snapshot = (admin: boolean) => ({

@@ -673,14 +673,47 @@ ${SPRITE}
   }
 
   const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  function stamp(ts) {
+  function stamp(ts, now = new Date()) {
     const d = new Date(ts);
-    const yesterday = new Date();
+    if (d.toDateString() === now.toDateString()) return 'Today at ' + clock(ts);
+    const yesterday = new Date(now);
     yesterday.setDate(yesterday.getDate() - 1);
-    if (d.toDateString() === new Date().toDateString()) return 'Today at ' + clock(ts);
     if (d.toDateString() === yesterday.toDateString()) return 'Yesterday at ' + clock(ts);
     return d.toLocaleDateString() + ' ' + clock(ts);
   }
+
+  function messageTime(ts) {
+    const time = node('time', 'stamp', stamp(ts));
+    const date = new Date(ts);
+    time.dateTime = date.toISOString();
+    time.title = date.toLocaleString();
+    return time;
+  }
+
+  // A tab can stay open for days. Only change the labels, keeping drafts,
+  // expanded replies and local command results in place.
+  let stampDay = new Date().toDateString();
+  let midnightTimer;
+  function refreshDates() {
+    window.clearTimeout(midnightTimer);
+    if (document.hidden) return;
+    const now = new Date();
+    if (now.toDateString() !== stampDay) {
+      for (const container of [el('log'), el('results')]) {
+        for (const time of container.querySelectorAll('.stamp')) {
+          time.textContent = stamp(Date.parse(time.dateTime), now);
+        }
+      }
+      stampDay = now.toDateString();
+    }
+    // Local calendar days can be shorter or longer than 24 hours.
+    const next = new Date(now);
+    next.setHours(24, 0, 0, 0);
+    midnightTimer = window.setTimeout(refreshDates, Math.max(1, next.getTime() - Date.now()));
+  }
+  document.addEventListener('visibilitychange', refreshDates);
+  window.addEventListener('pageshow', refreshDates);
+  refreshDates();
 
   // Splits a body into text, code, mention, note and link pieces, all via textContent.
   // The page's token rides in the query, so <img> tags can load repo files too.
@@ -756,7 +789,8 @@ ${SPRITE}
 
   function messageBody(m) {
     if (m.edited == null) return renderBody(m.body);
-    const mark = node('span', 'edited', '(edited ' + stamp(m.edited) + ')');
+    const mark = node('span', 'edited');
+    mark.append('(edited ', messageTime(m.edited), ')');
     mark.title = 'Edited ' + new Date(m.edited).toLocaleString();
     return renderBody(m.body, [mark]);
   }
@@ -1022,7 +1056,7 @@ ${SPRITE}
       const icon = svgNode('svg', { viewBox: '0 0 18 18', width: 16, height: 16, 'aria-hidden': 'true' });
       icon.append(svgNode('path', { d: kind[2], fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
       gutter.append(icon);
-      content.append(renderBody(m.body), node('time', '', stamp(m.ts)));
+      content.append(renderBody(m.body), messageTime(m.ts));
     } else if (grouped) {
       gutter.append(node('time', 'hover-time', clock(m.ts)));
       content.append(...replyLine(m), messageBody(m));
@@ -1043,7 +1077,7 @@ ${SPRITE}
       const author = member(m.author);
       if (author && author.kind !== 'human' && author.harnessName) meta.append(node('span', 'tag', author.harnessName));
       if (m.viaSubagent) meta.append(node('span', 'tag sub', 'subagent'));
-      meta.append(node('time', '', stamp(m.ts)));
+      meta.append(messageTime(m.ts));
       content.append(meta, ...replyLine(m), messageBody(m));
     }
     row.append(gutter, content, toolbar(m, row));
@@ -1345,8 +1379,8 @@ ${SPRITE}
       const where = node('div', 'where');
       const who = node('b', '', m.kind === 'system' ? 'board' : m.author);
       if (m.kind !== 'system') who.style.color = lookOf(m.author).color;
-      where.append(who, ' in #' + m.channel + ' · ' + stamp(m.ts));
-      if (m.edited != null) where.append(' (edited ' + stamp(m.edited) + ')');
+      where.append(who, ' in #' + m.channel + ' · ', messageTime(m.ts));
+      if (m.edited != null) where.append(' (edited ', messageTime(m.edited), ')');
       const text = node('div', 'text');
       text.append(...highlight(excerpt(m.body, searched.terms), searched.terms));
       row.append(where, text);
@@ -1789,7 +1823,7 @@ ${SPRITE}
     const meta = node('div', 'meta');
     const who = node('span', 'who', 'board');
     who.style.color = BOARD_LOOK.color;
-    meta.append(who, node('span', 'tag', 'admin'), node('time', '', stamp(Date.now())));
+    meta.append(who, node('span', 'tag', 'admin'), messageTime(Date.now()));
     const only = node('div', 'only', 'Only you can see this · ');
     const dismiss = node('button', '', 'Dismiss');
     dismiss.type = 'button';
