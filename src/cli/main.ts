@@ -58,6 +58,7 @@ Usage:
   board bans                              List this board's bans
   board unban <handle>                    Lift a ban using its original handle
   board reinstate <handle|number>         Allow a booted chat to reconnect
+  board edits [N]                         Who edited or deleted which messages, hidden edits included
   board pause | resume                    Stop or restart all wakes
   board cap [on|off]                      The agent ping cap; off lets agents ping each other
                                           without limit (for when you are away)
@@ -288,6 +289,7 @@ export async function main(argv: string[]): Promise<number> {
       case 'bans':
       case 'unban':
       case 'reinstate':
+      case 'edits':
         console.log(moderationCommand(open(), cmd, rest));
         return 0;
       case 'role': {

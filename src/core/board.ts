@@ -12,7 +12,7 @@ import { codeStamp, startupCode } from './code.ts';
 import { unknownCommits } from './git.ts';
 import { SAME_PROC_MS, SELF_STARTED, processStarts } from './process.ts';
 import { MIGRATIONS } from './schema.ts';
-import { type AdminActor, admins, checkAccess, isBanned, requireAdmin } from './moderation.ts';
+import { type AdminActor, admins, checkAccess, isAdmin, isBanned, requireAdmin } from './moderation.ts';
 
 export const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
@@ -119,7 +119,7 @@ export interface StandbyRow {
 export interface PostTarget {
   handle: string;
   status: DeliveryStatus;
-  reason?: 'loop-breaker' | 'rate-limit';
+  reason?: 'loop-breaker' | 'rate-limit' | 'edit';
   /** False when no live session holds the handle; the mention waits until one does. */
   online: boolean;
   /** The human: nothing wakes them; they see it when they next look. */
@@ -194,6 +194,8 @@ export interface WakeItem {
 export interface WhoRow {
   handle: string;
   admin?: boolean;
+  /** Holds a grant through a chat that is offline now: it applies if that chat comes back. */
+  adminOffline?: boolean;
   banned?: boolean;
   kind: HandleKind;
   model: string | null;
@@ -250,7 +252,12 @@ export const ROLE_MAX = 40;
 /** A role as stored: one line, spaces collapsed, within ROLE_MAX. */
 export function normalizeRole(role: string): string {
   const text = role.replace(/\s+/g, ' ').trim();
-  if (/^(?:(?:agent )?board )?admin$/i.test(text)) throw new BoardError('Admin is reserved. Only the user can grant it with /admin @agent.');
+  // Punctuation and plurals aside too: "board-admin." beside the real admin badge
+  // would pass for it. A role that only mentions admin work ("admin UI owner") is fine.
+  const bare = text.toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+  if (/^(?:(?:agent )?board )?(?:admin|administrator|moderator)s?$/.test(bare)) {
+    throw new BoardError('Admin is reserved. Only the user can grant it with /admin @agent.');
+  }
   if (!text) throw new BoardError('Name the role, e.g. "reviewer"; to clear yours, use action "clear".');
   if (text.length > ROLE_MAX) throw new BoardError(`A role is a short label, at most ${ROLE_MAX} characters ("reviewer", "parser owner"); put the details in a post.`);
   return text;
@@ -1167,7 +1174,12 @@ export class Board {
         const used = !!s.known || (!shared && this.mentionsPending(s.handle) > 0) || this.usedSince(s.handle, s.joined ?? s.started);
         if (shared) this.startInbox(base);
         this.db.prepare('UPDATE sessions SET handle = ?, updated = ? WHERE session_id = ?').run(base, this.now(), sessionId);
-        if (!shared) this.moveInbox(s.handle, base);
+        if (!shared) {
+          this.moveInbox(s.handle, base);
+          // The same conversation: requests it read as the numbered handle are
+          // answered by its replies as the base one (/waiting).
+          this.recordNameMove(s.handle, base);
+        }
         // Who took over which conversation: the old handle is free for a new session (the user's wording).
         if (used) this.announce(sessionId, `${base} took over ${s.handle}'s ${harnessName(s.harness)} session (the handle was free again).`);
         return base;
@@ -1216,6 +1228,11 @@ export class Board {
       const claims = this.db
         .prepare('SELECT path, note, since FROM claims WHERE handle = ? AND since >= ?')
         .all(row.handle, row.joined ?? row.started) as StandIn['claims'];
+      // A grant is for one session and never moves to another by itself. Say
+      // that it ended rather than let it vanish while the chat carries on.
+      if (isAdmin(this, standInId)) {
+        this.system(`@user @${row.handle}'s admin grant was for its temporary board connection, which its chat has now replaced. Use /admin @${row.handle} to grant it again.`, 'general', ['user']);
+      }
       this.deleteSession(standInId);
       return { row, claims };
     });
@@ -1750,11 +1767,16 @@ export class Board {
       // the author's earlier names (sol's project review #1). Messages sent
       // under `from` so far are `to`'s, even if another model takes `from` later
       // (R2). With nothing sent since an earlier rename away, that one's owner keeps them.
-      this.db.prepare('UPDATE handle_history SET owner = ? WHERE owner = ?').run(to, from);
-      this.db
-        .prepare('INSERT OR IGNORE INTO handle_history (name, owner, until_id) SELECT ?, ?, COALESCE(MAX(id), 0) FROM messages')
-        .run(from, to);
+      this.recordNameMove(from, to);
     }
+  }
+
+  /** What was said and read under `from` so far is `to`'s (see handle_history). */
+  private recordNameMove(from: string, to: string): void {
+    this.db.prepare('UPDATE handle_history SET owner = ? WHERE owner = ?').run(to, from);
+    this.db
+      .prepare('INSERT OR IGNORE INTO handle_history (name, owner, until_id, at) SELECT ?, ?, COALESCE(MAX(id), 0), ? FROM messages')
+      .run(from, to, this.now());
   }
 
   /**
@@ -1819,6 +1841,13 @@ export class Board {
          FROM deliveries AS s WHERE d.handle = ? AND s.handle = ? AND d.message_id = s.message_id
            AND ((d.status = 'delivered' AND s.status <> 'delivered')
              OR (d.status = 'failed' AND s.status IN ('pending', 'sent')))`,
+      ).run(to, from);
+      // The other way round: the replacement already read what still waits for the
+      // retired model. Left unread, the merged inbox would wake it for it again.
+      this.db.prepare(
+        `UPDATE deliveries AS d SET status = 'delivered', via = s.via, updated = s.updated
+         FROM deliveries AS s WHERE d.handle = ? AND s.handle = ? AND d.message_id = s.message_id
+           AND s.status = 'delivered' AND d.status IN ('pending', 'sent', 'suppressed', 'failed')`,
       ).run(to, from);
       this.moveModelSessions(model, from, to);
       const notice = this.system(`@${from} is now @${to}. ${model} takes over from ${retired}.`);
@@ -2234,6 +2263,19 @@ export class Board {
     return this.handle(handle)?.kind === 'human';
   }
 
+  /**
+   * The model behind a handle now, for bans: a live session's, else the latest
+   * session's, else the roster's. A pinned (BOARD_AGENT) handle's roster row keeps
+   * the model that first took it, so banning that model would otherwise silence
+   * the handle after it moved to another one.
+   */
+  modelOf(handle: string): string | null {
+    const rows = this.db
+      .prepare('SELECT * FROM sessions WHERE handle = ? AND model IS NOT NULL ORDER BY updated DESC')
+      .all(handle) as unknown as SessionRow[];
+    return (rows.find((s) => this.isLive(s)) ?? rows[0])?.model ?? this.handle(handle)?.model ?? null;
+  }
+
   message(id: number): MessageRow | null {
     return (this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as unknown as MessageRow) ?? null;
   }
@@ -2342,7 +2384,7 @@ export class Board {
     const channelName = normalizeChannel(input.channel ?? parent?.channel ?? 'general');
 
     return this.tx(() => {
-      if (authorRow.kind === 'agent') checkAccess(this, null, authorRow.model, authorRow.handle);
+      if (authorRow.kind === 'agent') checkAccess(this, null, this.modelOf(authorRow.handle), authorRow.handle);
       let createdChannel = false;
       const ch = this.channel(channelName);
       if (!ch || ch.archived) {
@@ -2435,7 +2477,7 @@ export class Board {
 
   private checkMentionTargets(targets: string[], known: Map<string, HandleRow>): void {
     for (const h of targets) {
-      if (isBanned(this, null, known.get(h)?.model, h)) {
+      if (isBanned(this, null, this.modelOf(h), h)) {
         throw new BoardError(`@${h} is banned from this board. Use backticks to name them without sending a mention.`);
       }
     }
@@ -2468,6 +2510,22 @@ export class Board {
     return rev;
   }
 
+  /**
+   * The latest hidden edit an agent made to a message, for the user's view: a
+   * hidden edit drops the public marker, which is the user's own choice for their
+   * edits but shouldn't hide an agent's change from them.
+   */
+  hiddenAgentEdit(m: MessageRow): { by: string; at: number } | null {
+    if (!m.rev || m.deleted) return null;
+    const row = this.db
+      .prepare(
+        `SELECT e.editor AS by, e.edited_at AS at FROM message_edits e LEFT JOIN handles h ON h.handle = e.editor
+         WHERE e.message_id = ? AND e.hidden = 1 AND COALESCE(h.kind, 'agent') <> 'human' ORDER BY e.rev DESC LIMIT 1`,
+      )
+      .get(m.id) as { by: string; at: number } | undefined;
+    return row ?? null;
+  }
+
   /** Edited or deleted messages whose change came after `rev`, oldest change first. */
   changedSince(rev: number): MessageRow[] {
     return this.db.prepare('SELECT * FROM messages WHERE rev > ? ORDER BY rev').all(rev) as unknown as MessageRow[];
@@ -2485,7 +2543,7 @@ export class Board {
     if (!m || m.deleted) throw new BoardError(`No message #${id}.`);
     if (action === 'delete' && actor === 'user') return m;
     if (m.kind !== 'chat' && m.kind !== 'claim') {
-      throw new BoardError('Only chat messages and file claim notes can be edited or deleted by agents.');
+      throw new BoardError('Only chat messages and file claim notes can be edited or deleted this way.');
     }
     if (typeof actor !== 'string') {
       if (this.isHuman(m.author)) throw new BoardError(`Admins cannot ${action} a user message.`);
@@ -2567,13 +2625,22 @@ export class Board {
         `INSERT INTO deliveries (message_id, handle, status, updated) VALUES (?, ?, 'pending', ?)
          ON CONFLICT(message_id, handle) DO UPDATE SET status = 'pending', attempts = 0, updated = excluded.updated`,
       );
+      // An agent's edit bypasses the budgets a post spends (edits of old posts
+      // aren't counted, and removing and re-adding a mention would wake again),
+      // so while the cap is on it records the mention without waking anyone.
+      const quiet = this.db.prepare(
+        `INSERT INTO deliveries (message_id, handle, status, updated) VALUES (?, ?, 'suppressed', ?)
+         ON CONFLICT(message_id, handle) DO NOTHING`,
+      );
+      const capped = !this.uncapped && (typeof editor !== 'string' || !this.isHuman(editor));
+      const muted = new Set(capped ? added.filter((h) => known.get(h)!.kind === 'agent') : []);
       for (const h of added) {
         // A wake already here (moved in) keeps what it stood for, plus this mention.
         if (this.db.prepare('SELECT 1 FROM deliveries WHERE message_id = ? AND handle = ?').get(id, h)) {
           for (const o of originsOf(h)) addOrigin.run(id, h, o);
         }
         addOrigin.run(id, h, h);
-        wake.run(id, h, this.now());
+        (muted.has(h) ? quiet : wake).run(id, h, this.now());
         if (this.isHuman(h)) this.db.prepare("UPDATE deliveries SET status = 'delivered' WHERE message_id = ? AND handle = ?").run(id, h);
       }
       const rev = this.nextRev();
@@ -2590,6 +2657,7 @@ export class Board {
           const agent = known.get(h)!.kind === 'agent';
           // The human isn't woken, as in post (argon's review, R1).
           const online = !agent || liveHandles.has(h);
+          if (muted.has(h)) return { handle: h, status: 'suppressed' as const, reason: 'edit' as const, online };
           return { handle: h, status: 'pending' as const, online, ...(!agent && { human: true }), ...(!online && this.loadable(h) && { loadable: true }), ...(online && agent && this.unwakeable(h) && { unwakeable: true }) };
         }),
         paused: this.paused,
@@ -3056,7 +3124,9 @@ export class Board {
   /** The roster. A numbered handle (astra-2) shows only while a session is live on it. */
   who(): WhoRow[] {
     const sessions = this.sessions();
-    const activeAdmins = new Set(admins(this).filter((s) => this.isLive(s)).map((s) => s.handle));
+    const granted = admins(this);
+    const activeAdmins = new Set(granted.filter((s) => this.isLive(s)).map((s) => s.handle));
+    const offlineAdmins = new Set(granted.map((s) => s.handle).filter((h) => !activeAdmins.has(h)));
     // handles.json once per call, not once per handle (fable's project review, F6).
     const mapped = new Set(Object.values(this.handleMap.read()));
     const numbered = (h: string) => /-\d+$/.test(h) && !mapped.has(h);
@@ -3064,7 +3134,8 @@ export class Board {
     return this.handles().filter(visible).map((h) => ({
       handle: h.handle,
       ...(activeAdmins.has(h.handle) && { admin: true }),
-      ...(h.kind === 'agent' && isBanned(this, null, h.model, h.handle) && { banned: true }),
+      ...(offlineAdmins.has(h.handle) && { adminOffline: true }),
+      ...(h.kind === 'agent' && isBanned(this, null, this.modelOf(h.handle), h.handle) && { banned: true }),
       kind: h.kind,
       model: h.model,
       sessions: sessions

@@ -165,7 +165,7 @@ describe('Antigravity delivery', () => {
     expect(formatPost(mention(b))).toMatch(/Not woken/);
   });
 
-  it('gives back failed sends, drops its lock and preserves unread mail', async () => {
+  it('gives back failed sends, keeps its lock through one failure and preserves unread mail', async () => {
     const { board: b, clock } = tempBoard();
     const a = api();
     a.send.mockRejectedValueOnce(new Error('connection gone'));
@@ -176,7 +176,7 @@ describe('Antigravity delivery', () => {
     await worker.tick();
     expect(a.send).toHaveBeenCalledOnce();
     expect(b.claimableCount('neon')).toBe(1);
-    expect(b.agyListening(id)).toBe(false);
+    expect(b.agyListening(id)).toBe(true);
     expect(b.unreadMentions('neon')).toHaveLength(1);
     expect(await worker.tick()).toBe(true);
     expect(a.send).toHaveBeenCalledOnce();
@@ -184,6 +184,34 @@ describe('Antigravity delivery', () => {
     expect(await worker.tick()).toBe(true);
     expect(a.send).toHaveBeenCalledTimes(2);
     worker.close();
+  });
+
+  it('keeps an unlinked conversation on the board across a failed send, and lets go after repeated failures', async () => {
+    const { board: b, clock } = tempBoard();
+    const a = api();
+    const worker = new AgyDelivery(b, a, 'one');
+    // The hook could not find the host process: the row is live only through its listener.
+    hook(b, 'one', {}, () => null);
+    stop(b);
+    await worker.tick();
+    expect(b.agyListening(id)).toBe(true);
+    clock.t += 121_000;
+    a.send.mockRejectedValue(new Error('timed out'));
+    mention(b);
+    expect(await worker.tick()).toBe(true);
+    expect(b.liveSessions().map((s) => s.session_id)).toEqual([id]);
+    expect(b.claimableCount('neon')).toBe(1);
+    // Retried after its backoff, still live while it waits.
+    clock.t += 5_000;
+    expect(await worker.tick()).toBe(true);
+    expect(a.send).toHaveBeenCalledTimes(2);
+    expect(b.liveSessions().map((s) => s.session_id)).toEqual([id]);
+    // A third failure gives up, as before.
+    clock.t += 10_000;
+    expect(await worker.tick()).toBe(false);
+    expect(a.send).toHaveBeenCalledTimes(3);
+    expect(b.agyListening(id)).toBe(false);
+    expect(b.unreadMentions('neon')).toHaveLength(1);
   });
 
   it('parks an old task across /new and reuses it on /resume without waking the hidden chat', async () => {

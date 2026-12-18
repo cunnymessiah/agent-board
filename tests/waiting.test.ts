@@ -99,6 +99,38 @@ describe('waiting for direct replies', () => {
     expect(waiting(b).requests).toEqual([]);
   });
 
+  it('credits a request to the agent holding the delivery after its name was given up and reused', () => {
+    const { board: b, clock } = tempBoard();
+    join_(b, 'claude-opus-5-5');
+    join_(b, 'gpt-6-astra');
+    const ask = b.post({ author: 'user', body: '@astra answer please', requestReply: true }).message;
+    clock.t += 1000;
+    b.renameModelHandle('claude-opus-5-5', 'vega');
+    clock.t += 1000;
+    b.renameModelHandle('gpt-6-astra', 'opus');
+    expect(waiting(b).requests[0].targets.map((t) => t.handle)).toEqual(['opus']);
+    clock.t += 1000;
+    b.read('opus');
+    expect(waiting(b).requests[0].targets).toMatchObject([{ handle: 'opus', status: 'delivered' }]);
+    b.post({ author: 'opus', body: 'answered', replyTo: ask.id });
+    expect(waiting(b).requests).toEqual([]);
+  });
+
+  it('closes a request read under a numbered handle when the same conversation replies under its base handle', () => {
+    const { board: b, clock } = tempBoard();
+    const first = join_(b, 'gpt-6-astra');
+    const second = join_(b, 'gpt-6-astra');
+    expect(b.session(second)!.handle).toBe('astra-2');
+    const ask = b.post({ author: 'user', body: '@astra-2 your turn', requestReply: true }).message;
+    b.read('astra-2');
+    clock.t += 1000;
+    b.setSessionState(first, 'offline');
+    expect(b.settleHandle(second)).toBe('astra');
+    expect(waiting(b).requests[0].targets).toMatchObject([{ handle: 'astra', status: 'delivered' }]);
+    b.post({ author: 'astra', body: 'done', replyTo: ask.id });
+    expect(waiting(b).requests).toEqual([]);
+  });
+
   it('follows moved inboxes and keeps eligible requests in an archived channel', () => {
     const { board: b } = tempBoard();
     const id = join_(b, 'gpt-6-astra');
@@ -142,6 +174,7 @@ describe('waiting for direct replies', () => {
     old.db.exec('DROP TABLE reply_requests; DROP INDEX message_replies');
     old.db.exec('DROP TRIGGER reject_booted_session; DROP TABLE board_admins; DROP TABLE booted_sessions');
     old.db.exec('DROP TRIGGER reject_banned_session; DROP TRIGGER reject_banned_model; DROP TABLE board_bans');
+    old.db.exec('ALTER TABLE handle_history DROP COLUMN at');
     old.db.exec('DROP TABLE message_deletions');
     old.db.exec('DROP TABLE message_edits');
     old.setMeta('schema_version', '19');

@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BoardError, type Room, checkoutOf, excludeFromGit, excludeSetupFiles } from '../core/index.ts';
+import { BoardError, type Room, checkoutOf, excludeFromGit, excludeSetupFiles, samePath } from '../core/index.ts';
 import { readToml, setTomlValue } from './toml.ts';
 
 /** The etiquette skill shipped with the package (works from src/ and dist/). */
@@ -128,6 +128,20 @@ function danglingTarget(path: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** A path with every existing part resolved through links (the rest as written). */
+function realLocation(path: string): string {
+  const full = resolve(path);
+  if (existsSync(full)) return realpathSync.native(full);
+  const link = danglingTarget(full);
+  if (link) return link;
+  const parent = dirname(full);
+  return parent === full ? full : join(realLocation(parent), basename(full));
+}
+
+function isDangling(path: string): boolean {
+  return danglingTarget(path) !== null && !existsSync(path);
 }
 
 function writeAtomic(path: string, text: string): void {
@@ -998,8 +1012,12 @@ function projectCodexConfig(root: string, cli: ReturnType<typeof cliCommand>) {
   const path = join(root, '.codex', 'config.toml');
   const homePath = codexConfigPath(process.env);
   const created = !existsSync(path);
-  if (resolve(path) === resolve(homePath) || danglingTarget(path) || danglingTarget(dirname(path))) {
-    throw new BoardError(`Refusing to edit a shared or linked Codex config at ${path}.`);
+  // Compared by where each really is: a home directory reached through a link
+  // or typed in another case (Windows) is still the user's config. A link to a
+  // folder shared by worktrees is fine, as it was for hooks.json; one to a
+  // file or folder that isn't there is not.
+  if (samePath(realLocation(path), realLocation(homePath)) || isDangling(path) || isDangling(dirname(path))) {
+    throw new BoardError(`Refusing to edit the user's Codex config, or a link to a missing one, at ${path}.`);
   }
   const original = readConfig(path);
   const local = codexEntry(original);

@@ -34,13 +34,21 @@ function owner(name: string, id: string) {
     AND h.until_id >= ${id} ORDER BY h.until_id LIMIT 1), ${name})`;
 }
 
+/** Who holds a delivery. An unread one moves with its inbox at every rename, so
+ * it is always on its holder's current name. A read one stays where it was read,
+ * and follows a later move of that name, not one from before it was reused
+ * (a move recorded without a time is taken as later, as before). */
+const RECIPIENT = `CASE WHEN d.status <> 'delivered' THEN d.handle ELSE
+  COALESCE((SELECT h.owner FROM handle_history h WHERE h.name = d.handle AND h.until_id >= m.id
+    AND (h.at IS NULL OR d.updated <= h.at) ORDER BY h.until_id LIMIT 1), d.handle) END`;
+
 // Only the decision to track a post is stored. Its ordinary delivery rows
 // and direct replies remain authoritative, including after edits, deletions,
 // model handoffs and replies from clients that predate this feature.
 const OPEN = `
   WITH targets AS (
     SELECT m.id, m.ts, m.channel, m.body, m.edited, ${owner('m.author', 'm.id')} AS author,
-           ${owner('d.handle', 'm.id')} AS recipient, d.status,
+           ${RECIPIENT} AS recipient, d.status,
            (m.rev > 0 AND d.status = 'delivered' AND
             CASE WHEN r.rev IS NULL THEN d.updated < COALESCE(m.edited, e.edited_at) ELSE r.rev < m.rev END) AS earlier
     FROM reply_requests q JOIN messages m ON m.id=q.message_id

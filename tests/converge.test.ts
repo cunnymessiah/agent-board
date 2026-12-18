@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { type Board } from '../src/core/index.ts';
+import { type Board, waiting } from '../src/core/index.ts';
 import { COMMANDS, runCommand } from '../src/web/commands.ts';
 import { join_, tempBoard } from './helpers.ts';
 
@@ -97,6 +97,16 @@ describe('converge', () => {
     expect(b.mentionsPending('astra')).toBe(1);
     b.editMessage(both.id, 'user', 'resolved');
     expect(b.mentionsPending('astra')).toBe(0);
+  });
+
+  it("doesn't wake the replacement again for a mention it already read before taking the name", () => {
+    const { b } = pair();
+    const both = b.post({ author: 'user', body: '@astra @astra2 both look', requestReply: true }).message;
+    b.read('astra2');
+    b.convergeHandles('astra2');
+    expect(b.unreadMentions('astra')).toEqual([]);
+    expect(b.claimWakes('astra', 'test')).toEqual([]);
+    expect(waiting(b).requests).toMatchObject([{ id: both.id, targets: [{ handle: 'astra', status: 'delivered' }] }]);
   });
 
   it('can read a handoff written by the previous owner of the destination name', () => {

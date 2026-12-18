@@ -1,7 +1,7 @@
 import type { OpencodeApi, OpencodeSession } from '../adapters/opencode-client.ts';
 import { type Board, type SessionRow, opencodeWindows, renderWakePrompt, samePath } from '../core/index.ts';
 import { isHumanPrompt } from '../hooks/claude.ts';
-import { checkAccess, isBanned, isBooted, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
+import { checkAccess, isBanned, isBooted, noteRefused, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
 
 /**
  * OpenCode 2 runs one board MCP server per project directory, shared by every
@@ -95,7 +95,11 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
   const provider = s.model.providerID;
   const keep = (id: string) => o.keep(id) || busyElsewhere(board, id, o.servicePid);
   return board.tx(() => {
-    if (isBooted(board, s.id) || isBanned(board, s.id, model, o.override)) return null;
+    if (isBooted(board, s.id)) return null;
+    if (isBanned(board, s.id, model, o.override)) {
+      noteRefused(board, s.id, model);
+      return null;
+    }
     const existing = board.session(s.id);
     if (existing) {
       // Its model's handle goes to it from older, inactive sessions first, whether

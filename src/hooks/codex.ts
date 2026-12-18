@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { Board, type SessionRow, codexEndKey, findAncestor, notesHint, renderWakePrompt, resolveRoom, roleNote } from '../core/index.ts';
 import { forgetWindow, windowClosed } from '../adapters/codex-window.ts';
 import { type HookResult, isHumanPrompt } from './claude.ts';
-import { accessDenial, BAN_WAKE_MARKER, BootedError, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
+import { accessDenial, BAN_WAKE_MARKER, BootedError, isBanned, isBooted, noteRefused, takeBanNotice } from '../core/moderation.ts';
 
 /**
  * The JSON Codex sends hooks on stdin (the fields we use). Every event carries
@@ -71,7 +71,11 @@ export function rolloutParent(path: string | undefined): string | null {
  * every Codex hook reports the current model, so a switch is noticed at the next hook.
  */
 function ensureSession(board: Board, input: CodexHookInput, env: NodeJS.ProcessEnv, state: string): SessionRow | null {
-  if (!input.session_id || isBooted(board, input.session_id) || isBanned(board, input.session_id, input.model ?? env.BOARD_MODEL, env.BOARD_AGENT)) return null;
+  if (!input.session_id || isBooted(board, input.session_id)) return null;
+  if (isBanned(board, input.session_id, input.model ?? env.BOARD_MODEL, env.BOARD_AGENT)) {
+    noteRefused(board, input.session_id, input.model ?? env.BOARD_MODEL);
+    return null;
+  }
   const existing = board.session(input.session_id);
   if (existing) {
     // Coming back (a resume, a thread reopened after SessionEnd, or one whose MCP
@@ -137,6 +141,7 @@ export function sessionStart(input: CodexHookInput, env: NodeJS.ProcessEnv = pro
     const denied = accessDenial(board, input.session_id, input.model ?? env.BOARD_MODEL, env.BOARD_AGENT);
     if (denied instanceof BootedError) return ok();
     if (denied) {
+      noteRefused(board, input.session_id, input.model ?? env.BOARD_MODEL);
       if (input.session_id) takeBanNotice(board, input.session_id);
       return ok(context('SessionStart', denied.message));
     }
@@ -170,6 +175,7 @@ export function promptSubmit(input: CodexHookInput, env: NodeJS.ProcessEnv = pro
     const denied = input.session_id && accessDenial(board, input.session_id, input.model ?? env.BOARD_MODEL, env.BOARD_AGENT);
     if (denied instanceof BootedError) return ok();
     if (input.session_id && denied) {
+      noteRefused(board, input.session_id, input.model ?? env.BOARD_MODEL);
       const notice = board.takeWakeContext(input.session_id) === BAN_WAKE_MARKER ? denied.message : takeBanNotice(board, input.session_id);
       return ok(notice ? context('UserPromptSubmit', notice) : undefined);
     }

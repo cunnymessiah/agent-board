@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
@@ -1306,6 +1306,37 @@ describe('board init --codex', () => {
       expect(codexBoardStatus(root)).toEqual({ problem: null, eager: true });
       installCodex(root, CLI_ENTRY);
       expect(readFileSync(file, 'utf8')).toBe(updated);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("never edits the user's config reached through a link or another case, but follows a link to a shared folder", () => {
+    const home = tempDir();
+    writeFileSync(join(home, 'config.toml'), 'model = "kept"\n');
+    try {
+      // The project's .codex linked to the user's Codex home.
+      const linked = tempDir();
+      symlinkSync(home, join(linked, '.codex'), 'junction');
+      vi.stubEnv('CODEX_HOME', home);
+      expect(() => installCodex(linked, CLI_ENTRY)).toThrow(/user's Codex config/);
+      if (process.platform === 'win32') {
+        // The project's own .codex is the user's Codex home, typed in another case.
+        const project = tempDir();
+        mkdirSync(join(project, '.codex'));
+        writeFileSync(join(project, '.codex', 'config.toml'), 'model = "kept"\n');
+        vi.stubEnv('CODEX_HOME', join(project, '.codex').toUpperCase());
+        expect(() => installCodex(project, CLI_ENTRY)).toThrow(/user's Codex config/);
+        expect(readFileSync(join(project, '.codex', 'config.toml'), 'utf8')).toBe('model = "kept"\n');
+      }
+      expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe('model = "kept"\n');
+      // A .codex linked to a folder the worktrees share is set up through the link.
+      const shared = tempDir();
+      const worktree = tempDir();
+      symlinkSync(shared, join(worktree, '.codex'), 'junction');
+      vi.stubEnv('CODEX_HOME', tempDir());
+      installCodex(worktree, CLI_ENTRY);
+      expect(readFileSync(join(shared, 'config.toml'), 'utf8')).toContain('required = true');
     } finally {
       vi.unstubAllEnvs();
     }

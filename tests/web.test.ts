@@ -7,6 +7,7 @@ import { agyLock } from '../src/core/board.ts';
 import { noteResumeDetection } from '../src/mcp/codex-session.ts';
 import { PAGE } from '../src/web/page.ts';
 import { startWeb } from '../src/web/server.ts';
+import { moderationCommand } from '../src/core/moderation.ts';
 import { join_, tempBoard } from './helpers.ts';
 
 const servers: { close: () => Promise<void> }[] = [];
@@ -316,7 +317,23 @@ describe('board web composer', () => {
     expect(result).toMatchObject({ author: 'astra', body: 'quiet', edited: null });
     expect(result.rev).toBeGreaterThan(visible.rev);
     expect(JSON.parse((await get(port, '/api/message?id=' + original.id)).body)).toMatchObject(result);
+    // The user's own hidden edit stays unmarked.
+    expect(result.hiddenEdit).toBeNull();
     expect((await edit({ id: board.system('notice').id, body: 'nope' })).status).toBe(400);
+  });
+
+  it("flags an agent's hidden edit to the user, but not the user's own", async () => {
+    const { board, port } = await withToken();
+    const admin = board.registerSession({ sessionId: 'admin', harness: 'codex', model: 'gpt-6.1-sol', mcpPid: process.pid, state: 'idle' });
+    moderationCommand(board, 'admin', ['sol']);
+    const m = board.post({ author: 'astra', body: 'original' }).message;
+    board.editMessage(m.id, { handle: admin.handle, sessionId: admin.session_id }, 'quietly changed', { hidden: true });
+    const shown = JSON.parse((await get(port, '/api/message?id=' + m.id)).body);
+    expect(shown).toMatchObject({ body: 'quietly changed', edited: null, hiddenEdit: { by: 'sol' } });
+    expect(shown.hiddenEdit.at).toBeGreaterThan(0);
+    const plain = board.post({ author: 'astra', body: 'mine' }).message;
+    board.editMessage(plain.id, 'user', 'user fixed', { hidden: true });
+    expect(JSON.parse((await get(port, '/api/message?id=' + plain.id)).body).hiddenEdit).toBeNull();
   });
 
   it('edits an unseen claim note through the user endpoint without transferring the claimed path', async () => {

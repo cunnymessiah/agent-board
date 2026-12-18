@@ -68,6 +68,9 @@ export function agentApi(env: NodeJS.ProcessEnv): AgentApi {
   };
 }
 
+/** The conversation is not this board's (any more): let go at once, unlike a failed call. */
+class LeftBoard extends BoardError {}
+
 const MINE = String(process.pid);
 const HEARTBEAT_MS = 5000;
 
@@ -112,11 +115,11 @@ export class AgyDelivery {
     const id = row.session_id;
     const conversation = id.slice('agy:'.length);
     const key = agyLock(id);
-    if ((this.retries.get(id)?.at ?? 0) > b.now()) return;
+    const backingOff = (this.retries.get(id)?.at ?? 0) > b.now();
     const beat = this.active.get(id);
     if (beat === undefined) {
-      if (b.lockedByOther(key, MINE, AGY_STALE_MS)) return;
-      if (!await this.api.matches(conversation, row.cwd)) throw new BoardError('Conversation or workspace mismatch.');
+      if (backingOff || b.lockedByOther(key, MINE, AGY_STALE_MS)) return;
+      if (!await this.api.matches(conversation, row.cwd)) throw new LeftBoard('Conversation or workspace mismatch.');
       if (!acquire(b, key)) return;
       this.active.set(id, Date.now());
       this.retries.delete(id);
@@ -124,11 +127,13 @@ export class AgyDelivery {
       if (!b.beatLock(key, MINE)) return this.drop(id);
       this.active.set(id, Date.now());
     }
-    if (!b.claimableCount(row.handle) || starting(b, id)) return;
+    // A held lock keeps beating while a retry waits: an Antigravity row with no
+    // linked process is live only while its listener reports in.
+    if (backingOff || !b.claimableCount(row.handle) || starting(b, id)) return;
     // Check scope again before every wake. A conversation can change projects,
     // a worktree can move, and a stored row alone is never authority to send.
     if (!samePath(resolveRoom(row.cwd, {}, { create: 'never' }).dir, b.room.dir) ||
-        !await this.api.matches(conversation, row.cwd)) throw new BoardError('Conversation left the board.');
+        !await this.api.matches(conversation, row.cwd)) throw new LeftBoard('Conversation left the board.');
     if (this.left?.()) return;
     const items = b.tx(() => {
       const current = b.session(id);
@@ -178,10 +183,17 @@ export class AgyDelivery {
     for (const id of this.active.keys()) if (!ids.has(id)) this.drop(id);
     for (const id of this.retries.keys()) if (!ids.has(id)) this.retries.delete(id);
     await Promise.all(live.map(async (row) => {
-      try { await this.visit(row); }
-      catch {
-        this.drop(row.session_id);
+      try {
+        await this.visit(row);
+        // A visit that got through to the runtime resets the failure count.
+        if (this.active.has(row.session_id) && (this.retries.get(row.session_id)?.at ?? 0) <= b.now()) this.retries.delete(row.session_id);
+      } catch (err) {
         const attempts = (this.retries.get(row.session_id)?.attempts ?? 0) + 1;
+        // One failed call keeps the lock, so the conversation stays live and is
+        // retried. Releasing it at once took an unlinked chat off the board for good
+        // after a single timeout. Repeated failures let it go, as does a chat
+        // that is no longer this board's.
+        if (attempts >= 3 || err instanceof LeftBoard) this.drop(row.session_id);
         // A temporary agentapi failure must not leave an unattended CLI asleep.
         // Stop retrying a shell connection once its runtime has gone away.
         if (this.conversation && attempts >= 3) {
@@ -214,7 +226,12 @@ export async function runAgyListener(sidecarRoot?: string): Promise<void> {
   let stopped = false;
   const stop = () => { stopped = true; };
   try {
-    if (sidecarRoot && !acquire(b, APP_LOCK)) throw new BoardError('Another Antigravity sidecar serves this board.');
+    // Another sidecar serving the board is not a failure: exiting nonzero made the
+    // app's on-failure policy restart this one in a loop.
+    if (sidecarRoot && !acquire(b, APP_LOCK)) {
+      process.stderr.write('Another Antigravity sidecar serves this board.\n');
+      return;
+    }
     b.registerProcess(sidecarRoot ? 'agy-sidecar' : 'agy-listener');
     for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, stop);
     let beat = Date.now();

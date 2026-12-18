@@ -62,7 +62,7 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   let board: Board | null = null;
 
   const server = new McpServer({ name: 'board', version: VERSION }, { instructions: INSTRUCTIONS });
-  const gravity = agy && env.BOARD_GRAVITY_CONVERSATION ? gravityBridge(server.server, getBoard, env) : null;
+  const gravity = agy && env.BOARD_GRAVITY_CONVERSATION ? gravityBridge(server.server, getBoard, env, () => workspace) : null;
 
   function conversationOf(meta?: Record<string, unknown>) {
     const caller = agyCaller(meta);

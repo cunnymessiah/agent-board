@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Board, LOCK_BEAT_MS, type SessionRow, claudeCurrentKey, findAncestor, notesHint, procOf, renderWake, resolveRoom, roleNote } from '../core/index.ts';
 import { SUBAGENT_REFUSAL } from '../tools/actions.ts';
-import { accessDenial, isBanned, isBooted, takeBanNotice } from '../core/moderation.ts';
+import { accessDenial, isBanned, isBooted, noteRefused, takeBanNotice } from '../core/moderation.ts';
 
 /** The JSON Claude Code sends hooks on stdin (the fields we use). */
 export interface ClaudeHookInput {
@@ -196,7 +196,10 @@ function ensureSession(board: Board, input: ClaudeHookInput, env: NodeJS.Process
   if (existing && state === null && board.leftBehind(existing)) return existing;
   if (existing) return board.settleHandle(existing.session_id) === existing.handle ? existing : board.session(existing.session_id);
   const model = input.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
-  if (isBanned(board, input.session_id, model, env.BOARD_AGENT)) return null;
+  if (isBanned(board, input.session_id, model, env.BOARD_AGENT)) {
+    noteRefused(board, input.session_id, model);
+    return null;
+  }
   if (!model && !env.BOARD_AGENT) return null;
   // Finding Claude's pid can take a second (PowerShell on Windows), and the
   // watcher runs alongside SessionStart: if that registered the session
@@ -309,6 +312,7 @@ export function sessionStart(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
     const model = input.model ?? existing?.model ?? env.BOARD_MODEL ?? modelFromTranscript(input.transcript_path);
     const denied = accessDenial(board, input.session_id, model, env.BOARD_AGENT);
     if (denied) {
+      noteRefused(board, input.session_id, model);
       markCurrent(board, input.session_id, claudeProc(env));
       takeBanNotice(board, input.session_id);
       return ok(context('SessionStart', denied.message));
@@ -367,6 +371,7 @@ export function promptSubmit(input: ClaudeHookInput, env: NodeJS.ProcessEnv = pr
       return ok();
     }
     if (input.session_id && isBanned(board, input.session_id, input.model, env.BOARD_AGENT)) {
+      noteRefused(board, input.session_id, input.model);
       markCurrent(board, input.session_id, claudeProc(env));
       const notice = takeBanNotice(board, input.session_id);
       return ok(notice ? context('UserPromptSubmit', notice) : undefined);

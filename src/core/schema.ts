@@ -300,4 +300,10 @@ export const MIGRATIONS: string[] = [
     deleted_at INTEGER NOT NULL
   );
   `,
+  // v25: when a name moved to its new owner. A read delivery left on the name
+  // follows the move only if it was read before it; one that reached the name
+  // after it was reused is its new holder's. NULL for moves recorded earlier.
+  `
+  ALTER TABLE handle_history ADD COLUMN at INTEGER;
+  `,
 ];

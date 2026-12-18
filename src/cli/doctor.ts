@@ -125,7 +125,7 @@ export async function doctorReport(board: Board): Promise<string> {
   for (const s of live.filter((s) => s.harness === 'antigravity')) {
     const gravity = displayHarness(s) === 'gravity';
     const status = board.agyListening(s.session_id) ? 'connected' : gravity
-      ? 'offline (restart Gravity and send a prompt in this project)'
+      ? 'offline (restart Gravity and open a chat in this project)'
       : 'offline (ask the agent to run board agy listen as a daemon task)';
     lines.push(`             @${s.handle} ${gravity ? 'Gravity ' : ''}listener: ${status}`);
   }

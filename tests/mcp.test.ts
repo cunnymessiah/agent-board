@@ -142,7 +142,7 @@ describe('MCP server', () => {
     expect((await call(a, 'board_read', { waiting: 'sent' })).text).toContain('No outstanding');
   });
 
-  it('exposes the seven board tools and the etiquette instructions', async () => {
+  it('exposes the board tools and the etiquette instructions', async () => {
     const client = await connect(tempDir(), { BOARD_HARNESS: 'codex' });
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(['board_channel', 'board_claim', 'board_delete', 'board_edit', 'board_join', 'board_post', 'board_read', 'board_role', 'board_who']);

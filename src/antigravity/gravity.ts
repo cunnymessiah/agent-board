@@ -19,11 +19,10 @@ const turn = z.object({
  * wake are private JSON-RPC methods, never tools the model can invoke.
  * Only the host can acknowledge a wake, after it queues the notification.
  */
-export function gravityBridge(server: Server, getBoard: () => Promise<Board>, env: NodeJS.ProcessEnv) {
+export function gravityBridge(server: Server, getBoard: () => Promise<Board>, env: NodeJS.ProcessEnv, workspaceOf: () => string = () => process.cwd()) {
   const conversation = 'gravity-' + env.BOARD_GRAVITY_CONVERSATION;
   if (!validConversation(conversation) || !env.BOARD_AGY_ROOM_ID) throw new BoardError('Missing Gravity conversation or board ID.');
   const id = sessionId(conversation);
-  const cwd = process.cwd();
   let delivery: AgyDelivery | undefined;
   let timer: NodeJS.Timeout | undefined;
   let checking = false;
@@ -39,6 +38,9 @@ export function gravityBridge(server: Server, getBoard: () => Promise<Board>, en
 
   server.setRequestHandler(turn, async ({ params }) => {
     const b = await getBoard();
+    // The project the board was opened from (MCP roots), not the process cwd:
+    // the host may start this process anywhere, and each wake checks this path.
+    const cwd = workspaceOf();
     const model = agyModel(params.model);
     const handle = b.tx(() => {
       const existing = b.session(id);

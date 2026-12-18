@@ -38,6 +38,7 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'bans', args: '', help: 'List bans on this board' },
   { name: 'unban', args: '@agent', help: 'Lift a ban using the name in /bans' },
   { name: 'reinstate', args: '@agent|number', help: 'Allow a booted chat to reconnect. Use the number from /booted if the name is ambiguous' },
+  { name: 'edits', args: '[#N]', help: 'Who edited or deleted which messages, hidden edits included (the latest 30, or one message)' },
   { name: 'handles', args: '[model handle]', help: 'Show the model → handle map, or rename a model’s handle' },
   { name: 'rename', args: '@handle new-handle', help: "Rename an agent (its model's handle); its sessions, unread mentions and role move along" },
   { name: 'converge', args: '@replacement [@old]', help: 'Give a replacement model the offline model’s name and inbox. /converge @astra2 takes over @astra' },
@@ -151,6 +152,7 @@ function run(board: Board, input: string, current: string): CommandResult {
     case 'bans':
     case 'unban':
     case 'reinstate':
+    case 'edits':
       return { text: moderationCommand(board, name, words) };
     case 'waiting':
       return { text: waitingCommand(board, words) };

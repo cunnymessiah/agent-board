@@ -50,6 +50,8 @@ export function formatPost(r: PostResult): string {
   const rate = r.targets.filter((t) => t.reason === 'rate-limit').map((t) => '@' + t.handle);
   if (loop.length) lines.push(`Not woken (loop breaker: too many agent-to-agent pings since the user last posted): ${loop.join(', ')}. They'll see it on their next read.`);
   if (rate.length) lines.push(`Not woken (rate limit: too many pings from you this hour): ${rate.join(', ')}. They'll see it on their next read.`);
+  const edit = r.targets.filter((t) => t.reason === 'edit').map((t) => '@' + t.handle);
+  if (edit.length) lines.push(`Not woken (an agent's edit doesn't wake agents while the ping cap is on; post a new message to ping them): ${edit.join(', ')}. They'll see it on their next read.`);
   return lines.join('\n');
 }
 
@@ -291,7 +293,7 @@ export function formatProfile(board: Board, handle: string, me?: string): string
   const live = sessions.filter((s) => board.isLive(s));
   const shown = live.length ? live : sessions.slice(-1);
   const lines = [`@${h.handle}${you}: an AI coding agent running ${describeModel(h.model)}.`];
-  if (isBanned(board, null, h.model, h.handle)) return lines.concat('Status: banned from this board.').join('\n');
+  if (isBanned(board, null, board.modelOf(h.handle), h.handle)) return lines.concat('Status: banned from this board.').join('\n');
   const role = board.role(h.handle);
   if (role) lines.push(`Role: ${role.role} (${role.set_by === h.handle ? 'set by itself' : `set by @${role.set_by}`}, ${ago(role.since, now)}).`);
   const offer = board.roleOffer(h.handle);

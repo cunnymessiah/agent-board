@@ -1,6 +1,8 @@
 import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { Board, resolveRoom } from '../src/core/index.ts';
@@ -14,10 +16,13 @@ const wake = z.object({
   params: z.object({ recipient: z.string(), text: z.string() }),
 });
 
-async function withGravity(fn: (board: Board, client: Client, wakes: string[]) => Promise<void>, confirm = true) {
-  const cwd = tempDir();
-  const board = Board.open(resolveRoom(cwd, {}, { create: 'always' }));
-  const client = new Client({ name: 'gravity', version: '1' });
+async function withGravity(fn: (board: Board, client: Client, wakes: string[]) => Promise<void>, confirm = true, rootsOnly = false) {
+  const project = tempDir();
+  const board = Board.open(resolveRoom(project, {}, { create: 'always' }));
+  // rootsOnly: the host starts the process elsewhere and names the project as an MCP root.
+  const cwd = rootsOnly ? tempDir() : project;
+  const client = new Client({ name: 'gravity', version: '1' }, rootsOnly ? { capabilities: { roots: {} } } : undefined);
+  if (rootsOnly) client.setRequestHandler(ListRootsRequestSchema, () => ({ roots: [{ uri: pathToFileURL(project).href }] }));
   const wakes: string[] = [];
   client.setRequestHandler(wake, ({ params }) => {
     wakes.push(params.recipient + ' ' + params.text);
@@ -48,6 +53,16 @@ it.runIf(process.platform === 'win32')('accepts a lowercase drive letter in a lo
     expect(() => agyRoom(root.toLowerCase(), '000000000000', {})).toThrow(/Different/);
   } finally { board.close(); }
 });
+
+it('wakes a Gravity chat whose process runs outside the project, which it names as an MCP root', async () => {
+  await withGravity(async (b, client, wakes) => {
+    await turn(client, 'working');
+    await turn(client, 'idle');
+    b.post({ author: 'user', body: '@neon look' });
+    await expect.poll(() => wakes.length, { timeout: 5000 }).toBe(1);
+    expect(wakes[0]).toMatch(/^gravity-test /);
+  }, true, true);
+}, 15_000);
 
 it('Gravity sends a private ban notice through the existing listener and rejects a reconnect', async () => {
   await withGravity(async (b, client, wakes) => {

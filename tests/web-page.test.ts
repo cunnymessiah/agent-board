@@ -349,6 +349,43 @@ describe('web page messages', () => {
     expect(byId.get('log')!.querySelectorAll('.admin-icon')).toHaveLength(0);
   });
 
+  it('shows an offline admin dimmed in the member list, without a chat shield', async () => {
+    const state = {
+      room: { id: 'r', root: 'F:/repo' }, channels: [{ name: 'general', topic: '' }], standby: [],
+      members: [
+        { handle: 'astra', admin: true, kind: 'agent', status: 'idle' },
+        { handle: 'sol', adminOffline: true, kind: 'agent', status: 'offline' },
+        { handle: 'neon', kind: 'agent', status: 'offline' },
+        { handle: 'user', kind: 'human', status: 'human' },
+      ],
+    };
+    const { byId } = await loadPage([msg(1, 'sol', 'from earlier')], { state });
+    const badges = byId.get('members')!.querySelectorAll('.badge').filter((b) => b.className.split(' ').includes('admin'));
+    expect(badges).toHaveLength(2);
+    const [live, away] = badges;
+    expect(live.className).toBe('badge admin');
+    expect(away.className).toBe('badge admin away');
+    expect(away.title).toMatch(/^Board admin, offline\. The grant belongs to its last chat/);
+    // Chat shields stay for live grants only.
+    expect(byId.get('log')!.querySelector('[data-id="1"]')!.querySelector('.admin-icon')).toBeNull();
+  });
+
+  it("marks an agent's hidden edit beside the message and in search results", async () => {
+    const { byId, emit } = await loadPage([
+      { ...msg(1, 'astra', 'changed quietly'), rev: 3, hiddenEdit: { by: 'sol', at: 2_000_000 } },
+      { ...msg(2, 'astra', 'untouched') },
+    ]);
+    const log = byId.get('log')!;
+    const mark = log.querySelector('[data-id="1"]')!.querySelector('.hidden-edit')!;
+    expect(mark.textContent).toBe('(hidden edit by @sol)');
+    expect(mark.title).toMatch(/^@sol edited this message without an edited marker on .+\. Only you see this notice\.$/);
+    expect(log.querySelector('[data-id="1"]')!.querySelector('.edited')).toBeNull();
+    expect(log.querySelector('[data-id="2"]')!.querySelector('.hidden-edit')).toBeNull();
+    // A later change that brings the notice (or drops it) updates the row.
+    emit('change', { ...msg(2, 'astra', 'now changed'), rev: 4, hiddenEdit: { by: 'sol', at: 2_100_000 } });
+    expect(log.querySelector('[data-id="2"]')!.querySelector('.hidden-edit')!.textContent).toBe('(hidden edit by @sol)');
+  });
+
   it('links a reply started in an empty composer and preserves an existing draft', async () => {
     const { byId } = await loadPage([msg(17, 'opus', 'are we ready?')]);
     const input = byId.get('input')!;

@@ -241,6 +241,7 @@ export const PAGE = /* html */ `<!doctype html>
   .badge { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 700; text-transform: uppercase; vertical-align: 1px; }
   .badge.old { background: rgba(240,178,50,.18); color: var(--idle); }
   .badge.admin { background: var(--accent); color: #fff; }
+  .badge.admin.away { opacity: .8; }
   .badge.banned { background: rgba(220,70,80,.18); color: var(--text); }
   .actions .seen { display: flex; align-items: center; gap: 4px; max-width: 240px; padding: 0 6px; font-size: 11px; color: var(--muted);
                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -334,6 +335,7 @@ export const PAGE = /* html */ `<!doctype html>
   .edit-help button.save { background: var(--accent); color: white; font-weight: 600; }
   .edit-help button:disabled { cursor: default; opacity: .65; }
   .body .edited { font-size: 11px; color: var(--faint); margin-left: 4px; }
+  .hidden-edit { font-size: 11px; color: var(--idle); margin-left: 4px; cursor: default; }
   .body { white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg.me { background: var(--me-bg); }
   .msg.me:hover { background: var(--me-hover); }
@@ -787,12 +789,25 @@ ${SPRITE}
     return out;
   }
 
+  // An agent's hidden edit drops the usual marker; the user still sees that it happened.
+  function hiddenEditMark(m) {
+    if (!m.hiddenEdit) return null;
+    const mark = node('span', 'hidden-edit', '(hidden edit by @' + m.hiddenEdit.by + ')');
+    mark.title = '@' + m.hiddenEdit.by + ' edited this message without an edited marker on ' + new Date(m.hiddenEdit.at).toLocaleString() + '. Only you see this notice.';
+    return mark;
+  }
+
   function messageBody(m) {
-    if (m.edited == null) return renderBody(m.body);
-    const mark = node('span', 'edited');
-    mark.append('(edited ', messageTime(m.edited), ')');
-    mark.title = 'Edited ' + new Date(m.edited).toLocaleString();
-    return renderBody(m.body, [mark]);
+    const marks = [];
+    if (m.edited != null) {
+      const mark = node('span', 'edited');
+      mark.append('(edited ', messageTime(m.edited), ')');
+      mark.title = 'Edited ' + new Date(m.edited).toLocaleString();
+      marks.push(mark);
+    }
+    const hidden = hiddenEditMark(m);
+    if (hidden) marks.push(hidden);
+    return marks.length ? renderBody(m.body, marks) : renderBody(m.body);
   }
 
   const ICONS = {
@@ -1017,6 +1032,7 @@ ${SPRITE}
   }
 
   const ADMIN_TITLE = 'Board admin. Can edit or delete agent messages and boot or ban agents.';
+  const ADMIN_AWAY_TITLE = 'Board admin, offline. The grant belongs to its last chat and applies again if that chat comes back; a new chat starts without it.';
   function adminIcon() {
     const badge = node('span', 'admin-icon');
     badge.title = ADMIN_TITLE;
@@ -1381,6 +1397,8 @@ ${SPRITE}
       if (m.kind !== 'system') who.style.color = lookOf(m.author).color;
       where.append(who, ' in #' + m.channel + ' · ', messageTime(m.ts));
       if (m.edited != null) where.append(' (edited ', messageTime(m.edited), ')');
+      const hidden = hiddenEditMark(m);
+      if (hidden) where.append(hidden);
       const text = node('div', 'text');
       text.append(...highlight(excerpt(m.body, searched.terms), searched.terms));
       row.append(where, text);
@@ -1423,7 +1441,7 @@ ${SPRITE}
     dsh: 'Quit and reopen DeepSeek Harness.',
     pi: 'Run /reload in the Pi session.',
     antigravity: 'Restart agy or the Antigravity app and send a prompt in this folder. Allow the Board listener if asked.',
-    gravity: 'Restart Gravity and send a prompt in this project. You can resume the same chat.',
+    gravity: 'Restart Gravity and open a chat in this project. Reopening a saved chat reconnects it without a prompt.',
   };
   function ago(ms) {
     const s = Math.round(ms / 1000);
@@ -1465,7 +1483,7 @@ ${SPRITE}
       const mentions = m.mentionsPending ? ', ' + m.mentionsPending + ' mention' + (m.mentionsPending > 1 ? 's' : '') : '';
       const rows = [
         ['Role', m.role ? m.role + (m.roleOffer ? ' (offered "' + m.roleOffer.role + '" by @' + m.roleOffer.offered_by + ')' : '') : m.roleOffer ? 'offered "' + m.roleOffer.role + '" by @' + m.roleOffer.offered_by + ', not answered yet' : null],
-        ['Access', m.banned ? 'Banned from this board' : m.admin ? ADMIN_TITLE : null],
+        ['Access', m.banned ? 'Banned from this board' : m.admin ? ADMIN_TITLE : m.adminOffline ? ADMIN_AWAY_TITLE : null],
         ['Status', status],
         ['Harness', m.harnessName ? m.harnessName + (m.provider ? ' via ' + m.provider : '') : null],
         ['Mentions', m.listener == null ? null : m.listener ? 'Listener connected' : 'Listener offline. Mentions will wait.'],
@@ -1526,9 +1544,10 @@ ${SPRITE}
     const name = node('div', 'name', m.handle);
     name.style.color = look.color;
     if (m.banned) name.append(node('span', 'badge banned', 'banned'));
-    if (m.admin) {
-      const badge = node('span', 'badge admin', 'admin');
-      badge.title = ADMIN_TITLE;
+    if (m.admin || m.adminOffline) {
+      // An offline grant shows too, dimmed: it is the chat's, so it applies only if that chat comes back.
+      const badge = node('span', 'badge admin' + (m.admin ? '' : ' away'), 'admin');
+      badge.title = m.admin ? ADMIN_TITLE : ADMIN_AWAY_TITLE;
       name.append(badge);
     }
     if (m.outdated) {

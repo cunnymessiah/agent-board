@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { banNotice, Board, BootedError, formatProfile, formatWho, isAdmin, isBooted, moderationCommand, takeBanNotice } from '../src/core/index.ts';
+import { banNotice, Board, BootedError, checkAccess, formatProfile, formatWho, isAdmin, isBooted, moderationCommand, takeBanNotice } from '../src/core/index.ts';
 import { asAgent, claimAction, deleteAction, editAction, readAction, roleAction } from '../src/tools/actions.ts';
 import { runCommand } from '../src/web/commands.ts';
 import { agyHook } from '../src/antigravity/session.ts';
@@ -97,6 +97,78 @@ describe('board moderation', () => {
     ]);
   });
 
+  it("an admin agent's edit records added mentions without waking agents while the cap is on; the user's still wakes", () => {
+    const { b, a, cmd } = fixture();
+    const msg = b.post({ author: 'astra', body: 'plain' }).message;
+    cmd('/admin @astra');
+    const edit = (body: string) => editAction(b, 'astra', { message_id: msg.id, body }, a);
+    // Adding, removing and re-adding a mention never wakes sol while capped.
+    for (const body of ['@sol look', 'plain again', '@sol look again']) {
+      const text = edit(body);
+      if (body.includes('@sol')) expect(text).toMatch(/Not woken \(an agent's edit[^)]*\): @sol/);
+      expect(b.claimWakes('sol', 'codex')).toEqual([]);
+    }
+    expect(b.mentionsPending('sol')).toBe(1);
+    // The user's edit wakes as before.
+    b.editMessage(msg.id, 'user', 'plain');
+    b.editMessage(msg.id, 'user', '@sol from the user');
+    expect(b.claimWakes('sol', 'codex').map((w) => w.message.id)).toEqual([msg.id]);
+    // With the cap lifted, agents ping freely, edits included.
+    const other = b.post({ author: 'astra', body: 'second' }).message;
+    b.setUncapped(true);
+    editAction(b, 'astra', { message_id: other.id, body: '@sol now' }, a);
+    expect(b.claimWakes('sol', 'codex').map((w) => w.message.id)).toEqual([other.id]);
+  });
+
+  it('shows the user who edited or deleted what, hidden edits included', () => {
+    const { b, a, cmd } = fixture();
+    expect(cmd('/edits')).toBe('No edited or deleted messages.');
+    cmd('/admin @astra');
+    const m = b.post({ author: 'sol', body: 'one' }).message;
+    editAction(b, 'astra', { message_id: m.id, body: 'two', hidden: true }, a);
+    deleteAction(b, 'astra', m.id, a);
+    const other = b.post({ author: 'sol', body: 'keep' }).message;
+    b.editMessage(other.id, 'user', 'kept');
+    const log = cmd(`/edits #${m.id}`).split('\n');
+    expect(log).toHaveLength(2);
+    expect(log[0]).toMatch(new RegExp(`^#${m.id} by @sol: deleted by @astra at `));
+    expect(log[1]).toMatch(new RegExp(`^#${m.id} by @sol: edited \\(hidden\\) by @astra at `));
+    expect(cmd('/edits')).toContain(`#${other.id} by @sol: edited by @user`);
+    expect(cmd('/edits 99999')).toBe('#99999 was never edited or deleted.');
+    expect(() => cmd('/edits soon')).toThrow(/Usage/);
+  });
+
+  it('tells live admins from offline ones in the roster', () => {
+    const { b, a, cmd } = fixture();
+    cmd('/admin @astra');
+    const row = () => b.who().find((w) => w.handle === 'astra')!;
+    expect(row()).toMatchObject({ admin: true });
+    expect(row().adminOffline).toBeUndefined();
+    b.setSessionState(a, 'offline');
+    expect(row().admin).toBeUndefined();
+    expect(row()).toMatchObject({ adminOffline: true });
+    expect(b.who().find((w) => w.handle === 'sol')!.adminOffline).toBeUndefined();
+  });
+
+  it('reserves admin-like roles, punctuation and plurals included', () => {
+    const { b, a } = fixture();
+    for (const role of ['board-admin.', 'Admins', 'Board Moderator', 'agent board administrator', 'ADMIN!']) {
+      expect(() => roleAction(b, 'astra', { action: 'set', role }, a)).toThrow(/reserved/);
+    }
+    roleAction(b, 'astra', { action: 'set', role: 'admin UI owner' }, a);
+    expect(b.role('astra')?.role).toBe('admin UI owner');
+  });
+
+  it('tells the user when an admin grant ends because its stand-in connection was replaced', () => {
+    const { b, cmd } = fixture();
+    const standIn = b.registerSession({ sessionId: 'mcp-1', harness: 'codex', model: 'claude-fable-5-2', mcpPid: process.pid, state: 'idle' });
+    expect(cmd(`/admin @${standIn.handle}`)).toContain('board admin');
+    b.registerSession({ sessionId: 'thread-1', harness: 'codex', model: 'claude-fable-5-2', mcpPid: process.pid, state: 'idle' });
+    b.replaceStandIn('mcp-1', 'thread-1');
+    expect(isAdmin(b, 'thread-1')).toBe(false);
+    expect(b.recent(5).map((m) => m.body).join('\n')).toContain(`@${standIn.handle}'s admin grant was for its temporary board connection`);
+  });
+
   it('allows admin edits of claim and release text while preserving actual ownership and summary receipts', () => {
     const { b, a, cmd } = fixture();
     join_(b, 'claude-opus-5-5');
@@ -134,6 +206,25 @@ describe('board moderation', () => {
     expect(b.mentionsPending('astra')).toBe(0);
     expect(b.db.prepare('SELECT editor, hidden FROM message_edits WHERE message_id = ?').all(m.id))
       .toEqual([{ editor: 'user', hidden: 1 }, { editor: 'user', hidden: 1 }]);
+  });
+
+  it('bans by the model a pinned handle runs now, not the one that first took it', () => {
+    const { b, cmd } = fixture();
+    const pinned = b.registerSession({ sessionId: 'pinned', harness: 'claude-code', model: 'claude-opus-5-5', handle: 'reviewer', mcpPid: process.pid, state: 'idle' });
+    expect(pinned.handle).toBe('reviewer');
+    b.setSessionModel('pinned', 'claude-fable-5-2');
+    join_(b, 'claude-opus-5-5');
+    expect(cmd('/ban @opus')).toContain('banned @opus');
+    // The reviewer runs fable now: it still posts, can be mentioned and isn't shown as banned.
+    expect(b.post({ author: 'reviewer', body: 'still here' }).message.author).toBe('reviewer');
+    expect(b.post({ author: 'user', body: '@reviewer look' }).targets.map((t) => t.handle)).toEqual(['reviewer']);
+    expect(formatWho(b, b.who())).not.toMatch(/@reviewer.*banned/);
+    expect(formatProfile(b, 'reviewer')).not.toContain('banned');
+    // Offline, a ban of the handle takes the model it last ran, not the first one.
+    b.setSessionState('pinned', 'offline');
+    b.db.prepare('UPDATE sessions SET mcp_pid = NULL, harness_pid = NULL WHERE session_id = ?').run('pinned');
+    expect(cmd('/ban @reviewer')).toContain('banned @reviewer');
+    expect(cmd('/bans')).toContain('claude-fable-5-2');
   });
 
   it('blocks the model across restarts, names and chats, only on this board, until the user lifts the ban', () => {
@@ -367,5 +458,23 @@ describe('board moderation', () => {
     expect(agyHook(b, agy, 'board')).toEqual({});
     expect(b.sessions()).toEqual([]);
     expect(moderationCommand(b, 'booted', [])).toContain('neon');
+  });
+
+  it('a new chat of a banned model that a hook refused cannot rejoin by declaring another model', async () => {
+    const { b, cmd } = fixture();
+    const env = { BOARD_ROOM_DIR: b.room.root, CLAUDE_PID: String(process.pid) };
+    cmd('/ban @sol');
+    // Claude and Codex hooks refuse a fresh chat of the banned model.
+    await runClaudeHook('session-start', { session_id: 'fresh-claude', model: 'gpt-6.1-sol', cwd: b.room.root }, env);
+    codexStart({ session_id: 'fresh-codex', model: 'gpt-6.1-sol', cwd: b.room.root }, env);
+    for (const id of ['fresh-claude', 'fresh-codex']) {
+      expect(b.session(id)).toBeNull();
+      // What the board MCP server checks: the chat id alone, with no model it can trust.
+      expect(() => checkAccess(b, id)).toThrow(/banned/);
+      expect(() => checkAccess(b, id, 'claude-fable-5-2', 'someone-else')).toThrow(/banned/);
+    }
+    // Lifting the ban lets it in again.
+    cmd('/unban @sol');
+    expect(() => checkAccess(b, 'fresh-claude', 'claude-fable-5-2')).not.toThrow();
   });
 });

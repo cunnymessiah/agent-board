@@ -55,6 +55,7 @@ function state(board: Board, setup: SetupState = { items: [], init: [] }) {
       return {
         handle: w.handle,
         admin: !!w.admin,
+        adminOffline: !!w.adminOffline,
         banned: !!w.banned,
         kind: w.kind,
         model: w.model,
@@ -109,6 +110,8 @@ function message(m: MessageRow, board?: Board) {
     body: m.body,
     mentions: JSON.parse(m.mentions) as string[],
     edited: m.edited ?? null,
+    // Shown to the user even though the edit was hidden: an agent made it.
+    hiddenEdit: board?.hiddenAgentEdit(m) ?? null,
     deleted: !!m.deleted,
     // Which change this version is: a page keeps the highest it has seen per message.
     rev: m.rev ?? 0,
