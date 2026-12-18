@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { type Board, BoardError, samePath } from '../core/index.ts';
 import { AgyDelivery } from './delivery.ts';
 import { agyModel, sessionId, validConversation } from './session.ts';
-import { isBanned } from '../core/moderation.ts';
+import { isBanned, syncRefused } from '../core/moderation.ts';
 
 const turn = z.object({
   method: z.literal('agent-board/turn'),
@@ -42,6 +42,9 @@ export function gravityBridge(server: Server, getBoard: () => Promise<Board>, en
     // the host may start this process anywhere, and each wake checks this path.
     const cwd = workspaceOf();
     const model = agyModel(params.model);
+    // Record or clear before the transaction, so a rolled-back banned join still
+    // keeps the refusal for subsequent board_join calls on this connection.
+    syncRefused(b, id, model);
     const handle = b.tx(() => {
       const existing = b.session(id);
       if (existing && (existing.harness !== 'antigravity' || (existing.mcp_pid !== process.pid && b.isLive(existing)))) {

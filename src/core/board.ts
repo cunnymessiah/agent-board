@@ -1819,6 +1819,8 @@ export class Board {
       }
       if (from === to) throw new BoardError('Choose two different model handles. Nothing was changed.');
       const retired = owner(to);
+      if (isBanned(this, null, model, from)) throw new BoardError(`@${from} is banned. Lift its ban with /unban first. Nothing was changed.`);
+      if (isBanned(this, null, retired, to)) throw new BoardError(`@${to} is banned. Lift its ban with /unban first. Nothing was changed.`);
       const online = sessions.find((s) => (s.handle === to || s.model === retired) && this.isLive(s));
       if (online) throw new BoardError(`@${online.handle} is online. End the old model's session first. Nothing was changed.`);
 
@@ -2520,9 +2522,9 @@ export class Board {
     const row = this.db
       .prepare(
         `SELECT e.editor AS by, e.edited_at AS at FROM message_edits e LEFT JOIN handles h ON h.handle = e.editor
-         WHERE e.message_id = ? AND e.hidden = 1 AND COALESCE(h.kind, 'agent') <> 'human' ORDER BY e.rev DESC LIMIT 1`,
+         WHERE e.message_id = ? AND e.rev = ? AND e.hidden = 1 AND COALESCE(h.kind, 'agent') <> 'human'`,
       )
-      .get(m.id) as { by: string; at: number } | undefined;
+      .get(m.id, m.rev) as { by: string; at: number } | undefined;
     return row ?? null;
   }
 

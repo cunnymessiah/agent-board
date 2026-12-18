@@ -1,7 +1,7 @@
 import type { OpencodeApi, OpencodeSession } from '../adapters/opencode-client.ts';
 import { type Board, type SessionRow, opencodeWindows, renderWakePrompt, samePath } from '../core/index.ts';
 import { isHumanPrompt } from '../hooks/claude.ts';
-import { checkAccess, isBanned, isBooted, noteRefused, pendingBanNotices, takeBanNotice } from '../core/moderation.ts';
+import { checkAccess, isBanned, isBooted, pendingBanNotices, syncRefused, takeBanNotice } from '../core/moderation.ts';
 
 /**
  * OpenCode 2 runs one board MCP server per project directory, shared by every
@@ -96,10 +96,8 @@ export function registerOpencodeSession(board: Board, s: OpencodeSession, o: Reg
   const keep = (id: string) => o.keep(id) || busyElsewhere(board, id, o.servicePid);
   return board.tx(() => {
     if (isBooted(board, s.id)) return null;
-    if (isBanned(board, s.id, model, o.override)) {
-      noteRefused(board, s.id, model);
-      return null;
-    }
+    syncRefused(board, s.id, model);
+    if (isBanned(board, s.id, model, o.override)) return null;
     const existing = board.session(s.id);
     if (existing) {
       // Its model's handle goes to it from older, inactive sessions first, whether
@@ -178,6 +176,7 @@ export async function identifyCall(
   // A stand-in this session's call made (board_join's, see the board server) goes
   // before it registers, so settling it can't drop the stand-in's claims first,
   // and hands over in the same transaction (sol's review of 02f40bd..6d3f3d2, R1).
+  syncRefused(board, s.id, s.model?.id);
   const row = board.tx(() => {
     checkAccess(board, s.id, s.model?.id, override);
     const standIn = standInId && s.model ? board.takeStandIn(standInId) : null;

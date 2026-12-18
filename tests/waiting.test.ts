@@ -99,6 +99,27 @@ describe('waiting for direct replies', () => {
     expect(waiting(b).requests).toEqual([]);
   });
 
+  it('keeps beforeEdit accurate for a renamed recipient when its old name is reused and re-reads the edit', () => {
+    const { board: b, clock } = tempBoard();
+    join_(b, 'gpt-6-astra');
+    const ask = b.post({ author: 'user', body: '@astra check v1', requestReply: true }).message;
+    b.read('astra');
+    clock.t += 1000;
+    b.renameModelHandle('gpt-6-astra', 'star');
+    clock.t += 1000;
+    b.renameModelHandle('other-model', 'astra');
+    clock.t += 1000;
+    b.editMessage(ask.id, 'user', '@astra check v2');
+    // The new @astra reads v2 (writing receipts(ask.id, 'astra', rev=1)), while @star's own
+    // receipt is still at rev=0. @star must still show as beforeEdit: true.
+    b.read('astra');
+    expect(waiting(b, { to: 'star' }).requests[0].targets).toMatchObject([{ handle: 'star', status: 'delivered', beforeEdit: true }]);
+    // When @star is later shown v2 (e.g. via edit + read), its own receipt advances and clears beforeEdit.
+    b.editMessage(ask.id, 'user', '@astra @star check v3');
+    b.read('star');
+    expect(waiting(b, { to: 'star' }).requests[0].targets).toMatchObject([{ handle: 'star', status: 'delivered', beforeEdit: false }]);
+  });
+
   it('credits a request to the agent holding the delivery after its name was given up and reused', () => {
     const { board: b, clock } = tempBoard();
     join_(b, 'claude-opus-5-5');

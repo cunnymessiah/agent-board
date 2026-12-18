@@ -177,6 +177,21 @@ describe('converge', () => {
     expect(snapshot(other)).toEqual(before);
   });
 
+  it('refuses to converge a banned source or destination without changing state', () => {
+    const { b } = pair();
+    runCommand(b, '/ban @astra', 'general');
+    const before = snapshot(b);
+    expect(() => b.convergeHandles('astra2')).toThrow(/banned/);
+    expect(snapshot(b)).toEqual(before);
+
+    const { b: b2, current } = pair();
+    b2.setSessionState(current, 'offline');
+    runCommand(b2, '/ban @astra2', 'general');
+    const before2 = snapshot(b2);
+    expect(() => b2.convergeHandles('astra2')).toThrow(/banned/);
+    expect(snapshot(b2)).toEqual(before2);
+  });
+
   it('keeps both roles and offers intact on a conflict', () => {
     const { b } = pair();
     b.setRole('astra', 'lead', 'user');

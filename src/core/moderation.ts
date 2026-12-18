@@ -46,6 +46,19 @@ export function noteRefused(b: Board, id: string | null | undefined, model: stri
   if (b.getMeta(refusedKey(id)) !== m) b.setMeta(refusedKey(id), m);
 }
 
+/** Clear a recorded model refusal once the harness confirms an unbanned model. */
+export function clearRefused(b: Board, id: string | null | undefined): void {
+  if (!id) return;
+  if (b.getMeta(refusedKey(id)) !== null) b.setMeta(refusedKey(id), null);
+}
+
+/** Record or clear a chat's model refusal from a trusted harness model report. */
+export function syncRefused(b: Board, id: string | null | undefined, model: string | null | undefined): void {
+  if (!id || !model) return;
+  if (isBanned(b, null, model)) noteRefused(b, id, model);
+  else clearRefused(b, id);
+}
+
 function bannedBy(b: Board, id?: string | null, model?: string | null, handle?: string | null): string | null {
   // If a banned session later tries to join under a different banned model,
   // prefer the action on this chat, then the model, then the handle.
@@ -194,7 +207,7 @@ function banAgent(b: Board, handle: string, by: string): string {
   b.db.prepare(`INSERT INTO board_bans(handle, model, banned_by, since, session_id, harness, cwd, notice_pending)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(handle, model, by, b.now(), target?.session_id ?? null, target?.harness ?? null,
       target?.cwd ?? null, target && !b.paused ? 1 : 0);
-  b.release(handle);
+  for (const h of new Set([handle, ...affected.map((s) => s.handle)])) b.release(h);
   for (const s of affected) b.deleteSession(s.session_id);
   return b.system(`@${by} banned @${handle}${model ? ' (' + model + ')' : ''} from this board, including future chats.`).body;
 }
@@ -202,10 +215,13 @@ function banAgent(b: Board, handle: string, by: string): string {
 function unban(b: Board, name: string): string {
   return b.tx(() => {
     const h = name.replace(/^@/, '').toLowerCase();
-    const ban = b.db.prepare('DELETE FROM board_bans WHERE handle = ? RETURNING session_id').get(h);
+    const ban = b.db.prepare('DELETE FROM board_bans WHERE handle = ? RETURNING session_id, model').get(h);
     if (!ban) throw new BoardError('No ban under that handle. Use /bans for the original name.');
     if (typeof ban.session_id === 'string' && b.getMeta(`wake-context:${ban.session_id}`) === BAN_WAKE_MARKER) {
       b.setWakeContext(ban.session_id, null);
+    }
+    if (typeof ban.model === 'string') {
+      b.db.prepare("DELETE FROM meta WHERE key LIKE 'refused-model:%' AND value = ?").run(ban.model);
     }
     return b.system(`The user lifted the board ban for @${h}.`).body;
   });

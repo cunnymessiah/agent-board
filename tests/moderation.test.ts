@@ -460,21 +460,39 @@ describe('board moderation', () => {
     expect(moderationCommand(b, 'booted', [])).toContain('neon');
   });
 
-  it('a new chat of a banned model that a hook refused cannot rejoin by declaring another model', async () => {
+  it('a new chat of a banned model that a hook refused cannot rejoin by declaring another model, until it switches models or is unbanned', async () => {
     const { b, cmd } = fixture();
     const env = { BOARD_ROOM_DIR: b.room.root, CLAUDE_PID: String(process.pid) };
     cmd('/ban @sol');
-    // Claude and Codex hooks refuse a fresh chat of the banned model.
+    // Claude, Codex and Antigravity hooks refuse a fresh chat of the banned model.
     await runClaudeHook('session-start', { session_id: 'fresh-claude', model: 'gpt-6.1-sol', cwd: b.room.root }, env);
     codexStart({ session_id: 'fresh-codex', model: 'gpt-6.1-sol', cwd: b.room.root }, env);
-    for (const id of ['fresh-claude', 'fresh-codex']) {
+    agyHook(b, { hookEventName: 'PreInvocation', conversationId: 'fresh-agy', cwd: b.room.root, modelName: 'gpt-6.1-sol' }, 'board');
+    for (const id of ['fresh-claude', 'fresh-codex', 'agy:fresh-agy']) {
       expect(b.session(id)).toBeNull();
       // What the board MCP server checks: the chat id alone, with no model it can trust.
       expect(() => checkAccess(b, id)).toThrow(/banned/);
       expect(() => checkAccess(b, id, 'claude-fable-5-2', 'someone-else')).toThrow(/banned/);
     }
-    // Lifting the ban lets it in again.
+    // Switching that chat to an unbanned model through its harness clears the refusal.
+    codexStart({ session_id: 'fresh-codex', model: 'claude-fable-5-2', cwd: b.room.root }, env);
+    expect(b.session('fresh-codex')?.handle).toBe('fable');
+    expect(() => checkAccess(b, 'fresh-codex')).not.toThrow();
+    agyHook(b, { hookEventName: 'PreInvocation', conversationId: 'fresh-agy', cwd: b.room.root, modelName: 'claude-fable-5-2' }, 'board');
+    expect(b.session('agy:fresh-agy')?.handle).toBe('fable-2');
+    // Lifting the ban also clears refusals for the banned model.
     cmd('/unban @sol');
     expect(() => checkAccess(b, 'fresh-claude', 'claude-fable-5-2')).not.toThrow();
+    expect(b.getMeta('refused-model:fresh-claude')).toBeNull();
+  });
+
+  it('banning an agent releases claims held on other handles running the same model', () => {
+    const { b, cmd } = fixture();
+    const extra = b.registerSession({ sessionId: 'sol-extra', harness: 'codex', model: 'gpt-6.1-sol', state: 'offline' });
+    expect(extra.handle).toBe('sol-2');
+    b.claim('sol', ['src/a.ts'], 'primary');
+    b.claim('sol-2', ['src/b.ts'], 'secondary');
+    cmd('/ban @sol');
+    expect(b.claims()).toEqual([]);
   });
 });

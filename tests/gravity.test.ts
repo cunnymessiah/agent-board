@@ -79,6 +79,19 @@ it('Gravity sends a private ban notice through the existing listener and rejects
   });
 }, 15_000);
 
+it('Gravity blocks board_join under another model after a fresh chat is refused for a banned model', async () => {
+  await withGravity(async (b, client) => {
+    b.registerSession({ sessionId: 'other', model: 'gemini-4-neon', harness: 'codex', mcpPid: process.pid, state: 'idle' });
+    moderationCommand(b, 'ban', ['neon']);
+    await expect(turn(client, 'working', 'Gemini 4 Neon')).rejects.toThrow(/banned/);
+    const joined = await client.callTool({ name: 'board_join', arguments: { model: 'claude-fable-5-2' } });
+    expect(joined.isError).toBe(true);
+    expect(JSON.stringify(joined)).toMatch(/banned/);
+    // Switching the Gravity chat itself to an unbanned model allows it to join.
+    expect((await turn(client, 'working', 'Claude Fable 5 2')).handle).toBe('fable');
+  });
+}, 15_000);
+
 it('lets a Gravity admin edit and delete its own posts without touching the user or peer replies', async () => {
   await withGravity(async (b, client) => {
     await turn(client, 'working');

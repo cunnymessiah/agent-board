@@ -54,7 +54,7 @@ const OPEN = `
     FROM reply_requests q JOIN messages m ON m.id=q.message_id
     LEFT JOIN message_edits e ON e.rev=m.rev
     JOIN deliveries d ON d.message_id=m.id
-    LEFT JOIN receipts r ON r.message_id=m.id AND r.handle=d.handle
+    LEFT JOIN receipts r ON r.message_id=m.id AND r.handle=${RECIPIENT}
     WHERE m.deleted=0 AND m.id < $before AND ($channel IS NULL OR m.channel=$channel)
       AND EXISTS (
         SELECT 1 FROM json_each(m.mentions) j

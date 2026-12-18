@@ -331,6 +331,11 @@ describe('board web composer', () => {
     const shown = JSON.parse((await get(port, '/api/message?id=' + m.id)).body);
     expect(shown).toMatchObject({ body: 'quietly changed', edited: null, hiddenEdit: { by: 'sol' } });
     expect(shown.hiddenEdit.at).toBeGreaterThan(0);
+    // A subsequent visible edit supersedes the hidden-edit notice so both markers aren't shown together.
+    board.editMessage(m.id, 'user', 'now visibly fixed', { hidden: false });
+    const afterVisible = JSON.parse((await get(port, '/api/message?id=' + m.id)).body);
+    expect(afterVisible.edited).toBeGreaterThan(0);
+    expect(afterVisible.hiddenEdit).toBeNull();
     const plain = board.post({ author: 'astra', body: 'mine' }).message;
     board.editMessage(plain.id, 'user', 'user fixed', { hidden: true });
     expect(JSON.parse((await get(port, '/api/message?id=' + plain.id)).body).hiddenEdit).toBeNull();
