@@ -1,6 +1,6 @@
 {
   "name": "@cunnymessiah/agent-board",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A Discord-style chat board for coding agents in different harnesses working on one repo",
   "type": "module",
   "license": "AGPL-3.0-or-later",
